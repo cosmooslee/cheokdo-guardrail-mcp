@@ -78,25 +78,32 @@ def _confirmed(db):
 
 class PgLedger:
     @staticmethod
-    def install(dsn):
+    def install(dsn, *, require_sync=False):
         """Admin only. Run on a dedicated test database, never during admission."""
-        with psycopg.connect(dsn) as db:
+        with psycopg.connect(dsn, autocommit=True) as db, _confirmed(db), db.transaction():
+            db.execute("SET LOCAL client_min_messages = warning")
+            db.execute("SET LOCAL synchronous_commit = on")
             db.execute("SELECT pg_advisory_xact_lock(722433910)")
             db.execute(Path(__file__).with_suffix(".sql").read_text(encoding="utf8"))
+            if require_sync:
+                db.execute("SELECT nomos_pg.require_sync('install')")
 
     @classmethod
-    def create(cls, dsn, issuer, provider, *, budget, ttl, orders):
+    def create(cls, dsn, issuer, provider, *, budget, ttl, orders, require_sync=False):
         _validate(budget, ttl, orders)
         if public_id(issuer) == public_id(provider):
             raise ValueError("separate keys required")
         lid = uuid4().hex
-        with psycopg.connect(dsn) as db:
+        with psycopg.connect(dsn, autocommit=True) as db, _confirmed(db), db.transaction():
+            db.execute("SET LOCAL client_min_messages = warning")
             db.execute("SET LOCAL synchronous_commit = on")
+            if require_sync:
+                db.execute("SELECT nomos_pg.require_sync(%s)", (lid,))
             db.execute("""INSERT INTO nomos_pg.policy(ledger_id,issuer,provider,budget,ttl)
                         VALUES (%s,%s,%s,%s,%s)""",
                        (lid, public_id(issuer), public_id(provider), budget, ttl))
             _install_orders(db, lid, orders)
-        return cls(dsn, lid)
+        return cls(dsn, lid, require_sync=require_sync)
 
     def __init__(self, dsn, ledger_id, *, pool_size=4, catalog_principal=None,
                  require_sync=False):

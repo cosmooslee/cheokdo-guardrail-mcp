@@ -110,3 +110,18 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           postgres --version
           .venv/bin/python -W error -m benchmarks.pg_ha --seconds 600 --period-ms ${{ matrix.period_ms }} --tuned
+
+  pg-delay:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[delay]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compare admission paths with delayed standby feedback
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_delay --seconds 60 --delay-ms 2

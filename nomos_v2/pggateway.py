@@ -70,8 +70,9 @@ class PgGateway(Gateway):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("install")
+    commands.add_parser("install").add_argument("--require-sync", action="store_true")
     provision = commands.add_parser("create")
+    provision.add_argument("--require-sync", action="store_true")
     provision.add_argument("--policy", required=True, type=Path)
     provision.add_argument("--issuer-public", required=True)
     provision.add_argument("--provider-public", required=True)
@@ -90,7 +91,7 @@ def main():
     if not dsn:
         parser.error("NOMOS_PG_DSN is required")
     if args.command == "install":
-        PgLedger.install(dsn)
+        PgLedger.install(dsn, require_sync=args.require_sync)
         return
     if args.command in ("create", "revise"):
         policy = json.loads(args.policy.read_text(encoding="utf8"), object_pairs_hook=_unique)
@@ -98,7 +99,8 @@ def main():
             parser.error("policy requires budget, ttl and orders")
     if args.command == "create":
         ledger = PgLedger.create(dsn, load_public(args.issuer_public),
-                                 load_public(args.provider_public), **policy)
+                                 load_public(args.provider_public),
+                                 require_sync=args.require_sync, **policy)
     else:
         ledger = PgLedger(dsn, args.ledger_id, require_sync=args.require_sync,
                           catalog_principal=getattr(args, "principal", None))

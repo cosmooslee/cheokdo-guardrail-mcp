@@ -109,6 +109,9 @@ class Cluster:
              "-o", opts, "-w", "start", env=self._env)
         self._nodes[slot] = data
 
+    def _stream_port(self):
+        return self._ports[self._slot]
+
     def _clone(self):
         self._generation += 1
         data = self._root / f"replica{self._generation}"
@@ -116,7 +119,7 @@ class Cluster:
              "--no-password", "--checkpoint=fast", env=self._env)
         # The server inherits a private PGPASSFILE. Do not put credentials
         # into arguments, primary_conninfo, logs or the application DSN.
-        conn = (f"host=127.0.0.1 port={self._ports[self._slot]} user=nomos "
+        conn = (f"host=127.0.0.1 port={self._stream_port()} user=nomos "
                 "application_name=nomos_follower sslmode=disable connect_timeout=3")
         (data / "postgresql.auto.conf").write_text(f"primary_conninfo = '{conn}'\n")
         (data / "standby.signal").touch()
@@ -241,6 +244,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=600)
     parser.add_argument("--period-ms", type=int, default=100)
     parser.add_argument("--strict-slo", action="store_true")
+    parser.add_argument("--shared-writer", action="store_true")
     parser.add_argument("--tuned", action="store_true")
     args = parser.parse_args()
     with Cluster(tuned=args.tuned) as cluster:
@@ -262,7 +266,8 @@ def main():
             print("post-load promotion", json.dumps(cluster.failover()), flush=True)
 
         run(cluster.dsn, seconds=args.seconds, period_ms=args.period_ms,
-            strict_slo=args.strict_slo, require_sync=True, after_audit=promote)
+            strict_slo=args.strict_slo, require_sync=True, after_audit=promote,
+            shared_writer=args.shared_writer)
 
 
 if __name__ == "__main__":

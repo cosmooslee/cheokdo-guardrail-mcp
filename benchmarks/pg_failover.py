@@ -42,36 +42,43 @@ def must_deny(action, *args):
     raise AssertionError("expected a definite policy denial")
 
 
-def replication_outage(cluster, ledger, key):
-    # Quiesce one transaction AFTER its guard but before commit. When the
-    # synchronous receiver is stopped, new work must fail closed. Cancelling
-    # the old wait must not make the adapter report a confirmed commit.
+def replication_outage(cluster, ledger, key, *, group):
+    # Quiesce a write AFTER its guard but before commit. Cancelling the
+    # synchronous wait must not report success, even if the command tag does.
     with (psycopg.connect(cluster.primary_dsn, autocommit=True) as observer,
           ThreadPoolExecutor(1) as pool, ExitStack() as cleanup):
-        observer.execute("CREATE TABLE cancel_probe (n int PRIMARY KEY)")
+        lid = ledger.ledger_id
+        guard = observer.execute("SELECT hashtextextended(%s,77422)", (lid,)).fetchone()[0]
+        orders = [("actor", "settled"), ("actor", "ticket")]
         with ledger.pool.connection() as db:
             pid = db.info.backend_pid
 
         def write():
+            if group:
+                return ledger.reserve_many(orders, key)
             with ledger.transaction() as tx:
                 require(tx.info.backend_pid == pid, "unexpected pooled backend")
-                tx.execute("INSERT INTO cancel_probe VALUES (1)")
-                tx.execute("SELECT pg_advisory_xact_lock(823904221)")
-
-        observer.execute("SELECT pg_advisory_lock(823904221)")
-        cleanup.callback(observer.execute, "SELECT pg_advisory_unlock_all()")
-        pending = pool.submit(write)
+                tx.execute("CREATE TABLE cancel_probe (n int PRIMARY KEY)")
+                tx.execute("SELECT pg_advisory_xact_lock(%s)", (guard,))
 
         def waiting(event):
             return observer.execute("SELECT wait_event FROM pg_stat_activity WHERE pid=%s",
                                     (pid,)).fetchone() == (event,)
 
+        def stop_pending():
+            if not pending.done():
+                observer.execute("SELECT pg_terminate_backend(%s)", (pid,))
+
+        observer.execute("SELECT pg_advisory_lock(%s)", (guard,))
+        cleanup.callback(observer.execute, "SELECT pg_advisory_unlock_all()")
+        pending = pool.submit(write)
+        cleanup.callback(stop_pending)
         wait_for(lambda: waiting("advisory"))
         with cluster.standby_down():
             wait_for(lambda: observer.execute(
                 "SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync'"
             ).fetchone() == (0,))
-            observer.execute("SELECT pg_advisory_unlock(823904221)")
+            observer.execute("SELECT pg_advisory_unlock(%s)", (guard,))
             wait_for(lambda: waiting("SyncRep"))
             require(observer.execute("SELECT pg_cancel_backend(%s)", (pid,)).fetchone()[0],
                     "cancellation failed")
@@ -81,18 +88,25 @@ def replication_outage(cluster, ledger, key):
                 require("uncertain commit" in str(exc), "unexpected cancellation error")
             else:
                 raise AssertionError("cancellation was reported as success")
+            pending = pool.submit(ledger.reserve, "actor", "fresh-0", key)
             try:
-                ledger.reserve("actor", "fresh-0", key)
+                pending.result(timeout=4)
             except psycopg.errors.ObjectNotInPrerequisiteState:
                 pass
             else:
                 raise AssertionError("guard allowed admission without its synchronous peer")
-        require(observer.execute("SELECT n FROM cancel_probe").fetchall() == [(1,)],
-                "expected the cancelled commit to exist locally")
-        observer.execute("DROP TABLE cancel_probe")
-    require(ledger.balances()["held"] == 0, "guard changed balance")
-    print("sync outage: blocked new admission, cancelled local commit returned uncertainty",
-          flush=True)
+        if group:
+            original = dict(observer.execute("""SELECT order_id,operation_id
+                   FROM nomos_pg.operations WHERE ledger_id=%s""", (lid,)).fetchall())
+            rows = ledger.reserve_many(orders, key)
+            require(len(original) == 2 and
+                    {r["order_id"]: r["operation_id"] for r in rows} == original,
+                    "retry changed an ambiguous reservation")
+        else:
+            observer.execute("DROP TABLE cancel_probe")
+    require(ledger.balances()["held"] == (2*PRICE if group else 0), "incorrect recovery hold")
+    print("sync outage: blocked new admission and detected cancelled commit",
+          "autocommit group" if group else "explicit transaction", flush=True)
 
 
 def exercise(cluster, first):
@@ -102,7 +116,7 @@ def exercise(cluster, first):
               [f"fresh-{i}" for i in range(NODES*WIDTH)]}
     with ExitStack() as stack:
         setup = PgLedger.create(cluster.dsn, issuer.public_key(), provider.public_key(),
-                                budget=CAP*PRICE, ttl=600, orders=orders)
+                                budget=CAP*PRICE, ttl=600, orders=orders, require_sync=True)
         lid = setup.ledger_id
         setup.close()
         clients = [stack.enter_context(closing(PgLedger(cluster.dsn, lid,
@@ -110,7 +124,8 @@ def exercise(cluster, first):
         workers = [PgWorker(db, issuer.public_key(), provider) for db in clients]
         ledger, worker = clients[0], workers[0]
         if first:
-            replication_outage(cluster, ledger, issuer)
+            replication_outage(cluster, ledger, issuer, group=False)
+            replication_outage(cluster, ledger, issuer, group=True)
 
         # Four distinct cut points, all of which must survive promotion.
         acknowledged = ledger.reserve_many([("actor", name) for name in list(orders)[:4]], issuer)
@@ -221,6 +236,6 @@ if __name__ == "__main__":
     parser.add_argument("--cycles", type=int, default=3, choices=range(1, 11))
     args = parser.parse_args()
     with Cluster() as cluster:
-        PgLedger.install(cluster.dsn)
+        PgLedger.install(cluster.dsn, require_sync=True)
         for cycle in range(args.cycles):
             print("failover", json.dumps(exercise(cluster, cycle == 0)), flush=True)

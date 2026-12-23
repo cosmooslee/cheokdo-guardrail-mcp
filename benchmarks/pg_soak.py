@@ -1,6 +1,7 @@
 """Sustained signed admission on one budget. Only use a disposable database.
 
 The local driver uses four spawned processes on a common monotonic clock.
+--shared-writer groups the same four channels on a single application process.
 Each burst is charged from its original deadline, including any earlier backlog.
 Catalog creation, pool startup and verification are outside the measurement.
 No warm-up samples are discarded.
@@ -22,7 +23,7 @@ import psycopg
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nomos_v2.admission import Admission
 from nomos_v2.keys import public_id
-from nomos_v2.postgres import PgLedger
+from nomos_v2.postgres import PgLedger, _confirmed
 
 NODES, WIDTH, PRICE = 4, 25, 100
 LIMIT_NS = 10_000_000
@@ -52,8 +53,12 @@ def seed(dsn, waves, issuer_public, provider_public, *, require_sync=False):
                                     WHERE state='streaming' AND sync_state='sync'
                                     AND flush_lsn IS NOT NULL)""").fetchone()[0]
             require(ready, "synchronous streaming peer required")
-    PgLedger.install(dsn)
-    with psycopg.connect(dsn) as db:
+    PgLedger.install(dsn, require_sync=require_sync)
+    with psycopg.connect(dsn, autocommit=True) as db, _confirmed(db), db.transaction():
+        db.execute("SET LOCAL client_min_messages = warning")
+        db.execute("SET LOCAL synchronous_commit = on")
+        if require_sync:
+            db.execute("SELECT nomos_pg.require_sync(%s)", (lid,))
         db.execute("""INSERT INTO nomos_pg.policy(ledger_id,issuer,provider,budget,ttl)
                       VALUES (%s,%s,%s,%s,86400)""",
                    (lid, public_id(issuer_public), public_id(provider_public),
@@ -68,11 +73,16 @@ def seed(dsn, waves, issuer_public, provider_public, *, require_sync=False):
 
 async def measure(ledger, issuer, node, waves, period_ms, start_ns):
     """Use a preloaded process-local pool. start_ns is a local perf_counter deadline."""
-    queue = Admission(ledger, issuer)
-    principal = actor(node)
-    samples, operations = array("Q"), bytearray()
+    shards = await _measure_channels(ledger, issuer, [node], waves, period_ms, start_ns)
+    return shards[0]
 
-    async def submit(order, deadline):
+
+async def _measure_channels(ledger, issuer, nodes, waves, period_ms, start_ns):
+    queue = Admission(ledger, issuer)
+    channels = [(node, actor(node)) for node in nodes]
+    shards = [(array("Q"), bytearray()) for _ in channels]
+
+    async def submit(principal, order, deadline):
         row = await queue.reserve(principal, order)
         latency = time.perf_counter_ns() - deadline
         require(row["state"] == "RESERVED" and row["amount"] == PRICE and
@@ -83,18 +93,21 @@ async def measure(ledger, issuer, node, waves, period_ms, start_ns):
     try:
         for wave in range(waves):
             deadline = start_ns + wave * period_ms * 1_000_000
-            jobs = [f"{node}-{wave*WIDTH + i}" for i in range(WIDTH)]
+            jobs = [(principal, f"{node}-{wave*WIDTH + i}")
+                    for node, principal in channels for i in range(WIDTH)]
             delay = deadline - time.perf_counter_ns()
             if delay > 0:
                 # Dedicated load generator. No pending work between bursts.
                 time.sleep(delay / 1e9)
-            answers = await asyncio.gather(*(submit(job, deadline) for job in jobs))
-            for duration, op in answers:
+            answers = await asyncio.gather(*(submit(p, job, deadline) for p, job in jobs))
+            # gather preserves submission order, including across principals.
+            for index, (duration, op) in enumerate(answers):
+                samples, operations = shards[index // WIDTH]
                 samples.append(duration)
                 operations.extend(op.encode("ascii"))
     finally:
         await queue.close()
-    return samples, operations
+    return shards
 
 
 def verify(dsn, lid, shards):
@@ -178,16 +191,7 @@ def _replica(dsn, lid, node, secret, waves, period_ms, pipe, require_sync):
         pipe.close()
 
 
-def run(dsn, *, seconds=600, period_ms=100, strict_slo=False, require_sync=False,
-        after_audit=None):
-    if not 1 <= seconds <= 3600 or not 10 <= period_ms <= 1000 or 1000 % period_ms:
-        raise ValueError("use 1..3600 seconds and a 10..1000 ms period dividing 1000")
-    waves = seconds * 1000 // period_ms
-    if waves * NODES * WIDTH > 2_000_000:
-        raise ValueError("exceeds two million synthetic orders")
-    issuer = Ed25519PrivateKey.generate()
-    lid = seed(dsn, waves, issuer.public_key(), Ed25519PrivateKey.generate().public_key(),
-               require_sync=require_sync)
+def _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync):
     ctx = mp.get_context("spawn")
     processes, readers = [], []
     try:
@@ -219,17 +223,48 @@ def run(dsn, *, seconds=600, period_ms=100, strict_slo=False, require_sync=False
             proc.join(timeout=5)
         for pipe in readers:
             pipe.close()
+    return shards
+
+
+def run(dsn, *, seconds=600, period_ms=100, strict_slo=False, require_sync=False,
+        after_audit=None, shared_writer=False):
+    if not 1 <= seconds <= 3600 or not 10 <= period_ms <= 1000 or 1000 % period_ms:
+        raise ValueError("use 1..3600 seconds and a 10..1000 ms period dividing 1000")
+    waves = seconds * 1000 // period_ms
+    if waves * NODES * WIDTH > 2_000_000:
+        raise ValueError("exceeds two million synthetic orders")
+    issuer = Ed25519PrivateKey.generate()
+    lid = seed(dsn, waves, issuer.public_key(), Ed25519PrivateKey.generate().public_key(),
+               require_sync=require_sync)
+    if shared_writer:
+        ledger = PgLedger(dsn, lid, require_sync=require_sync)
+        try:
+            print(f"shared writer: {waves} bursts of {NODES*WIDTH} every {period_ms} ms", flush=True)
+            start_ns = time.perf_counter_ns() + 500_000_000
+            shards = asyncio.run(_measure_channels(ledger, issuer, range(NODES), waves,
+                                                   period_ms, start_ns))
+        finally:
+            ledger.close()
+    else:
+        shards = _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync)
     require(all(len(t) == waves*WIDTH for t, _ in shards), "missing waves")
     audit = verify(dsn, lid, shards)
-    result = {"require_sync": require_sync, **summary(shards, period_ms), **audit}
+    result = dict(require_sync=require_sync, shared_writer=shared_writer,
+                  app_processes=1 if shared_writer else NODES, channels=NODES,
+                  **summary(shards, period_ms), **audit)
+    if shared_writer:
+        result["channel_p95_ms"] = result.pop("node_p95_ms")
     print("soak", json.dumps(result), flush=True)
+    if not result["strict_pass"] and os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::warning::Admission exceeded 10 ms p95 globally, by minute or by channel. "
+              "Inspect the soak report before rollout.", flush=True)
     if after_audit is not None:
         after_audit()
         require(verify(dsn, lid, shards) == audit,
                 "ledger mismatch after failover")
         print("promoted writer verified all", len(shards) * waves * WIDTH, "reservations", flush=True)
     if strict_slo:
-        require(result["strict_pass"], "global, minute or replica p95 exceeded 10 ms")
+        require(result["strict_pass"], "global, minute or channel p95 exceeded 10 ms")
     return result
 
 
@@ -239,5 +274,6 @@ if __name__ == "__main__":
     parser.add_argument("--period-ms", type=int, default=100)
     parser.add_argument("--strict-slo", action="store_true")
     parser.add_argument("--require-sync", action="store_true")
+    parser.add_argument("--shared-writer", action="store_true")
     args = parser.parse_args()
     run(os.environ["NOMOS_TEST_DSN"], **vars(args))
