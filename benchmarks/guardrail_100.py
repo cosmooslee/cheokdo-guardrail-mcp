@@ -1,4 +1,4 @@
-"""100-scenario deterministic safety benchmark for vericore-guardrail-mcp."""
+"""100-scenario deterministic safety benchmark for nomos-guardrail-mcp."""
 
 from __future__ import annotations
 

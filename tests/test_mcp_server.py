@@ -31,13 +31,13 @@ class TestMCPGuardrail(unittest.TestCase):
 
     def test_jsonrpc_roundtrip(self):
         init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-        self.assertEqual(init["result"]["serverInfo"]["name"], "vericore-guardrail-mcp")
+        self.assertEqual(init["result"]["serverInfo"]["name"], "nomos-guardrail-mcp")
         call = handle_rpc({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "vericore_verify_action",
+                "name": "nomos_verify_action",
                 "arguments": {"action_type": "payment", "payload": {"amount_usd": 9999}},
             },
         })
