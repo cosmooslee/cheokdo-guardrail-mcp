@@ -37,6 +37,10 @@ def jobs(node):
 
 
 def seed(db, dsn, issuer, provider):
+    durable = db.execute("""SELECT current_setting('fsync'),current_setting('synchronous_commit'),
+                           current_setting('full_page_writes')""").fetchone()
+    require(durable == ("on","on","on"), "durability settings required")
+    print("fsync, synchronous_commit, full_page_writes", durable)
     PgLedger.install(dsn)
     orders = {k: dict(principal="agent", carrier="demo", amount=PRICE)
               for i in range(NODES) for k in jobs(i)}
@@ -73,15 +77,21 @@ async def latency(db, perf, issuer, node):
     # Linux containers share the host monotonic clock. The common release
     # includes wakeup skew and event-loop queue time, not fixture setup.
     queue = Admission(perf, issuer)
+    samples = []
     try:
+        # Avoid using the measured primary as a barrier and results store
+        # on every burst. A fixed clock includes backlogs from earlier bursts.
+        ready = barrier(db, node, "perf-ready", {"at": time.perf_counter_ns()})
+        origin = max(x["at"] for x in ready) + 500_000_000
         for wave in range(WARM+WAVES):
             jobs = group_orders(node, 100//NODES, wave)
-            ready = barrier(db, node, f"ready-{wave}", {"at": time.perf_counter_ns()})
-            start = max(x["at"] for x in ready) + 75_000_000
+            start = origin + wave * 100_000_000
             time.sleep(max(0, (start-time.perf_counter_ns())/1e9))
             late = time.perf_counter_ns() - start
             values = await burst(queue, jobs, start)
-            barrier(db, node, f"latency-{wave}", {"answers": values, "late": late})
+            samples.append((node,f"latency-{wave}",Jsonb({"answers": values,"late": late})))
+        with db.transaction(), db.cursor() as cur:
+            cur.executemany("INSERT INTO phases(node,phase,report) VALUES (%s,%s,%s)", samples)
     finally:
         await queue.close()
 

@@ -1,5 +1,7 @@
 # nomos-guardrail-mcp
 
+**P2-B developer preview** · [PostgreSQL ledger and multi-server verification](docs/postgres-p2b.md)
+
 **Opt-in v2 developer preview** · [Enforced local dispatch and stateful budget ledger](docs/dispatch-v2.md).
 The preview needs Python 3.10+ and the separate requirements-v2.txt dependency.
 The original server below remains advisory. Its digest supports consistency checks,
