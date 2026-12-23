@@ -82,8 +82,16 @@ def compete(pair, lids, issuer, provider, requests, worker=FrameEngine):
     return winners[0]
 
 
-def interrupt_commit(pair, engine, requests):
+def interrupt_commit(pair, engine, requests, *, replay=None):
     """Interrupt a real dispatch after local WAL flush but before remote acknowledgement."""
+    def submit():
+        if replay is None:
+            return engine.run(requests)
+        # Bypass the recovery read's own WAL fence to isolate the duplicate
+        # settlement branch, exactly as when two settlers see the same ticket.
+        with engine.db.pool.connection() as conn:
+            return engine._write(conn, "finish", *replay)
+
     with (psycopg.connect(pair.primary_dsn, autocommit=True) as monitor,
           psycopg.connect(pair.primary_dsn, autocommit=True) as blocker,
           ThreadPoolExecutor(1) as pool, ExitStack() as cleanup):
@@ -92,7 +100,7 @@ def interrupt_commit(pair, engine, requests):
         cleanup.callback(blocker.execute, "ROLLBACK")
         blocker.execute("SELECT 1 FROM nomos_pg.policy WHERE ledger_id=%s FOR UPDATE",
                         (min(r[0] for r in requests),))
-        pending = pool.submit(engine.run, requests)
+        pending = pool.submit(submit)
 
         def blocked():
             return monitor.execute("""SELECT pid FROM pg_stat_activity
@@ -210,6 +218,10 @@ def exercise(center, pair, worker=FrameEngine):
         identities.update(compete(*args, race, worker))
         winning_frame = next(iter(identities.values()))[:30]
         expect(race, winning_frame, "COMMITTED")
+        replay = engine._read(winning_frame)
+        require(interrupt_commit(pair, engine, race, replay=replay) == winning_frame,
+                "duplicate settlement lost its identity")
+        check(engine, shards)
         missing = interrupt_commit(pair, engine, lost)
         expect(lost, missing, "CLAIMED")
         check(engine, shards)
@@ -262,8 +274,8 @@ def exercise(center, pair, worker=FrameEngine):
         for frame, state in set(expected.values()):
             require(engine.reconcile(frame) == state, "recovery changed a terminal result")
         check(engine, shards)
-        return dict(worker=worker.__name__, promotions_ms=promotions, standby_outages=6, clients=CLIENTS,
-                    cancelled_sync_waits=2, uncertain_claims=len(lost),
+        return dict(worker=worker.__name__, promotions_ms=promotions, standby_outages=7, clients=CLIENTS,
+                    cancelled_sync_waits=3, uncertain_claims=len(lost),
                     competing_orders=len(race), losing_batches=CLIENTS-1, ledgers=len(lids),
                     receipt_recoveries=len(paid), refused=len(lost), operations=len(expected),
                     committed_orders=len(expected)-len(lost), budget=budget,

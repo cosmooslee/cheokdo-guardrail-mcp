@@ -11,7 +11,7 @@ principal and bind the plan to the verified catalog scope before execution.
 ## Build and verify
 
 Run in `native/` with Rust 1.88 or newer, Cargo, the system libpq.so.5 and
-OpenSSL 3 libcrypto (Ubuntu packages `libpq5` and `libssl-dev`). The Linux library is
+libsodium.so.23 (Ubuntu packages `libpq5` and `libsodium23`). The Linux library is
 `target/release/libnomos_native.so`.
 
 ```sh

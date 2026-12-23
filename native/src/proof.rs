@@ -1,81 +1,95 @@
-//! P2-F wire-compatible Ed25519 proofs for the direct worker.
-//! Key material stays in OpenSSL after import. No Rust copy of a seed is retained.
+//! P2-F compatible Ed25519 proofs using the libsodium detached signature API.
+//! The native worker holds the expanded secret in a guarded allocation.
+use std::ffi::{c_int, c_void};
+use std::ptr::NonNull;
 
-use std::ffi::{c_char, c_int, c_void};
-use std::ptr::{null, null_mut, NonNull};
-
-#[link(name = "crypto")]
+#[link(name = "libsodium.so.23", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
-    fn EVP_PKEY_new_raw_private_key_ex(
-        libctx: *mut c_void,
-        name: *const c_char,
-        prop: *const c_char,
-        key: *const u8,
-        len: usize,
-    ) -> *mut c_void;
-    fn EVP_PKEY_get_raw_public_key(key: *const c_void, out: *mut u8, len: *mut usize) -> c_int;
-    fn EVP_PKEY_new_raw_public_key_ex(
-        libctx: *mut c_void,
-        name: *const c_char,
-        prop: *const c_char,
-        key: *const u8,
-        len: usize,
-    ) -> *mut c_void;
-    fn EVP_PKEY_free(key: *mut c_void);
-    fn EVP_MD_CTX_new() -> *mut c_void;
-    fn EVP_MD_CTX_free(ctx: *mut c_void);
-    fn EVP_DigestSignInit(
-        ctx: *mut c_void,
-        pctx: *mut *mut c_void,
-        md: *const c_void,
-        engine: *mut c_void,
-        key: *mut c_void,
-    ) -> c_int;
-    fn EVP_DigestVerifyInit(
-        ctx: *mut c_void,
-        pctx: *mut *mut c_void,
-        md: *const c_void,
-        engine: *mut c_void,
-        key: *mut c_void,
-    ) -> c_int;
-    fn EVP_DigestSign(
-        ctx: *mut c_void,
+    fn sodium_init() -> c_int;
+    fn sodium_malloc(size: usize) -> *mut c_void;
+    fn sodium_free(p: *mut c_void);
+    fn crypto_sign_ed25519_seed_keypair(pk: *mut u8, sk: *mut u8, seed: *const u8) -> c_int;
+    fn crypto_sign_ed25519_detached(
         sig: *mut u8,
-        len: *mut usize,
-        message: *const u8,
-        bytes: usize,
+        len: *mut u64,
+        msg: *const u8,
+        n: u64,
+        sk: *const u8,
     ) -> c_int;
-    fn EVP_DigestVerify(
-        ctx: *mut c_void,
+    fn crypto_sign_ed25519_verify_detached(
         sig: *const u8,
-        len: usize,
-        message: *const u8,
-        bytes: usize,
+        msg: *const u8,
+        n: u64,
+        pk: *const u8,
     ) -> c_int;
 }
 
-struct Key(NonNull<c_void>);
+struct Secret(NonNull<c_void>);
 
-impl Drop for Key {
+impl Drop for Secret {
     fn drop(&mut self) {
-        // SAFETY: owns one successful new_raw_* import and is never cloned.
-        unsafe { EVP_PKEY_free(self.0.as_ptr()) };
+        // SAFETY: one unique sodium_malloc allocation. sodium_free clears it.
+        unsafe { sodium_free(self.0.as_ptr()) };
     }
 }
 
-struct Context(NonNull<c_void>);
-
-impl Context {
-    fn new() -> Option<Self> {
-        // SAFETY: fresh, uniquely owned one-shot digest context.
-        NonNull::new(unsafe { EVP_MD_CTX_new() }).map(Self)
-    }
+struct Role {
+    private: Secret,
+    public: [u8; 32],
+    id: String,
 }
 
-impl Drop for Context {
-    fn drop(&mut self) {
-        // SAFETY: paired with the successful allocation above on every exit.
-        unsafe { EVP_MD_CTX_free(self.0.as_ptr()) };
+impl Role {
+    fn import(seed: &[u8; 32]) -> Option<Self> {
+        // SAFETY: thread-safe, idempotent initialization precedes allocation.
+        if unsafe { sodium_init() } < 0 {
+            return None;
+        }
+        let mut public = [0; 32];
+        // SAFETY: libsodium Ed25519 requires 32 seed bytes, 32 public key
+        // bytes, and 64 secret key bytes. All three buffers are disjoint.
+        unsafe {
+            let private = Secret(NonNull::new(sodium_malloc(64))?);
+            if crypto_sign_ed25519_seed_keypair(
+                public.as_mut_ptr(),
+                private.0.as_ptr().cast(),
+                seed.as_ptr(),
+            ) != 0
+            {
+                return None;
+            }
+            Some(Self {
+                private,
+                public,
+                id: hex(&public),
+            })
+        }
+    }
+
+    fn sign_checked(&self, message: &str) -> Option<String> {
+        let mut sig = [0; 64];
+        let mut len = 0;
+        let n = message.len() as u64;
+        // SAFETY: the key pair and bounded message live throughout both
+        // synchronous calls. The 64-byte signature is verified with only
+        // the public key. Never publish on an error or unexpected length.
+        let ok = unsafe {
+            crypto_sign_ed25519_detached(
+                sig.as_mut_ptr(),
+                &mut len,
+                message.as_ptr(),
+                n,
+                self.private.0.as_ptr().cast(),
+            ) == 0
+                && len == sig.len() as u64
+                && crypto_sign_ed25519_verify_detached(
+                    sig.as_ptr(),
+                    message.as_ptr(),
+                    n,
+                    self.public.as_ptr(),
+                ) == 0
+        };
+        ok.then(|| hex(&sig))
     }
 }
 
@@ -87,89 +101,6 @@ fn hex(bytes: &[u8]) -> String {
         out.push(DIGITS[(byte & 15) as usize] as char);
     }
     out
-}
-
-struct Role {
-    private: Key,
-    public: Key,
-    id: String,
-}
-
-impl Role {
-    fn import(seed: &[u8; 32]) -> Option<Self> {
-        let name = c"ED25519".as_ptr();
-        let mut raw = [0; 32];
-        let mut len = raw.len();
-        // SAFETY: valid C literal and fixed-length buffers. Both constructors
-        // copy their input. Use distinct public-only verification handles.
-        unsafe {
-            let private = Key(NonNull::new(EVP_PKEY_new_raw_private_key_ex(
-                null_mut(),
-                name,
-                null(),
-                seed.as_ptr(),
-                seed.len(),
-            ))?);
-            if EVP_PKEY_get_raw_public_key(private.0.as_ptr(), raw.as_mut_ptr(), &mut len) != 1
-                || len != raw.len()
-            {
-                return None;
-            }
-            let public = Key(NonNull::new(EVP_PKEY_new_raw_public_key_ex(
-                null_mut(),
-                name,
-                null(),
-                raw.as_ptr(),
-                len,
-            ))?);
-            Some(Self {
-                private,
-                public,
-                id: hex(&raw),
-            })
-        }
-    }
-
-    fn sign_checked(&self, message: &str) -> Option<String> {
-        let signer = Context::new()?;
-        let verifier = Context::new()?;
-        let mut sig = [0; 64];
-        let mut len = sig.len();
-        // SAFETY: the key pair outlives both contexts. Ed25519 takes a null
-        // digest and one-shot inputs. Check the output length before reuse.
-        let ok = unsafe {
-            EVP_DigestSignInit(
-                signer.0.as_ptr(),
-                null_mut(),
-                null(),
-                null_mut(),
-                self.private.0.as_ptr(),
-            ) == 1
-                && EVP_DigestSign(
-                    signer.0.as_ptr(),
-                    sig.as_mut_ptr(),
-                    &mut len,
-                    message.as_ptr(),
-                    message.len(),
-                ) == 1
-                && len == sig.len()
-                && EVP_DigestVerifyInit(
-                    verifier.0.as_ptr(),
-                    null_mut(),
-                    null(),
-                    null_mut(),
-                    self.public.0.as_ptr(),
-                ) == 1
-                && EVP_DigestVerify(
-                    verifier.0.as_ptr(),
-                    sig.as_ptr(),
-                    len,
-                    message.as_ptr(),
-                    message.len(),
-                ) == 1
-        };
-        ok.then(|| hex(&sig))
-    }
 }
 
 fn lower_hex(s: &str, size: usize) -> bool {

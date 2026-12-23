@@ -171,7 +171,17 @@ BEGIN
         WHERE c.fid=id AND c.scope=book AND c.issued=ts AND c.plan=body AND c.sig=issuer_sig
             AND t.outcome=result AND t.proof=receipt) THEN RAISE SQLSTATE 'N0010'; END IF;
     INSERT INTO nomos_pg.frame_settled(fid) VALUES(id) ON CONFLICT DO NOTHING;
-    IF NOT FOUND THEN RETURN result; END IF;
+    IF NOT FOUND THEN
+        -- A competing settler may have lost its SyncRep acknowledgement
+        -- after our last read. A fresh commit covers that earlier WAL too.
+        -- Lock only the first book and leave every balance unchanged.
+        UPDATE nomos_pg.policy p SET held=p.held
+            FROM nomos_pg.frame_books b
+            WHERE p.ledger_id=(body::jsonb->0->>0)
+              AND b.ledger_id=p.ledger_id AND b.scope=book;
+        IF NOT FOUND THEN RAISE SQLSTATE 'N0010'; END IF;
+        RETURN result;
+    END IF;
     FOR part IN SELECT value FROM jsonb_array_elements(body::jsonb) LOOP
         charge := (part->>1)::bigint;
         UPDATE nomos_pg.policy p SET held=p.held-charge,

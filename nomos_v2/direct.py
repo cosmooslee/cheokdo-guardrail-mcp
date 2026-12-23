@@ -48,6 +48,7 @@ class DirectEngine(FrameEngine):
         super().__init__(shards, issuer, provider, atomic=atomic)
         self._pid = os.getpid()
         self.last_phase_ns = None
+        self._uncertain = False
         try:
             lib = _direct()
             self._app = "nomos-direct-" + secrets.token_hex(8)
@@ -84,6 +85,8 @@ class DirectEngine(FrameEngine):
         reply = _Reply()
         with self._lock:
             self.last_phase_ns = None
+            if self._uncertain:
+                raise psycopg.OperationalError("uncertain commit, audit original orders and reopen")
             if not self._session:
                 raise Denied("closed direct worker")
             code = self._lib.nomos_dispatch(self._session, raw, len(raw), c.byref(reply))
@@ -91,26 +94,39 @@ class DirectEngine(FrameEngine):
                 raise Denied("frame conflict, budget or authorization rejected")
             if code == -2:
                 raise psycopg.errors.ObjectNotInPrerequisiteState("synchronous writer unavailable")
-            if code not in (1, 2):
-                raise psycopg.OperationalError("uncertain commit, audit original orders and reopen")
-            fid = reply.fid.decode("ascii")
-            indices = reply.positions[:reply.count]
-            if (not FID.fullmatch(fid) or reply.count != len(requests)
-                    or sorted(indices) != list(range(len(requests)))):
-                raise psycopg.OperationalError("invalid native reply, audit original orders")
-            state = "COMMITTED"
-            if code == 2:
-                # A concurrent worker durably recorded its outcome first. Check
-                # the signed winner including order membership before settlement.
-                frame, winner, _ = self._read(fid)
-                members = self._expand(frame["plan"])
-                if (frame["inline"] or winner not in ("COMMITTED", "REJECTED")
-                        or members.keys() != set(requests)
-                        or [members[r][0] for r in requests] != indices):
-                    raise Denied("inconsistent provider winner")
-                state = self.reconcile(fid)
-                if state != winner:
-                    raise Denied("provider winner changed")
+            try:
+                fid, indices, state = self._confirmed_reply(code, reply, requests)
+            except Exception as exc:
+                # The claim may already be durable, including on a losing ticket
+                # race. A control-path denial does not undo that hold.
+                self._uncertain = True
+                self._session = None
+                self._disconnect()
+                raise psycopg.OperationalError(
+                    "uncertain commit, audit original orders and reopen"
+                ) from exc
             self.last_phase_ns = tuple(reply.timings)
         return [dict(operation_id=fid + format(pos, "02x"), order_id=r[2], state=state)
                 for r, pos in zip(requests, indices, strict=True)]
+
+    def _confirmed_reply(self, code, reply, requests):
+        if code not in (1, 2):
+            raise Denied("unconfirmed native reply")
+        fid = reply.fid.decode("ascii")
+        indices = reply.positions[:reply.count]
+        if (not FID.fullmatch(fid) or reply.count != len(requests)
+                or sorted(indices) != list(range(len(requests)))):
+            raise Denied("invalid native reply")
+        if code == 1:
+            return fid, indices, "COMMITTED"
+        # A concurrent worker recorded its outcome first. Check the signed
+        # winner including order membership before settlement.
+        frame, winner, _ = self._read(fid)
+        members = self._expand(frame["plan"])
+        if (frame["inline"] or winner not in ("COMMITTED", "REJECTED")
+                or members.keys() != set(requests)
+                or [members[r][0] for r in requests] != indices):
+            raise Denied("inconsistent provider winner")
+        if self.reconcile(fid) != winner:
+            raise Denied("provider winner changed")
+        return fid, indices, winner

@@ -74,8 +74,7 @@ class DirectTests(fixtures.FrameFixture):
         self.assertEqual(worker.audit(), {})
         self.assertEqual(len(worker.run(group)), 2)
 
-    def test_independent_refusal_wins_between_claim_and_ticket(self):
-        worker = self.connect()
+    def race_refusal(self, worker):
         group = [self.request(17, "b"), self.request(18)]
         with ThreadPoolExecutor(1) as pool:
             with self.a.transaction() as blocker:
@@ -88,7 +87,11 @@ class DirectTests(fixtures.FrameFixture):
                 frame = worker._verify(row)
                 sig = worker._receipt(frame, "REJECTED")
                 self.assertTrue(worker._write(blocker, "record", frame, "REJECTED", sig))
-            rows = future.result(timeout=5)
+            return group, future.result(timeout=5)
+
+    def test_independent_refusal_wins_between_claim_and_ticket(self):
+        worker = self.connect()
+        group, rows = self.race_refusal(worker)
         self.assertEqual([r["state"] for r in rows], ["REJECTED"] * 2)
         self.assertEqual(worker.audit()[group[0][0], group[0][2]]["state"], "REJECTED")
         self.assertEqual([s.balances()["available"] for s in self.shards], [20000, 20000])
@@ -140,3 +143,33 @@ class DirectTests(fixtures.FrameFixture):
                     db.execute(psycopg.sql.SQL("DROP TRIGGER fail_late ON nomos_pg.{}")
                                .format(psycopg.sql.Identifier(target)))
                     db.execute("DROP FUNCTION nomos_pg.test_late_failure()")
+
+    def test_competing_ticket_followed_by_recovery_error_is_uncertain(self):
+        worker = self.connect()
+        with patch.object(worker, "reconcile", side_effect=Denied("injected")):
+            self.assertRaisesRegex(psycopg.OperationalError, "uncertain commit",
+                                   self.race_refusal, worker)
+        self.assertRaises(psycopg.OperationalError, worker.run, [self.request(25)])
+        reader = self.engine(reopen=True)
+        records = reader.audit()
+        self.assertEqual(len(records), 2)
+        self.assertEqual({r["state"] for r in records.values()}, {"CLAIMED"})
+        fid = next(iter(records.values()))["operation_id"][:30]
+        self.assertEqual(reader.reconcile(fid), "REJECTED")
+        self.assertEqual([s.balances()["available"] for s in self.shards], [20000, 20000])
+
+    def test_duplicate_finish_forces_a_new_write_without_an_extra_charge(self):
+        worker = self.connect()
+        row = worker.run([self.request(8), self.request(2, "b")])[0]
+        frame, status, proof = worker._read(row["operation_id"][:30])
+        balances = [s.balances() for s in self.shards]
+        with self.a.pool.connection() as db:
+            def versions():
+                return db.execute("SELECT ledger_id,xmin::text FROM nomos_pg.policy "
+                                  "WHERE ledger_id=ANY(%s) ORDER BY ledger_id",
+                                  ([self.a.ledger_id, self.b.ledger_id],)).fetchall()
+            previous = versions()
+            self.assertEqual(worker._write(db, "finish", frame, status, proof), "COMMITTED")
+            self.assertNotEqual(previous, versions())
+        self.assertEqual([s.balances() for s in self.shards], balances)
+        self.assertEqual(len(worker.audit()), 2)

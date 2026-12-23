@@ -59,6 +59,12 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r requirements-pg.txt
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
       - name: Build and test the native planner
         working-directory: native
         env:
@@ -233,6 +239,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
       - name: Verify all three commit boundaries on disposable synchronous pairs
         run: |
           python3 -m venv .venv
@@ -312,6 +324,12 @@ jobs:
           ref: 2cd7dd8d512bcd9d95adba85255f2258fe723a4f
           path: baseline-p2d
           persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
       - name: Require 100x full settlement throughput and P95 at most 5 ms
         run: |
           python3 -m venv .venv
@@ -349,6 +367,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
       - name: Check one million signed orders across five in-flight writer crashes
         run: |
           python3 -m venv .venv

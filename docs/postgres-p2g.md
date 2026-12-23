@@ -7,7 +7,7 @@ All examples simulate the provider. No real truck is dispatched.
 ## Reproduce the live demo
 
 On Linux, use an unprivileged account, Python 3.12, Rust 1.88 or later,
-OpenSSL 3 development files, libpq.so.5 and PostgreSQL 16 tools. Use a
+libsodium.so.23, libpq.so.5 and PostgreSQL 16 tools. Use a
 disk-backed temporary directory with space for the disposable clusters.
 Example for Ubuntu 24.04 with those tools installed, from the repository root.
 
@@ -63,7 +63,7 @@ Four ledgers here share one spending primary and its standby.
    authorizes principals, sums integer prices and maps the sorted ledger
    plan back to input order. The direct session verifies its physical
    database identity, roles, policy revision, scope, sync requirement and
-   set of books. OpenSSL signs and verifies the P2-F wire format.
+   set of books. Libsodium signs and verifies the P2-F wire format.
 2. PostgreSQL locks balances in deterministic ledger order. It applies
    all page masks in one statement and checks the exact count and price
    **per ledger**. An offsetting price error on another book still fails.
@@ -78,7 +78,9 @@ Four ledgers here share one spending primary and its standby.
    and audit the original orders. A durable ticket can be reconciled
    without reissuing it. Preserve a hold without evidence until the provider
    records an irreversible refusal or a confirmed result. Never release a
-   hold on timeout alone.
+   hold on timeout alone. A duplicate settlement makes an additional
+   balance-neutral write before returning so the new synchronous commit
+   also covers the winning transaction if it lost its replication ACK.
 
 The Rust path uses named prepared statements, a pinned database session
 and a generic query plan. It has no Python callbacks during ordinary
