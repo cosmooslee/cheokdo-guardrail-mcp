@@ -76,9 +76,28 @@ jobs:
       - name: Exercise four application containers and PostgreSQL over an internal bridge
         run: bash benchmarks/pg_cluster.sh
 
+  pg-failover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Crash the writer during 100 live reservations and race recovery
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_failover --cycles 3
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 5 --period-ms 50 --tuned
+
   pg-soak:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[soak]')
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        period_ms: [100, 50]
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -90,4 +109,4 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           postgres --version
-          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 900 --period-ms 100
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 600 --period-ms ${{ matrix.period_ms }} --tuned

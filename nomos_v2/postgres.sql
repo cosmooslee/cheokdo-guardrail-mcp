@@ -176,7 +176,7 @@ END $$;
 -- leaves no hold, proposal, event or operation. Mixed groups use reserve().
 CREATE OR REPLACE FUNCTION nomos_pg.admit(
     lid text, expected bigint, signer text, issued bigint,
-    batch_id text, signed_members text, sig text
+    batch_id text, signed_members text, sig text, compact boolean
 ) RETURNS TABLE (idx int, operation_id text, order_id text, amount bigint,
                  expires_at bigint, state text)
 LANGUAGE plpgsql VOLATILE AS $$
@@ -231,6 +231,14 @@ BEGIN
                issued+p.ttl<=floor(extract(epoch FROM clock_timestamp())) THEN
                 RAISE EXCEPTION 'grant outside time window';
             END IF;
+            -- The caller already signed every field. For a completely new
+            -- group a single bound acknowledgement avoids re-parsing JSON
+            -- and returning every proposal while the policy lock is held.
+            IF compact THEN
+                RETURN QUERY SELECT -2,batch_id,NULL::text,accepted::bigint,
+                                    issued+p.ttl,'RESERVED'::text;
+                RETURN;
+            END IF;
             RETURN QUERY SELECT x.i,x.op,x.job,x.cost_krw,issued+p.ttl,'RESERVED'::text
                FROM jsonb_to_recordset(requests)
                     AS x(i int, op text, job text, cost_krw bigint);
@@ -251,6 +259,16 @@ BEGIN
     RETURN QUERY SELECT * FROM nomos_pg.reserve(
         lid,expected,signer,issued,batch_id,signed_members,sig);
 END $$;
+-- Retain the original per-row SQL interface for existing clients.
+CREATE OR REPLACE FUNCTION nomos_pg.admit(
+    lid text, expected bigint, signer text, issued bigint,
+    batch_id text, signed_members text, sig text
+) RETURNS TABLE (idx int, operation_id text, order_id text, amount bigint,
+                 expires_at bigint, state text)
+LANGUAGE sql VOLATILE AS $$
+    SELECT * FROM nomos_pg.admit($1,$2,$3,$4,$5,$6,$7,false);
+$$;
+
 -- Optional HA profile. A lost receiver must not silently relax durability.
 -- The preflight is an availability check. PostgreSQL's synchronous commit
 -- (not this snapshot) waits for the WAL flush if the peer goes away mid-call.

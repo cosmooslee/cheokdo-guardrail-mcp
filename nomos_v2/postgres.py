@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import ConnectionPool
 
 from .keys import public_id, sign, verify
@@ -130,17 +130,28 @@ class PgLedger:
             yield db
 
     def _reload(self):
-        # Single statement snapshot. The cache never authorizes on its own.
+        # Use a short read-only snapshot. Do not repeat keys and policy
+        # metadata for every order, or retain one dict per order in memory.
+        with self.pool.connection() as db, db.transaction():
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            policy = db.execute("""SELECT issuer,provider,ttl,revision FROM nomos_pg.policy
+                                 WHERE ledger_id=%s""", (self.ledger_id,)).fetchone()
+            if not policy:
+                raise Denied("unknown ledger")
+            with db.cursor(row_factory=tuple_row) as cur:
+                cur.execute("""SELECT order_id,principal,carrier,amount FROM nomos_pg.orders
+                       WHERE ledger_id=%s AND (%s::text IS NULL OR principal=%s)""",
+                            (self.ledger_id, self._catalog_principal, self._catalog_principal))
+                catalog = {job: (actor, fleet, cost) for job, actor, fleet, cost in cur}
+        self._catalog = (policy, catalog)
+
+    def _stale(self, revision):
+        # An unknown order must not turn into a full catalog scan on every
+        # denial. Only a revision change can add or reassign a business key.
         with self.pool.connection() as db:
-            rows = db.execute("""SELECT p.issuer,p.provider,p.ttl,p.revision,
-                                o.order_id,o.principal,o.carrier,o.amount
-                        FROM nomos_pg.policy p LEFT JOIN nomos_pg.orders o
-                          ON o.ledger_id=p.ledger_id AND (%s::text IS NULL OR o.principal=%s)
-                        WHERE p.ledger_id=%s""", (self._catalog_principal,
-                            self._catalog_principal, self.ledger_id)).fetchall()
-        if not rows:
-            raise Denied("unknown ledger")
-        self._catalog = (rows[0], {r["order_id"]: r for r in rows if r["order_id"]})
+            row = db.execute("SELECT revision FROM nomos_pg.policy WHERE ledger_id=%s",
+                             (self.ledger_id,)).fetchone()
+        return not row or row["revision"] != revision
 
     def identity(self):
         p, _ = self._catalog
@@ -170,15 +181,15 @@ class PgLedger:
                 if self._catalog_principal is not None and self._catalog_principal != actor:
                     continue
                 spec = catalog.get(job)
-                if not spec or spec["principal"] != actor:
+                if not spec or spec[0] != actor:
                     missing = True
                     continue
                 if job not in indexes:
                     payload.append(dict(i=i, op=uuid4().hex, job=job, actor=actor,
-                                        fleet=spec["carrier"], cost_krw=spec["amount"]))
+                                        fleet=spec[1], cost_krw=spec[2]))
                     indexes[job] = []
                 indexes[job].append(i)
-            if missing and attempt == 0:
+            if missing and attempt == 0 and self._stale(p["revision"]):
                 self._reload()
                 continue
             answers = [None] * len(requests)
@@ -193,13 +204,27 @@ class PgLedger:
             # Autocommit waits for the entire function's transaction to finish.
             # Pass the guard as a volatile argument so the check precedes
             # admission without adding a client/server round trip.
-            query = ("SELECT * FROM nomos_pg.admit(nomos_pg.require_sync(%s),%s,%s,%s,%s,%s,%s)"
+            query = ("SELECT * FROM nomos_pg.admit(nomos_pg.require_sync(%s),%s,%s,%s,%s,%s,%s,true)"
                      if self.require_sync else
-                     "SELECT * FROM nomos_pg.admit(%s,%s,%s,%s,%s,%s,%s)")
+                     "SELECT * FROM nomos_pg.admit(%s,%s,%s,%s,%s,%s,%s,true)")
             with self.pool.connection() as db, _confirmed(db):
                 rows = db.execute(query,
                                   (self.ledger_id, p["revision"], signer, now,
                                    mid, members, signature)).fetchall()
+            # A compact acknowledgement is valid only for a completely
+            # fresh, fully funded group. The DB supplies the exact expiry.
+            if rows and rows[0]["idx"] == -2:
+                ack = rows[0]
+                if (len(rows) != 1 or ack["operation_id"] != mid
+                        or ack["amount"] != len(payload) or ack["state"] != "RESERVED"
+                        or ack["expires_at"] != now+p["ttl"]):
+                    raise RuntimeError("inconsistent group confirmation")
+                for item in payload:
+                    for i in indexes[item["job"]]:
+                        answers[i] = dict(operation_id=item["op"], order_id=item["job"],
+                                          amount=item["cost_krw"], expires_at=ack["expires_at"],
+                                          state="RESERVED")
+                return answers
             if rows and rows[0]["idx"] == -1:
                 self._reload()
                 continue

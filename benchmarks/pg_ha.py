@@ -36,6 +36,9 @@ def _ports():
 class Cluster:
     """Use as a context manager. The dsn remains valid after role changes."""
 
+    def __init__(self, *, tuned=False):
+        self.tuned = tuned
+
     def __enter__(self):
         self._stack = ExitStack()
         try:
@@ -95,6 +98,12 @@ class Cluster:
                 "-c unix_socket_directories='' -c shared_buffers=64MB "
                 "-c fsync=on -c full_page_writes=on -c synchronous_commit=on "
                 "-c wal_level=replica -c synchronous_standby_names=nomos_follower")
+        if self.tuned:
+            # A separate test profile for Linux hosts with memory to spare.
+            # Preserve flush-on-commit and normal time-based checkpoints.
+            opts += (" -c shared_buffers=512MB -c wal_buffers=16MB "
+                     "-c wal_compression=on -c max_wal_size=2GB "
+                     "-c track_wal_io_timing=on -c track_io_timing=on")
         self._stack.callback(self._stop, data)
         _run("pg_ctl", "-D", data, "-l", self._root / (data.name + ".log"),
              "-o", opts, "-w", "start", env=self._env)
@@ -232,14 +241,28 @@ def main():
     parser.add_argument("--seconds", type=int, default=600)
     parser.add_argument("--period-ms", type=int, default=100)
     parser.add_argument("--strict-slo", action="store_true")
+    parser.add_argument("--tuned", action="store_true")
     args = parser.parse_args()
-    with Cluster() as cluster:
+    with Cluster(tuned=args.tuned) as cluster:
+        with psycopg.connect(cluster.primary_dsn) as db:
+            settings = db.execute("""SELECT name, setting, unit FROM pg_settings
+                    WHERE name IN ('shared_buffers','wal_buffers','wal_compression','max_wal_size',
+                    'wal_sync_method','server_version','synchronous_commit','fsync',
+                    'synchronous_standby_names','full_page_writes') ORDER BY name""").fetchall()
+            print("settings", json.dumps(settings), flush=True)
         print("standby outage", json.dumps(cluster.probe_sync_loss()), flush=True)
 
         def promote():
+            with psycopg.connect(cluster.primary_dsn) as db:
+                stats = db.execute("""SELECT wal_bytes::bigint,wal_fpi,wal_sync,
+                            wal_sync_time,wal_write_time,checkpoints_timed,checkpoints_req,
+                            buffers_backend_fsync FROM pg_stat_wal CROSS JOIN pg_stat_bgwriter""")
+                print("cumulative cluster I/O", json.dumps(dict(zip(
+                    [col.name for col in stats.description], stats.fetchone()))), flush=True)
             print("post-load promotion", json.dumps(cluster.failover()), flush=True)
 
-        run(cluster.dsn, **vars(args), require_sync=True, after_audit=promote)
+        run(cluster.dsn, seconds=args.seconds, period_ms=args.period_ms,
+            strict_slo=args.strict_slo, require_sync=True, after_audit=promote)
 
 
 if __name__ == "__main__":
