@@ -1,5 +1,7 @@
 # P2-B · PostgreSQL dispatch ledger
 
+For synchronous replication, HA client options and promotion drills, see [P2-C](postgres-p2c.md).
+
 An opt-in ledger shared by application servers. A single writable PostgreSQL
 primary coordinates each budget. This is a developer preview. A durable ticket
 in a separate PostgreSQL transaction models a carrier response. No live order

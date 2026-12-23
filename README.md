@@ -1,5 +1,7 @@
 # nomos-guardrail-mcp
 
+**P2-C developer preview** · [Synchronous PostgreSQL, load tests and failure drills](docs/postgres-p2c.md) · [Measurements and limits](docs/postgres-p2c-results.md)
+
 **P2-B developer preview** · [PostgreSQL ledger and multi-server verification](docs/postgres-p2b.md)
 
 **Opt-in v2 developer preview** · [Enforced local dispatch and stateful budget ledger](docs/dispatch-v2.md).
