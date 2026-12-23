@@ -245,6 +245,7 @@ def main():
     parser.add_argument("--period-ms", type=int, default=100)
     parser.add_argument("--strict-slo", action="store_true")
     parser.add_argument("--shared-writer", action="store_true")
+    parser.add_argument("--interrupt", action="store_true")
     parser.add_argument("--tuned", action="store_true")
     args = parser.parse_args()
     with Cluster(tuned=args.tuned) as cluster:
@@ -267,7 +268,7 @@ def main():
 
         run(cluster.dsn, seconds=args.seconds, period_ms=args.period_ms,
             strict_slo=args.strict_slo, require_sync=True, after_audit=promote,
-            shared_writer=args.shared_writer)
+            shared_writer=args.shared_writer, interrupt=cluster.failover if args.interrupt else None)
 
 
 if __name__ == "__main__":

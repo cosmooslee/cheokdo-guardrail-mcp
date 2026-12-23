@@ -179,26 +179,57 @@ def summary(shards, period_ms):
                 strict_pass=max(*minute_p95, *node_p95, _rank(ordered)) <= LIMIT_NS)
 
 
-def _replica(dsn, lid, node, secret, waves, period_ms, pipe, require_sync):
+class _RetryReservations:
+    """Fault drill only. Retry the exact business keys on transient loss.
+
+    The issuer and policy are fixed throughout this synthetic trial. This
+    wrapper cannot execute a provider action or retry a worker claim.
+    """
+    def __init__(self, ledger):
+        self.ledger = ledger
+        self.interruptions = []
+
+    def reserve_many(self, requests, key):
+        first = time.perf_counter_ns()
+        attempts = 0
+        while True:
+            try:
+                rows = self.ledger.reserve_many(requests, key)
+            except (psycopg.OperationalError, psycopg.errors.ObjectNotInPrerequisiteState):
+                if time.perf_counter_ns() - first >= 60_000_000_000:
+                    raise
+                attempts += 1
+                time.sleep(.025)
+                continue
+            if attempts:
+                self.interruptions.append(dict(requests=len(requests), retries=attempts,
+                                               first_ns=first, returned_ns=time.perf_counter_ns()))
+            return rows
+
+
+def _replica(dsn, lid, node, secret, waves, period_ms, pipe, require_sync, recovery):
     issuer = Ed25519PrivateKey.from_private_bytes(secret)
     ledger = PgLedger(dsn, lid, catalog_principal=actor(node), require_sync=require_sync)
     try:
         pipe.send("ready")
         start_ns = pipe.recv()
-        pipe.send(asyncio.run(measure(ledger, issuer, node, waves, period_ms, start_ns)))
+        target = _RetryReservations(ledger) if recovery else ledger
+        shard = asyncio.run(measure(target, issuer, node, waves, period_ms, start_ns))
+        pipe.send((shard, target.interruptions if recovery else []))
     finally:
         ledger.close()
         pipe.close()
 
 
-def _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync):
+def _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync, interrupt):
     ctx = mp.get_context("spawn")
     processes, readers = [], []
     try:
         for node in range(NODES):
             parent, child = ctx.Pipe()
             proc = ctx.Process(target=_replica, args=(dsn, lid, node, issuer.private_bytes_raw(),
-                                                      waves, period_ms, child, require_sync))
+                                                      waves, period_ms, child, require_sync,
+                                                      interrupt is not None))
             proc.start()
             child.close()
             processes.append(proc)
@@ -209,10 +240,29 @@ def _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync):
         for pipe in readers:
             pipe.send(start_ns)
         print(f"started {waves} bursts of {NODES*WIDTH} every {period_ms} ms", flush=True)
+        if interrupt is not None:
+            halfway = start_ns + (waves//2) * period_ms * 1_000_000
+            time.sleep(max(0, (halfway-time.perf_counter_ns())/1e9))
+            injected = time.perf_counter_ns()
+            timing = interrupt()
         shards = []
+        interruptions = []
         for pipe in readers:
             require(pipe.poll(seconds + 120), "replica completion timeout")
-            shards.append(pipe.recv())
+            shard, incidents = pipe.recv()
+            shards.append(shard)
+            interruptions.append(incidents)
+        if interrupt is not None:
+            require(all(any(x["returned_ns"] >= injected for x in events)
+                        for events in interruptions), "a replica missed the interruption")
+            resumed = [min(x["returned_ns"] for x in events if x["returned_ns"] >= injected)
+                       for events in interruptions]
+            print("mid-load recovery", json.dumps(dict(
+                **timing, app_processes=len(resumed),
+                retry_groups=sum(len(items) for items in interruptions),
+                retried_orders=sum(x["requests"] for items in interruptions for x in items),
+                failed_group_attempts=sum(x["retries"] for items in interruptions for x in items),
+                replica_recovery_ms=[(end-injected)/1e6 for end in resumed])), flush=True)
         for proc in processes:
             proc.join(timeout=10)
             require(proc.exitcode == 0, "replica failed")
@@ -227,7 +277,9 @@ def _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync):
 
 
 def run(dsn, *, seconds=600, period_ms=100, strict_slo=False, require_sync=False,
-        after_audit=None, shared_writer=False):
+        after_audit=None, shared_writer=False, interrupt=None):
+    if interrupt is not None and (shared_writer or not require_sync or seconds < 4):
+        raise ValueError("mid-load fault requires four processes, sync and >=4 seconds")
     if not 1 <= seconds <= 3600 or not 10 <= period_ms <= 1000 or 1000 % period_ms:
         raise ValueError("use 1..3600 seconds and a 10..1000 ms period dividing 1000")
     waves = seconds * 1000 // period_ms
@@ -246,7 +298,7 @@ def run(dsn, *, seconds=600, period_ms=100, strict_slo=False, require_sync=False
         finally:
             ledger.close()
     else:
-        shards = _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync)
+        shards = _spawned(dsn, lid, issuer, waves, period_ms, seconds, require_sync, interrupt)
     require(all(len(t) == waves*WIDTH for t, _ in shards), "missing waves")
     audit = verify(dsn, lid, shards)
     result = dict(require_sync=require_sync, shared_writer=shared_writer,

@@ -125,3 +125,18 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           .venv/bin/python -W error -m benchmarks.pg_delay --seconds 60 --delay-ms 2
+
+  pg-interrupt:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[interrupt]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Promote halfway through a fixed-rate workload and audit again after a second promotion
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 180 --period-ms 50 --interrupt --tuned
