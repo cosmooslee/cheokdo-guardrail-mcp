@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS nomos_pg.frame_pages (
     used bit(128) NOT NULL DEFAULT B'0'::bit(128),
     PRIMARY KEY(ledger_id,page)
 );
+-- A page with a single tariff stores the amount once and its exact length.
+-- Older pages and mixed-price pages keep their entire ordered vector.
+ALTER TABLE nomos_pg.frame_pages ADD COLUMN IF NOT EXISTS repetitions smallint
+    CHECK (repetitions IS NULL OR (repetitions BETWEEN 2 AND 128 AND cardinality(prices)=1));
 CREATE TABLE IF NOT EXISTS nomos_pg.frame_claims (
     fid text PRIMARY KEY CHECK (fid ~ '^[0-9a-f]{30}$'),
     scope text NOT NULL, issued bigint NOT NULL, plan text NOT NULL, sig text NOT NULL,
@@ -55,8 +59,8 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION nomos_pg.frame_page_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP <> 'UPDATE' OR (OLD.ledger_id,OLD.page,OLD.prices) IS DISTINCT FROM
-            (NEW.ledger_id,NEW.page,NEW.prices) OR (OLD.used & NEW.used)<>OLD.used THEN
+    IF TG_OP <> 'UPDATE' OR (OLD.ledger_id,OLD.page,OLD.prices,OLD.repetitions) IS DISTINCT FROM
+            (NEW.ledger_id,NEW.page,NEW.prices,NEW.repetitions) OR (OLD.used & NEW.used)<>OLD.used THEN
         RAISE EXCEPTION 'cannot rewrite consumed keys or prices' USING ERRCODE='55000';
     END IF;
     RETURN NEW;
@@ -114,10 +118,11 @@ BEGIN
         ), writes AS (
             UPDATE nomos_pg.frame_pages p SET used=p.used | m.mask FROM masks m
             WHERE p.ledger_id=lid AND p.page=m.page AND bit_count(p.used & m.mask)=0
-                AND cardinality(p.prices)>=m.needed
-            RETURNING bit_count(m.mask) AS changed,p.prices,m.offsets
+                AND coalesce(p.repetitions,cardinality(p.prices))>=m.needed
+            RETURNING bit_count(m.mask) AS changed,p.prices,p.repetitions,m.offsets
         )
-        SELECT sum(changed),sum((SELECT sum(prices[i]) FROM unnest(offsets) AS u(i)))
+        SELECT sum(changed),sum(CASE WHEN repetitions IS NOT NULL THEN prices[1]*changed
+            ELSE (SELECT sum(prices[i]) FROM unnest(offsets) AS u(i)) END)
             INTO hits,exact FROM writes;
         IF hits IS DISTINCT FROM jsonb_array_length(part->2) OR exact IS DISTINCT FROM charge THEN
             RAISE SQLSTATE 'N0010';

@@ -233,3 +233,37 @@ class FrameTests(unittest.TestCase):
         self.addCleanup(change, 0)
         change(1)
         self.assertRaises(Denied, worker.audit)
+
+    def test_shared_tariff_tail_and_numerically_invalid_claims(self):
+        # A 130-order price book is one full page and a two-order tail.
+        catalog = {f"order-{i:03}": dict(principal="alice", carrier="fleet", amount=120)
+                   for i in range(130)}
+        root = Escrow.create(self.dsn,self.authority,self.issuer.public_key(),
+                             self.provider.public_key(),root_site=Escrow.initialize(
+                                 self.dsn,require_sync=False),root_id=uuid4().hex,
+                             budget=20000,ttl=600,plan={"a":("alice",20000)},
+                             orders=catalog,require_sync=False)
+        db = root.attach("a",self.dsn,catalog)
+        self.addCleanup(db.close)
+        FrameEngine.install([db])
+        worker=FrameEngine([db],self.issuer,self.provider)
+        self.addCleanup(worker.close)
+        lid=db.ledger_id
+        with db.transaction() as tx:
+            pages=tx.execute("""SELECT prices,repetitions FROM nomos_pg.frame_pages
+                      WHERE ledger_id=%s ORDER BY page""",(lid,)).fetchall()
+            self.assertEqual([(p["prices"],p["repetitions"]) for p in pages],
+                             [([120],128),([120],2)])
+        for charge, indexes in ((120,"130"),(240,"129,129"),(1,"127"),(240,"0,255")):
+            # Force an inconsistent native proposal at the SQL boundary.
+            frame=worker._sign(f'[["{lid}",{charge},[{indexes}]]]',False)
+            with db.pool.connection() as conn:
+                self.assertRaises(Denied,worker._write,conn,"claim",frame,None)
+            self.assertEqual(worker.audit(),{})
+        jobs=[(lid,"alice",job) for job in catalog]
+        worker.run(jobs[:128])
+        worker.run(jobs[128:])
+        self.assertEqual(len(worker.audit()),130)
+        self.assertEqual(db.balances()["committed"],15600)
+        FrameEngine.install([db])
+        self.assertRaises(Denied, worker.run, [jobs[-1]])

@@ -285,8 +285,11 @@ BEGIN
        OR current_setting('synchronous_commit') <> 'on'
        OR current_setting('fsync') <> 'on' OR current_setting('full_page_writes') <> 'on'
        OR current_setting('synchronous_standby_names') = ''
-       OR NOT EXISTS (SELECT FROM pg_stat_replication WHERE state='streaming'
-              AND sync_state='sync' AND flush_lsn IS NOT NULL) THEN
+       -- These three fields in the PG16 replication view all come from
+       -- the WAL sender. Avoid scanning every unrelated backend per commit.
+       OR NOT EXISTS (SELECT FROM pg_catalog.pg_stat_get_wal_senders()
+              WHERE pid IS NOT NULL AND state='streaming' AND sync_state='sync'
+                AND flush_lsn IS NOT NULL) THEN
         RAISE EXCEPTION 'synchronous writer unavailable' USING ERRCODE = '55000';
     END IF;
     RETURN lid;

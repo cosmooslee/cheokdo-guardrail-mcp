@@ -1,5 +1,7 @@
 # nomos-guardrail-mcp
 
+**P2-F developer preview** · [Rust execution, paged escrow ledger, safety and settlement benchmarks](docs/postgres-p2f.md)
+
 **P2-E developer preview** · [Grouped execution, signed settlement and the 100× comparison](docs/postgres-p2e.md) · Merge threshold unmet
 
 **P2-D developer preview** · [Distributed budget allocation, failure drills and latency results](docs/postgres-p2d.md)

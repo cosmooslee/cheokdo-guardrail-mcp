@@ -19,13 +19,23 @@ import psycopg
 
 from .escrow import EscrowLedger, _digest, _site
 from .keys import public_id, sign, verify
-from .ledger import Denied, _valid_id
+from .ledger import Denied
 from .postgres import _confirmed
 
 CLAIM = "nomos.frame.claim.v1"
 TICKET = "nomos.frame.receipt.v1"
-_CALL = c.CFUNCTYPE(c.c_int32, c.c_void_p, c.c_uint8, c.c_void_p, c.c_size_t)
+_CALL = c.CFUNCTYPE(c.c_int32, c.py_object, c.c_uint8, c.c_void_p, c.c_size_t)
 FID = re.compile("[0-9a-f]{30}")
+
+
+@_CALL
+def _storage(handler, action, address, length):
+    # Reuse one FFI trampoline. The context holds a strong reference to
+    # this call's handler until Rust returns. Never propagate an exception.
+    try:
+        return handler(action, address, length)
+    except BaseException:
+        return -1
 
 
 @lru_cache(maxsize=1)
@@ -38,7 +48,7 @@ def _load():
     lib.nomos_free.restype = None
     lib.nomos_plan.argtypes = [c.c_void_p, c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t]
     lib.nomos_plan.restype = c.c_ssize_t
-    lib.nomos_execute.argtypes = [c.c_void_p, c.c_char_p, c.c_size_t, c.c_uint8, _CALL, c.c_void_p]
+    lib.nomos_execute.argtypes = [c.c_void_p, c.c_char_p, c.c_size_t, c.c_uint8, _CALL, c.py_object]
     lib.nomos_execute.restype = c.c_int32
     return lib
 
@@ -104,13 +114,15 @@ def _catalog(db, books):
 
 
 def _check_request(request):
-    if (
-        type(request) not in (list, tuple)
-        or len(request) != 3
-        or any(type(v) is not str or not _valid_id(v) for v in request)
-    ):
-        raise Denied("invalid request")
-    return tuple(request)
+    # Bound user fields before joining them. Rust performs exact membership
+    # and principal checks against a catalog of canonical ASCII identifiers.
+    if type(request) not in (list, tuple) or len(request) != 3:
+        raise Denied("invalid request shape")
+    fields = tuple(request)
+    for v in fields:
+        if type(v) is not str or not 1 <= len(v) <= 128 or not v.isascii() or "|" in v or "\n" in v:
+            raise Denied("invalid request")
+    return fields
 
 
 class FrameEngine:
@@ -150,8 +162,12 @@ class FrameEngine:
                     raise Denied("cannot convert a ledger with history")
                 db.execute("INSERT INTO nomos_pg.frame_books VALUES (%s,%s)", (lid, scope))
                 db.execute(
-                    """INSERT INTO nomos_pg.frame_pages(ledger_id,page,prices)
-                    SELECT %s,pos/128,array_agg(amount ORDER BY pos) FROM (
+                    """INSERT INTO nomos_pg.frame_pages(ledger_id,page,prices,repetitions)
+                    SELECT %s,pos/128,
+                       CASE WHEN min(amount)=max(amount) THEN ARRAY[min(amount)]
+                            ELSE array_agg(amount ORDER BY pos) END,
+                       CASE WHEN min(amount)=max(amount) AND count(*)>1 THEN count(*) END
+                    FROM (
                         SELECT row_number() OVER (ORDER BY order_id COLLATE "C")-1 AS pos,amount
                         FROM nomos_pg.orders WHERE ledger_id=%s
                     ) ordinals GROUP BY pos/128""",
@@ -363,8 +379,7 @@ class FrameEngine:
         requests, raw = self._input(requests)
         frame = members = proof = error = None
 
-        @_CALL
-        def adapter(ctx, action, address, length):
+        def adapter(action, address, length):
             nonlocal frame, members, proof, error
             try:
                 if action in (1, 5):
@@ -401,7 +416,7 @@ class FrameEngine:
                 return -1
 
         with self._lock, self.db.pool.connection() as db:
-            code = self._lib.nomos_execute(self._ptr, raw, len(raw), self.atomic, adapter, None)
+            code = self._lib.nomos_execute(self._ptr, raw, len(raw), self.atomic, _storage, adapter)
         if error is not None:
             raise error
         if code not in (1, 3):
@@ -449,7 +464,8 @@ class FrameEngine:
             raise Denied("balance mismatch")
         for page in pages:
             lid, num = page["ledger_id"], page["page"]
-            if bits.pop((lid, num), None) != int(page["used"], 2) or page["prices"] != [
+            prices = page["prices"] * (page["repetitions"] or 1)
+            if bits.pop((lid, num), None) != int(page["used"], 2) or prices != [
                 r["amount"] for r in self._rows[lid][128 * num : 128 * num + 128]
             ]:
                 raise Denied("page mismatch")
