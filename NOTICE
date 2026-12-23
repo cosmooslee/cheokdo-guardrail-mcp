@@ -1,0 +1,6 @@
+vericore-guardrail-mcp
+Copyright 2026 Donggeun Lee (CosmoSpace Inc.)
+
+This product includes software developed by Donggeun Lee (CosmoSpace Inc.).
+The core mathematical verification engine and Lean 4 formal optimization suite
+are maintained separately and are not included in this repository.

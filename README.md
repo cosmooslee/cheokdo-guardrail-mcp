@@ -33,4 +33,4 @@ python3 mcp_server.py
 > Scope note: covers explicit invariant classes (spend bounds, destructive shell/SQL, SSRF, path traversal, secret leakage). Semantic intent checks remain complementary.
 
 ## License
-MIT License © 2026 Donggeun Lee (CosmoSpace Inc.)
+Apache License 2.0 © 2026 Donggeun Lee (CosmoSpace Inc.) — see `LICENSE` and `NOTICE`.
