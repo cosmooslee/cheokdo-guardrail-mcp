@@ -77,6 +77,8 @@ def _confirmed(db):
 
 
 class PgLedger:
+    _escrow_client = False
+
     @staticmethod
     def install(dsn, *, require_sync=False):
         """Admin only. Run on a dedicated test database, never during admission."""
@@ -141,6 +143,12 @@ class PgLedger:
         # metadata for every order, or retain one dict per order in memory.
         with self.pool.connection() as db, db.transaction():
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            if not self._escrow_client and db.execute(
+                    "SELECT to_regclass('nomos_pg.escrow_slots') IS NOT NULL AS installed"
+            ).fetchone()["installed"] and db.execute(
+                    "SELECT 1 FROM nomos_pg.escrow_slots WHERE ledger_id=%s", (self.ledger_id,)
+            ).fetchone():
+                raise Denied("open a bound allocation with EscrowLedger")
             policy = db.execute("""SELECT issuer,provider,ttl,revision FROM nomos_pg.policy
                                  WHERE ledger_id=%s""", (self.ledger_id,)).fetchone()
             if not policy:

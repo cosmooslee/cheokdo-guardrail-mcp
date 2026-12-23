@@ -140,3 +140,44 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           .venv/bin/python -W error -m benchmarks.pg_ha --seconds 180 --period-ms 50 --interrupt --tuned
+
+  escrow-faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Isolate allocator, promote a spending server and recover undelivered credit
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_escrow_fault
+
+  escrow-load:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[escrow-load]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - period: 50
+            profile: independent
+          - period: 40
+            profile: independent
+          - period: 40
+            profile: shared-db
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Audit 100 concurrent admissions per wave before and after writer promotions
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          args=()
+          if [[ "${{ matrix.profile }}" == "shared-db" ]]; then args+=(--shared-db); fi
+          .venv/bin/python -W error -m benchmarks.pg_escrow_lab --seconds 180 --period-ms ${{ matrix.period }} "${args[@]}"
