@@ -33,11 +33,14 @@ export PGPASSWORD="$POSTGRES_PASSWORD"
 export NOMOS_CLUSTER_DSN="host=postgres dbname=postgres user=postgres connect_timeout=5"
 docker run -d --network "$group" --network-alias postgres --name "$group-postgres" \
     -e POSTGRES_PASSWORD postgres:16 >/dev/null
+wait_ready() {
 for i in {1..60}; do
     if docker exec "$group-postgres" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
     if [[ $i == 60 ]]; then docker logs "$group-postgres"; exit 1; fi
     sleep 1
 done
+}
+wait_ready
 common=(--network "$group" -e TEST_ISSUER -e TEST_PROVIDER -e PGPASSWORD -e NOMOS_CLUSTER_DSN)
 timeout 60 docker run --rm "${common[@]}" --name "$group-seed" "$group" seed
 nodes=()
@@ -52,4 +55,10 @@ for node in "${nodes[@]}"; do
     [[ $(docker inspect -f '{{.State.ExitCode}}' "$node") == 0 ]] || failed=1
 done
 [[ $failed == 0 ]] || exit 1
+# Stop only our throwaway PostgreSQL container after all writers exit.
+# Acknowledged work must survive WAL recovery, including an unsettled receipt.
+timeout 60 docker run --rm "${common[@]}" --name "$group-seed" "$group" prepare-restart
+docker kill --signal KILL "$group-postgres" >/dev/null
+docker start "$group-postgres" >/dev/null
+wait_ready
 timeout 60 docker run --rm "${common[@]}" --name "$group-verify" "$group" verify

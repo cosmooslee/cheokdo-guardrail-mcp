@@ -165,6 +165,39 @@ def verify(db, ledger, worker):
                           committed_tickets=len(tickets), balances=balances)))
 
 
+def restart_case(db, dsn, issuer, provider, *, prepare):
+    if prepare:
+        demo = PgLedger.create(dsn, issuer.public_key(), provider.public_key(),
+                               budget=100, ttl=300,
+                               orders={k: dict(principal="agent", carrier="demo", amount=100)
+                                       for k in ("one", "two")})
+        db.execute("CREATE TABLE restart_probe (lid text)")
+        db.execute("INSERT INTO restart_probe VALUES (%s)", (demo.ledger_id,))
+    else:
+        demo = PgLedger(dsn, db.execute("SELECT lid FROM restart_probe").fetchone()[0])
+    try:
+        worker = PgWorker(demo, issuer.public_key(), provider)
+        if prepare:
+            op = demo.reserve("agent","one",issuer)["operation_id"]
+            worker.record(demo.claim(op, issuer.public_key()))
+            return
+        row = demo.status("agent","one")
+        require(row["state"] == "CLAIMED" and demo.balances()["held"] == 100, "lost hold")
+        op = row["operation_id"]
+        for action in (lambda: demo.reserve("agent","two",issuer), lambda: worker.run(op)):
+            try:
+                action()
+            except Denied:
+                continue
+            raise AssertionError("unexpected admission after restart")
+        require(worker.reconcile(op) == worker.reconcile(op) == "COMMITTED", "lost receipt")
+        require(worker.count() == 1 and demo.balances() ==
+                dict(held=0,committed=100,available=0,budget=100), "double settlement")
+        print("WAL recovery: 1 receipt, no duplicate effect, correct balances")
+    finally:
+        demo.close()
+
+
 def main(command):
     dsn = os.environ["NOMOS_CLUSTER_DSN"]
     issuer, provider = [Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ[key]))
@@ -172,6 +205,8 @@ def main(command):
     with psycopg.connect(dsn, autocommit=True) as db:
         if command == "seed":
             return seed(db, dsn, issuer, provider)
+        if command == "prepare-restart":
+            return restart_case(db, dsn, issuer, provider, prepare=True)
         lid, perf_id = db.execute("SELECT ledger_id,perf_id FROM run_config").fetchone()
         ledger = PgLedger(dsn, lid)
         perf = PgLedger(dsn, perf_id)
@@ -180,6 +215,7 @@ def main(command):
             if command == "verify":
                 verify(db, ledger, worker)
                 verify_latency(db, perf)
+                restart_case(db, dsn, issuer, provider, prepare=False)
             else:
                 race(db, ledger, worker, issuer, int(command))
                 asyncio.run(latency(db, perf, issuer, int(command)))
