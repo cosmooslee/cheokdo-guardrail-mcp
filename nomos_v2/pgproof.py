@@ -72,7 +72,7 @@ def verify_receipt(db, provider, grant, result, signature, cache=None):
         cache = {}
     if key not in cache:
         row = db.execute("""SELECT members FROM nomos_pg.receipt_sets
-                        WHERE ledger_id=%s AND signature=%s""", (lid, signature)).fetchone()
+                        WHERE ledger_id=%s AND signature=%s FOR SHARE""", (lid, signature)).fetchone()
         if not row or not verify(provider, DOMAIN, _proof(lid, row["members"]),
                                  signature[len(PREFIX):]):
             return False

@@ -21,7 +21,7 @@ from benchmarks.pg_soak import require
 from nomos_v2.escrow import Escrow, EscrowLedger
 from nomos_v2.keys import generate, load_private
 from nomos_v2.ledger import Denied, FIELDS
-from nomos_v2.pgproof import verify_receipt
+from nomos_v2.pgproof import exact_envelope, verify_receipt
 from nomos_v2.pgworker import PgWorker
 
 WIDTH = 100
@@ -89,7 +89,7 @@ def audit(ledger, provider, catalog, budget, ids, paths, outcomes):
             ticket = by_job.get(job)
             if ticket:
                 grant = {k: op[k] for k in FIELDS}
-                require(ticket["operation_id"] == ids[job] and ticket["envelope"] == grant
+                require(ticket["operation_id"] == ids[job] and exact_envelope(ticket["envelope"], grant)
                         and verify_receipt(db, provider, grant, ticket["result"],
                                            ticket["signature"], cache),
                         "misrouted or invalid provider proof")

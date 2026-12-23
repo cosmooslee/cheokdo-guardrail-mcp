@@ -13,6 +13,8 @@ BEGIN
     PERFORM 1 FROM nomos_pg.policy WHERE ledger_id=lid AND provider=provider_key
         FOR NO KEY UPDATE;
     IF NOT FOUND THEN RAISE SQLSTATE 'N0003'; END IF;
+    -- Plain INSERT lets unique indexes arbitrate a fresh group once.
+    -- The exception block unwinds every row if even one ticket already exists.
     -- All inputs are typed in Python before signing. Compare every signed
     -- field again with durable claims inside this provider transaction.
     BEGIN
@@ -24,11 +26,11 @@ BEGIN
         WHERE o.state IN ('CLAIMED','UNKNOWN')
           AND v=jsonb_build_array(o.operation_id,o.ledger_id,o.order_id,o.principal,
                                   o.carrier,o.amount,o.revision,o.issued_at,o.expires_at)
-        ORDER BY o.operation_id ON CONFLICT DO NOTHING;
+        ORDER BY o.operation_id;
         GET DIAGNOSTICS inserted = ROW_COUNT;
         IF inserted <> n THEN RAISE SQLSTATE 'N0002'; END IF;
         INSERT INTO nomos_pg.receipt_sets(ledger_id,signature,members) VALUES (lid,sig,body);
-    EXCEPTION WHEN SQLSTATE 'N0002' THEN
+    EXCEPTION WHEN SQLSTATE 'N0002' OR unique_violation THEN
         -- Roll back every proposed ticket before inspecting prior outcomes.
         RETURN false;
     END;
@@ -53,12 +55,17 @@ BEGIN
     PERFORM 1 FROM nomos_pg.receipt_sets WHERE ledger_id=lid AND signature=sig
         AND members=body FOR SHARE;
     IF NOT FOUND THEN RAISE SQLSTATE 'N0003'; END IF;
-    WITH changes AS (
-        UPDATE nomos_pg.operations AS o SET state='COMMITTED', receipt=sig
+    WITH pinned AS (
+        SELECT t.operation_id,t.order_id,t.envelope,v
         FROM jsonb_array_elements(items) input(v)
         JOIN nomos_pg.tickets t ON t.ledger_id=lid AND t.operation_id=v->>0
+        WHERE t.result='COMMITTED' AND t.signature=sig
+        FOR SHARE OF t
+    ), changes AS (
+        UPDATE nomos_pg.operations AS o SET state='COMMITTED', receipt=sig
+        FROM pinned t
         WHERE o.ledger_id=lid AND o.operation_id=t.operation_id AND o.order_id=t.order_id
-          AND t.result='COMMITTED' AND t.signature=sig AND o.state IN ('CLAIMED','UNKNOWN')
+          AND o.state IN ('CLAIMED','UNKNOWN')
           AND t.envelope::text=(to_jsonb(o)-ARRAY['manifest_id','state','receipt'])::text
           AND v=jsonb_build_array(o.operation_id,o.ledger_id,o.order_id,o.principal,
                                   o.carrier,o.amount,o.revision,o.issued_at,o.expires_at)

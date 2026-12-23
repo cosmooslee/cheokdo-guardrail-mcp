@@ -28,7 +28,7 @@ from nomos_v2.admission import Admission
 from nomos_v2.escrow import Escrow
 from nomos_v2.execution import ExecutionQueue
 from nomos_v2.ledger import FIELDS
-from nomos_v2.pgproof import verify_receipt
+from nomos_v2.pgproof import exact_envelope, verify_receipt
 from nomos_v2.pgworker import PgWorker
 
 CONCURRENCY = NODES * WIDTH
@@ -137,7 +137,7 @@ def audit(shard, orders, ops, provider):
             require(row["operation_id"] == ops[job] and row["ledger_id"] == lid
                     and all(row[k] == v for k, v in orders[job].items())
                     and row["state"] == row["result"] == "COMMITTED"
-                    and row["envelope"] == grant and row["receipt"] == row["signature"]
+                    and exact_envelope(row["envelope"], grant) and row["receipt"] == row["signature"]
                     and verify_receipt(db, provider, grant, row["result"], row["signature"], cache),
                     "operation or signed receipt mismatch")
     require({r["operation_id"]: r["states"] for r in events} ==
@@ -218,6 +218,8 @@ def comparison(results):
 def run(center, spending, waves, rounds, nodes, require_100x=False, baseline=None):
     if require_100x and baseline is None:
         raise ValueError("--require-100x requires --baseline")
+    if require_100x:
+        require(CONCURRENCY == 100, "merge comparison requires exactly 100 concurrent requests")
     with baseline_engine(baseline) as scalar:
         compare(center, spending, waves, rounds, nodes, require_100x, scalar)
 

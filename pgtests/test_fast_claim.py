@@ -136,6 +136,22 @@ class FastClaimTests(unittest.TestCase):
         self.trail(ids, ["RESERVED", "EXPIRED"])
         self.assertEqual(self.hot.count(), 0)
 
+    def test_cold_verification_cannot_outlive_the_grant(self):
+        with patch("nomos_v2.postgres.time.time", return_value=int(time.time())-297):
+            ids = self.reserve(0, 1)
+        verify = pgbatch._verify_claims
+
+        def delayed(*args):
+            verify(*args)
+            time.sleep(3.05)
+
+        with patch.object(pgbatch, "_verify_claims", side_effect=delayed) as check:
+            self.assertRaisesRegex(Denied, "outside time window", self.cold().run_many, ids)
+            check.assert_called_once()
+        self.assertEqual(self.db.balances()["held"], 0)
+        self.trail(ids, ["RESERVED", "EXPIRED"])
+        self.assertEqual(self.hot.count(), 0)
+
     def test_cached_and_cold_workers_share_one_atomic_claim(self):
         ids = self.reserve(*range(8))
         peer = self.cold()

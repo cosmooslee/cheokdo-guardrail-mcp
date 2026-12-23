@@ -119,6 +119,11 @@ class BatchExecution:
             if len(changes) != len(ids):
                 raise Denied("group contains an ineligible operation")
             _verify_claims(lid, self.issuer, changes, manifests)
+            # Row locks and signature checks can span the end of a grant.
+            clock = db.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS ts")
+            now = clock.fetchone()["ts"]
+            if any(r["expires_at"] <= now or r["issued_at"] > now + 1 for r in changes):
+                raise Denied("claim outside time window")
             grants = {r["operation_id"]: _take(r, FIELDS) for r in changes}
         return [grants[op] for op in ids]
 

@@ -13,10 +13,10 @@ from psycopg.types.json import Jsonb
 
 from .escrow import EscrowLedger
 from .keys import load_private, load_public, public_id, sign
-from .ledger import FIELDS, RECEIPT, Denied
+from .ledger import RECEIPT, Denied
 from .postgres import PgLedger
 from .pgproof import exact_envelope, verify_receipt
-from .pgbatch import BatchExecution
+from .pgbatch import BatchExecution, _grants
 
 
 class PgWorker(BatchExecution):
@@ -33,9 +33,9 @@ class PgWorker(BatchExecution):
 
     def record(self, grant, *, reject=False):
         """Commit one ticket or permanent refusal. A late caller sees the winner."""
-        if (type(grant) is not dict or grant.keys() != set(FIELDS)
-                or grant["ledger_id"] != self.ledger.ledger_id):
-            raise Denied("wrong dispatch envelope")
+        grant = _grants([grant], self.ledger.ledger_id)[0]
+        if type(reject) is not bool:
+            raise Denied("invalid refusal flag")
         result = "REJECTED" if reject else "COMMITTED"
         signature = sign(self.key, RECEIPT, dict(grant, result=result))
         with self.ledger.transaction() as db:

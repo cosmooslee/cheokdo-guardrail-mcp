@@ -232,7 +232,11 @@ jobs:
           .venv/bin/python -W error -m benchmarks.pg_batch_fault
 
   execution-compare:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[execution-compare]')
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.head_ref == 'feature/nomos-v2-enforcement-ledger' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[execution-compare]'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:

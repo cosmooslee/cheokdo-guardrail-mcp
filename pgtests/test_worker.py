@@ -40,6 +40,17 @@ class TestPgWorker(unittest.TestCase):
         self.assertEqual(self.ledger.balances(), dict(
             budget=100, held=held, committed=committed, available=100-held-committed))
 
+    def test_malformed_scalar_inputs_cannot_decide_a_claim(self):
+        op = self.reserve()
+        grant = self.ledger.claim(op, self.public)
+        for invalid in (dict(grant, amount=50.0), dict(grant, revision=True)):
+            self.assertRaises(Denied, self.worker.record, invalid)
+        self.assertRaises(Denied, self.worker.record, grant, reject="false")
+        self.check_totals(held=50)
+        self.assertEqual(self.worker.record(grant)["result"], "COMMITTED")
+        self.assertEqual(self.worker.reconcile(op), "COMMITTED")
+        self.check_totals(committed=50)
+
     def test_receipt_scope_and_charge_once(self):
         a, b = self.reserve(), self.reserve("b")
         ga = self.ledger.claim(a, self.public)
