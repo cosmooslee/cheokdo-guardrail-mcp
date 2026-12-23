@@ -1,4 +1,4 @@
-"""P2-B. Clients share a PostgreSQL primary. The policy row is the lock per budget."""
+"""One writable PostgreSQL primary. The policy row serializes each budget."""
 from __future__ import annotations
 
 import json
@@ -49,10 +49,31 @@ def _install_orders(db, lid, orders):
 
 def _configure(db):
     db.execute("SET synchronous_commit = on")
+    db.execute("SET client_min_messages = warning")
     db.execute("SET default_transaction_isolation = 'read committed'")
     db.execute("SET lock_timeout = '5s'")
     db.execute("SET statement_timeout = '15s'")
     db.execute("SET idle_in_transaction_session_timeout = '20s'")
+
+
+@contextmanager
+def _confirmed(db):
+    # PostgreSQL may return a successful command tag WITH A WARNING when
+    # cancellation interrupts a synchronous commit after the local WAL flush.
+    # Never turn such an ambiguous commit into an execution authorization.
+    warnings = []
+
+    def observe(diag):
+        if diag.severity_nonlocalized == "WARNING":
+            warnings.append(diag.sqlstate)
+
+    db.add_notice_handler(observe)
+    try:
+        yield
+        if warnings:
+            raise psycopg.OperationalError("uncertain commit, check the original order")
+    finally:
+        db.remove_notice_handler(observe)
 
 
 class PgLedger:
@@ -77,7 +98,14 @@ class PgLedger:
             _install_orders(db, lid, orders)
         return cls(dsn, lid)
 
-    def __init__(self, dsn, ledger_id, *, pool_size=4):
+    def __init__(self, dsn, ledger_id, *, pool_size=4, catalog_principal=None,
+                 require_sync=False):
+        # A working-set optimization for a principal-bound gateway. SQL still
+        # checks each signed proposal against the authoritative catalog.
+        if catalog_principal is not None and not _valid_id(catalog_principal):
+            raise ValueError("invalid catalog principal")
+        self._catalog_principal = catalog_principal
+        self.require_sync = require_sync
         self.ledger_id = ledger_id
         self.pool = ConnectionPool(
             dsn, min_size=1, max_size=pool_size, timeout=10, open=False,
@@ -96,7 +124,9 @@ class PgLedger:
 
     @contextmanager
     def transaction(self):
-        with self.pool.connection() as db, db.transaction():
+        with self.pool.connection() as db, _confirmed(db), db.transaction():
+            if self.require_sync:
+                db.execute("SELECT nomos_pg.require_sync(%s)", (self.ledger_id,))
             yield db
 
     def _reload(self):
@@ -104,8 +134,10 @@ class PgLedger:
         with self.pool.connection() as db:
             rows = db.execute("""SELECT p.issuer,p.provider,p.ttl,p.revision,
                                 o.order_id,o.principal,o.carrier,o.amount
-                        FROM nomos_pg.policy p LEFT JOIN nomos_pg.orders o USING(ledger_id)
-                        WHERE p.ledger_id=%s""", (self.ledger_id,)).fetchall()
+                        FROM nomos_pg.policy p LEFT JOIN nomos_pg.orders o
+                          ON o.ledger_id=p.ledger_id AND (%s::text IS NULL OR o.principal=%s)
+                        WHERE p.ledger_id=%s""", (self._catalog_principal,
+                            self._catalog_principal, self.ledger_id)).fetchall()
         if not rows:
             raise Denied("unknown ledger")
         self._catalog = (rows[0], {r["order_id"]: r for r in rows if r["order_id"]})
@@ -131,20 +163,22 @@ class PgLedger:
                 raise Denied("issuer mismatch")
             now = int(time.time())
             payload, indexes = [], {}
-            matched = 0
+            missing = False
             for i, (actor, job) in enumerate(requests):
                 if not (_valid_id(actor) and _valid_id(job)):
                     continue
+                if self._catalog_principal is not None and self._catalog_principal != actor:
+                    continue
                 spec = catalog.get(job)
                 if not spec or spec["principal"] != actor:
+                    missing = True
                     continue
-                matched += 1
                 if job not in indexes:
                     payload.append(dict(i=i, op=uuid4().hex, job=job, actor=actor,
                                         fleet=spec["carrier"], cost_krw=spec["amount"]))
                     indexes[job] = []
                 indexes[job].append(i)
-            if matched != len(requests) and attempt == 0:
+            if missing and attempt == 0:
                 self._reload()
                 continue
             answers = [None] * len(requests)
@@ -157,8 +191,13 @@ class PgLedger:
             manifest = _envelope(self.ledger_id, p["revision"], now, now+p["ttl"], mid, members)
             signature = sign(key, MANIFEST, manifest)
             # Autocommit waits for the entire function's transaction to finish.
-            with self.pool.connection() as db:
-                rows = db.execute("SELECT * FROM nomos_pg.admit(%s,%s,%s,%s,%s,%s,%s)",
+            # Pass the guard as a volatile argument so the check precedes
+            # admission without adding a client/server round trip.
+            query = ("SELECT * FROM nomos_pg.admit(nomos_pg.require_sync(%s),%s,%s,%s,%s,%s,%s)"
+                     if self.require_sync else
+                     "SELECT * FROM nomos_pg.admit(%s,%s,%s,%s,%s,%s,%s)")
+            with self.pool.connection() as db, _confirmed(db):
+                rows = db.execute(query,
                                   (self.ledger_id, p["revision"], signer, now,
                                    mid, members, signature)).fetchall()
             if rows and rows[0]["idx"] == -1:

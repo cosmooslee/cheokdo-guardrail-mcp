@@ -75,3 +75,19 @@ jobs:
           persist-credentials: false
       - name: Exercise four application containers and PostgreSQL over an internal bridge
         run: bash benchmarks/pg_cluster.sh
+
+  pg-soak:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[soak]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify synchronous streaming, sustained admission and full post-promotion audit
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 900 --period-ms 100

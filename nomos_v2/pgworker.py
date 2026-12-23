@@ -104,13 +104,14 @@ def main():
     parser.add_argument("command", choices=("run", "reconcile", "refuse-if-absent"))
     parser.add_argument("operation_id")
     parser.add_argument("--ledger-id", required=True)
+    parser.add_argument("--require-sync", action="store_true")
     parser.add_argument("--issuer-public", required=True)
     parser.add_argument("--provider-key", required=True)
     args = parser.parse_args()
     if not os.getenv("NOMOS_PG_DSN"):
         parser.error("NOMOS_PG_DSN is required")
     try:
-        ledger = PgLedger(os.environ["NOMOS_PG_DSN"], args.ledger_id)
+        ledger = PgLedger(os.environ["NOMOS_PG_DSN"], args.ledger_id, require_sync=args.require_sync)
         try:
             worker = PgWorker(ledger, load_public(args.issuer_public), load_private(args.provider_key))
             commands = {"run": worker.run, "reconcile": worker.reconcile,

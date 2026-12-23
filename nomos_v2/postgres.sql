@@ -57,28 +57,38 @@ BEGIN
         (OLD.state='RESERVED' AND NEW.state IN ('CLAIMED','REVOKED','EXPIRED')) OR
         (OLD.state='CLAIMED' AND NEW.state='UNKNOWN') OR
         (OLD.state IN ('CLAIMED','UNKNOWN') AND NEW.state IN ('REJECTED','COMMITTED'))
-    ) OR (to_jsonb(OLD) - 'state' - 'receipt') <> (to_jsonb(NEW) - 'state' - 'receipt') THEN
+    ) THEN
         RAISE EXCEPTION 'invalid transition';
     END IF;
-    INSERT INTO nomos_pg.events(ledger_id,operation_id,state)
-        VALUES (NEW.ledger_id,NEW.operation_id,NEW.state);
+    -- Compare every other column natively, including any future additions.
+    -- OLD is local to this AFTER trigger. No row is written by these assignments.
+    OLD.state := NEW.state;
+    OLD.receipt := NEW.receipt;
+    IF OLD IS DISTINCT FROM NEW THEN
+        RAISE EXCEPTION 'invalid transition';
+    END IF;
     RETURN NEW;
 END $$;
+-- Batch the audit writes for mass expiration and revocation too. Each row
+-- still gets its own event, in the same transaction as its validated change.
 CREATE OR REPLACE FUNCTION nomos_pg.reserved_events() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    IF EXISTS (SELECT FROM inserted WHERE state <> 'RESERVED') THEN
+    IF TG_OP = 'INSERT' AND EXISTS (SELECT FROM changed WHERE state <> 'RESERVED') THEN
         RAISE EXCEPTION 'invalid initial state';
     END IF;
     INSERT INTO nomos_pg.events(ledger_id,operation_id,state)
-        SELECT ledger_id,operation_id,state FROM inserted;
+        SELECT ledger_id,operation_id,state FROM changed;
     RETURN NULL;
 END $$;
 CREATE OR REPLACE TRIGGER new_reservations AFTER INSERT ON nomos_pg.operations
-REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT
+REFERENCING NEW TABLE AS changed FOR EACH STATEMENT
 EXECUTE FUNCTION nomos_pg.reserved_events();
 CREATE OR REPLACE TRIGGER validate_transition AFTER UPDATE ON nomos_pg.operations
 FOR EACH ROW EXECUTE FUNCTION nomos_pg.transition();
+CREATE OR REPLACE TRIGGER changed_events AFTER UPDATE ON nomos_pg.operations
+REFERENCING NEW TABLE AS changed FOR EACH STATEMENT
+EXECUTE FUNCTION nomos_pg.reserved_events();
 
 -- Caller already holds the policy lock. A claimed operation never expires.
 CREATE OR REPLACE FUNCTION nomos_pg.expire_locked(lid text, ts bigint)
@@ -176,6 +186,7 @@ DECLARE
     n int := jsonb_array_length(requests);
     total_cost bigint;
     accepted int;
+    conflict_name text;
     guard bigint := hashtextextended(lid, 77422);
 BEGIN
     IF n NOT BETWEEN 1 AND 128 THEN RAISE EXCEPTION 'invalid group size'; END IF;
@@ -185,7 +196,10 @@ BEGIN
             -- PostgreSQL releases this shared lock on subtransaction rollback.
             PERFORM pg_advisory_xact_lock_shared(guard);
             SELECT * INTO STRICT p FROM nomos_pg.policy WHERE ledger_id=lid;
-            IF p.revision <> expected OR p.issuer <> signer OR EXISTS (
+            -- Each order costs at least one. Skip speculative inserts even
+            -- before parsing the amounts when the full group cannot fit.
+            IF p.revision <> expected OR p.issuer <> signer OR
+               p.budget-p.held-p.committed < n OR EXISTS (
                 SELECT FROM nomos_pg.operations o WHERE o.ledger_id=lid AND o.state='RESERVED'
                 AND o.expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint
             ) THEN RAISE SQLSTATE 'N0001'; END IF;
@@ -203,7 +217,6 @@ BEGIN
                     WHERE c.ledger_id=lid AND c.order_id=x.job AND c.principal=x.actor
                       AND c.carrier=x.fleet AND c.amount=x.cost_krw OFFSET 0) valid ON true
                 ORDER BY x.job
-                ON CONFLICT DO NOTHING
                 RETURNING nomos_pg.operations.amount AS cost
             )
             SELECT count(*),sum(cost) INTO accepted,total_cost FROM pending;
@@ -222,12 +235,36 @@ BEGIN
                FROM jsonb_to_recordset(requests)
                     AS x(i int, op text, job text, cost_krw bigint);
             RETURN;
-        EXCEPTION WHEN SQLSTATE 'N0001' THEN
-            NULL;
+        EXCEPTION
+            WHEN SQLSTATE 'N0001' THEN NULL;
+            WHEN unique_violation THEN
+                -- Let the unique indexes arbitrate without probing both
+                -- twice for every fresh order. Discard the entire group on
+                -- conflict, then recheck existing orders under the lock.
+                -- Propagate unrelated collisions (manifest, audit sequence).
+                GET STACKED DIAGNOSTICS conflict_name = CONSTRAINT_NAME;
+                IF conflict_name NOT IN ('operations_ledger_id_order_id_key',
+                                         'operations_pkey') THEN RAISE; END IF;
         END;
     END IF;
     PERFORM pg_advisory_xact_lock(guard);
     RETURN QUERY SELECT * FROM nomos_pg.reserve(
         lid,expected,signer,issued,batch_id,signed_members,sig);
+END $$;
+-- Optional HA profile. A lost receiver must not silently relax durability.
+-- The preflight is an availability check. PostgreSQL's synchronous commit
+-- (not this snapshot) waits for the WAL flush if the peer goes away mid-call.
+CREATE OR REPLACE FUNCTION nomos_pg.require_sync(lid text) RETURNS text
+LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    IF pg_is_in_recovery() OR current_setting('transaction_read_only') <> 'off'
+       OR current_setting('synchronous_commit') <> 'on'
+       OR current_setting('fsync') <> 'on' OR current_setting('full_page_writes') <> 'on'
+       OR current_setting('synchronous_standby_names') = ''
+       OR NOT EXISTS (SELECT FROM pg_stat_replication WHERE state='streaming'
+              AND sync_state='sync' AND flush_lsn IS NOT NULL) THEN
+        RAISE EXCEPTION 'synchronous writer unavailable' USING ERRCODE = '55000';
+    END IF;
+    RETURN lid;
 END $$;
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA nomos_pg FROM PUBLIC;

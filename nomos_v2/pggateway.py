@@ -78,6 +78,7 @@ def main():
     for name in ("serve", "inspect", "revise"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--ledger-id", required=True)
+        cmd.add_argument("--require-sync", action="store_true")
         if name == "serve":
             cmd.add_argument("--principal", required=True)
             cmd.add_argument("--signing-key", required=True)
@@ -99,7 +100,8 @@ def main():
         ledger = PgLedger.create(dsn, load_public(args.issuer_public),
                                  load_public(args.provider_public), **policy)
     else:
-        ledger = PgLedger(dsn, args.ledger_id)
+        ledger = PgLedger(dsn, args.ledger_id, require_sync=args.require_sync,
+                          catalog_principal=getattr(args, "principal", None))
     try:
         if args.command == "create":
             print(ledger.ledger_id)
