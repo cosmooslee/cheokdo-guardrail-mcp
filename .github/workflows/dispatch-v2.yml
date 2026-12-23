@@ -267,4 +267,7 @@ jobs:
           postgres --version
           uname -m
           df -hT /tmp
-          .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves 20 --rounds 2 --baseline baseline-p2d --require-100x
+          # A marked push also exercises the longer workload, separately from PR checks.
+          waves=20
+          if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
+          .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d --require-100x

@@ -1,5 +1,7 @@
 # nomos-guardrail-mcp
 
+**P2-E developer preview** · [Grouped execution, signed settlement and the 100× comparison](docs/postgres-p2e.md) · Merge threshold unmet
+
 **P2-D developer preview** · [Distributed budget allocation, failure drills and latency results](docs/postgres-p2d.md)
 
 **P2-C developer preview** · [Synchronous PostgreSQL, load tests and failure drills](docs/postgres-p2c.md) · [Measurements and limits](docs/postgres-p2c-results.md)

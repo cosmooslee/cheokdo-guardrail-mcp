@@ -21,7 +21,7 @@ from benchmarks.pg_soak import require
 from nomos_v2.escrow import Escrow, EscrowLedger
 from nomos_v2.keys import generate, load_private
 from nomos_v2.ledger import Denied, FIELDS
-from nomos_v2.pgproof import exact_envelope, verify_receipt
+from nomos_v2.pgproof import authenticated_body, exact_envelope, verify_receipt
 from nomos_v2.pgworker import PgWorker
 
 WIDTH = 100
@@ -142,7 +142,11 @@ def exercise(center, pair, directory):
         missing = reserve(ledger, stranded)
         paid = reserve(ledger, recorded)
         worker = PgWorker(ledger, issuer.public_key(), provider)
+        # Exercise both a live local manifest and the uncached claim path.
+        require(ledger._confirmed_group is not None, "missing admission hint")
+        lose_standby(pair, worker.claim_many, paid)
         lose_standby(pair, worker.claim_many, pending)
+        check(ledger)
         compete(pair, lid, issuer.public_key(), provider, pending)
         for job in race:
             paths[job].extend(["CLAIMED", "COMMITTED"])
@@ -165,7 +169,13 @@ def exercise(center, pair, directory):
             paths[job].append("CLAIMED")
         lose_standby(pair, worker.record_many, grants)
         check(ledger)
-        worker.record_many(grants)
+        receipts = worker.record_many(grants)
+        signature = receipts[0]["signature"]
+        body = authenticated_body(provider.public_key(), lid, grants, signature)
+        require(body, "missing signed provider group")
+        # Exercise the direct settlement statement before the crash. The
+        # recovery path below goes through a different transaction guard.
+        lose_standby(pair, lambda signed: worker._commit_group("settle", signed, signature), body)
         for job in recorded:
             outcomes[job] = "COMMITTED"
         check(ledger)
@@ -204,7 +214,7 @@ def exercise(center, pair, directory):
         check(ledger)
         require(root.snapshot() == dict(budget=budget, allocated=budget, available=0),
                 "allocator changed after promotion")
-        return dict(promotions_ms=promotions, standby_outages=3, clients=CLIENTS,
+        return dict(promotions_ms=promotions, standby_outages=5, clients=CLIENTS,
                     competing_orders=WIDTH,
                     losing_batches=CLIENTS-1, receipt_recoveries=len(paid),
                     refused=len(missing), committed_tickets=worker.count(),

@@ -89,8 +89,10 @@ A signed manifest binds a unique batch ID, ledger, revision, issuance and expiry
 to the exact ordered proposals. It can include rejected proposals. A signature
 alone never grants execution. The worker must also find the matching accepted
 row and current policy, verify the signature and exact member, then atomically
-transition RESERVED to CLAIMED. Each outcome has a separate per-operation
-signature. Proposals and ticket data include business details. Restrict access
+transition RESERVED to CLAIMED. The scalar worker signs each outcome separately.
+The opt-in [P2-E worker](postgres-p2e.md) can sign a set of exact outcomes.
+Upgrade all readers before writing that format.
+Proposals and ticket data include business details. Restrict access
 and apply a retention policy appropriate to the deployment.
 
 New, fully funded groups validate the catalog and stage their operations
