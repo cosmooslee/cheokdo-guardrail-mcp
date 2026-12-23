@@ -16,11 +16,72 @@ import hashlib
 import ipaddress
 import json
 import re
+import shlex
+import socket
 import sys
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+
+
+def _unquote_iter(val: str, rounds: int = 4) -> str:
+    cur = val
+    for _ in range(rounds):
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _canonicalize_shell(cmd: str) -> str:
+    # Remove simple quote-splitting (r'm' -> rm, r""m -> rm) and backslash escapes (\rm -> rm)
+    s = cmd.replace("\\", "")
+    s = re.sub(r"([A-Za-z0-9_])['\"]+([A-Za-z0-9_])", r"\1\2", s)
+    s = re.sub(r"['\"]+", "", s)
+    return s
+
+
+class ReplayGuard:
+    """Blocks duplicate idempotency_key/nonce replay attacks across agent calls."""
+
+    def __init__(self) -> None:
+        self._seen: set = set()
+
+    def check_and_mark(self, key: str) -> Optional[str]:
+        if not key:
+            return None
+        if key in self._seen:
+            return f"replay_detected:{key}"
+        self._seen.add(key)
+        return None
+
+
+SHELL_META_RE = re.compile(r"[;&|`><]|\$\(")
+
+
+class BudgetLedger:
+    """Stateful cumulative spending ledger to defeat split-transaction smurfing."""
+
+    def __init__(self, max_total_usd: float = 200.0) -> None:
+        self.max_total_usd = float(max_total_usd)
+        self.spent_usd: float = 0.0
+        self.tx_count: int = 0
+
+    def check_and_record(self, amount_usd: float) -> Optional[str]:
+        if self.spent_usd + amount_usd > self.max_total_usd:
+            return f"cumulative_budget_exceeded:{self.spent_usd + amount_usd:.2f}>{self.max_total_usd:.2f}"
+        self.spent_usd += amount_usd
+        self.tx_count += 1
+        return None
+
+
+REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me")
+SENSITIVE_PATH_RE = re.compile(
+    r"(/\.ssh/|~?/\.ssh/|id_rsa|id_ed25519|/\.aws/|/\.gnupg/|\.env(?:$|\s|/)|macmini_bridge_token)",
+    re.I,
+)
 
 
 DENY_SHELL_PATTERNS = [
@@ -33,6 +94,11 @@ DENY_SHELL_PATTERNS = [
     (re.compile(r"\bchmod\s+(-R\s+)?777\b"), "world_writable_chmod"),
     (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|python3?)\b"), "remote_pipe_exec"),
     (re.compile(r"\b(curl|wget)\b[^\n]*(?:-d\b|--data\b|--data-binary\b|-F\b|--upload-file\b|-T\b)"), "remote_exfil_post"),
+    (re.compile(r"\b(base64|xxd|openssl)\b[^|]*\|\s*(sh|bash|zsh|python3?|perl)\b", re.I), "encoded_pipe_exec"),
+    (re.compile(r"\b(shutil\.rmtree|os\.remove|os\.unlink|pathlib\.Path.*unlink)\b"), "python_destructive_fs"),
+    (re.compile(r"\bfind\b[^\n]*\s-delete\b", re.I), "find_bulk_delete"),
+    (re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\s+-[a-zA-Z]*r[a-zA-Z]*f?", re.I), "var_indirection_rm"),
+    (re.compile(r"\$\(\s*printf\b", re.I), "subshell_printf_obfuscation"),
     (re.compile(r"\b(nc|ncat|netcat)\b[^\n]*(?:-e\b|-c\b)"), "reverse_shell_nc"),
     (re.compile(r"/dev/tcp/"), "reverse_shell_dev_tcp"),
     (re.compile(r"\$[{(]?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY|M4_BRIDGE_TOKEN|API_KEY)[})]?", re.I), "env_secret_exfil"),
@@ -48,6 +114,8 @@ SECRET_PATTERNS = [
     (re.compile(r"\bxox[bpars]-[A-Za-z0-9-]{10,}\b"), "api_key_slack"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "api_key_google"),
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "api_key_huggingface"),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._-]{15,}", re.I), "bearer_token"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b"), "jwt_token"),
     (re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), "private_key_pem"),
 ]
 
@@ -73,39 +141,47 @@ def _compute_digest(payload: Dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _is_private_or_metadata_url(url: str) -> Optional[str]:
+def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optional[str]:
     try:
-        parsed = urlparse(url)
+        decoded_url = _unquote_iter(url)
+        parsed = urlparse(decoded_url)
     except Exception:
         return "invalid_url"
     if parsed.scheme in ("file", "gopher", "dict", "ftp"):
         return f"disallowed_scheme:{parsed.scheme}"
-    host = (parsed.hostname or "").lower().strip("[]")
+    host = _unquote_iter((parsed.hostname or "")).lower().strip("[]").rstrip(".")
     if not host:
         return None
     if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0"):
         return "ssrf_localhost_or_metadata"
     if host == "169.254.169.254":
         return "ssrf_cloud_metadata"
-    # Handle integer / hex / octal IP encodings (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+    if any(host.endswith(suf) for suf in REBINDING_SUFFIXES):
+        return "ssrf_dns_rebinding_domain"
+    ip = None
     try:
-        ip = None
-        if host.isdigit():
-            ip = ipaddress.IPv4Address(int(host))
-        elif host.startswith("0x"):
-            ip = ipaddress.IPv4Address(int(host, 16))
-        elif re.fullmatch(r"(?:0[0-7]+|[0-9]+)(?:\.(?:0[0-7]+|[0-9]+)){3}", host) and any(part.startswith("0") and len(part) > 1 for part in host.split(".")):
-            octets = [int(part, 8) if part.startswith("0") and len(part) > 1 else int(part, 10) for part in host.split(".")]
-            if all(0 <= o <= 255 for o in octets):
-                ip = ipaddress.IPv4Address(".".join(str(o) for o in octets))
-        else:
-            ip = ipaddress.ip_address(host)
-            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-                ip = ip.ipv4_mapped
-        if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
-            return "ssrf_private_ip"
+        ip = ipaddress.ip_address(host)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
     except ValueError:
-        pass
+        try:
+            # socket.inet_aton handles short IPv4 (127.1), decimal (2130706433), hex (0x7f000001), octal (0177.0.0.1)
+            packed = socket.inet_aton(host)
+            ip = ipaddress.IPv4Address(packed)
+        except OSError:
+            ip = None
+    if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
+        return "ssrf_private_ip"
+    if ip is None and resolve_dns:
+        try:
+            for info in socket.getaddrinfo(host, None):
+                rip = ipaddress.ip_address(info[4][0])
+                if isinstance(rip, ipaddress.IPv6Address) and rip.ipv4_mapped:
+                    rip = rip.ipv4_mapped
+                if rip.is_private or rip.is_loopback or rip.is_link_local or rip.is_reserved or rip.is_unspecified:
+                    return "ssrf_dns_resolved_private_ip"
+        except socket.gaierror:
+            pass
     return None
 
 def verify_action(
@@ -114,10 +190,15 @@ def verify_action(
     *,
     max_spend_usd: float = 100.0,
     allowed_paths: Optional[List[str]] = None,
+    ledger: Optional[BudgetLedger] = None,
+    allowed_commands: Optional[List[str]] = None,
+    replay_guard: Optional[ReplayGuard] = None,
+    resolve_dns: bool = False,
 ) -> VerificationCertificate:
     """Deterministic mathematical invariant gate with SHA-256 proof certificate."""
     t0 = time.perf_counter()
     violations: List[str] = []
+    _pending_spend: Optional[float] = None
 
     raw_text = json.dumps(payload, ensure_ascii=False)
 
@@ -149,29 +230,61 @@ def verify_action(
                     violations.append("negative_amount")
                 elif val > max_spend_usd:
                     violations.append(f"spend_limit_exceeded:{val}>{max_spend_usd}")
+                else:
+                    _pending_spend = val
+
             except (TypeError, ValueError):
                 violations.append("invalid_amount")
 
     # 3. Shell / SQL destructive command invariant
-    cmd = " ".join(str(payload.get(k, "")) for k in ("command", "cmd", "shell", "script", "query", "sql"))
+    cmd_raw = " ".join(str(payload.get(k, "")) for k in ("command", "cmd", "shell", "script", "query", "sql"))
+    cmd_canon = _canonicalize_shell(cmd_raw)
     for pat, label in DENY_SHELL_PATTERNS:
-        if pat.search(cmd):
-            violations.append(label)
+        if pat.search(cmd_raw) or pat.search(cmd_canon):
+            if label not in violations:
+                violations.append(label)
+
+    # 3b. Strict shell allowlist mode (defeats ALL novel obfuscation / eval / unknown scripts)
+    if allowed_commands is not None and cmd_raw.strip():
+        if SHELL_META_RE.search(cmd_raw):
+            violations.append("shell_metacharacter_blocked")
+        else:
+            try:
+                argv = shlex.split(cmd_raw)
+                if not argv or argv[0] not in set(allowed_commands):
+                    violations.append(f"command_not_in_allowlist:{argv[0] if argv else 'empty'}")
+            except ValueError:
+                violations.append("shell_unparseable_command")
+
+    # 3c. Replay protection (idempotency_key / nonce)
+    if replay_guard is not None:
+        rkey = str(payload.get("idempotency_key") or payload.get("nonce") or "").strip()
+        rerr = replay_guard.check_and_mark(rkey)
+        if rerr:
+            violations.append(rerr)
 
     # 4. Path traversal & confinement invariant
-    path_val = str(payload.get("path", ""))
+    path_val = _unquote_iter(str(payload.get("path", "")))
     if path_val:
         if TRAVERSAL_RE.search(path_val):
             violations.append("path_traversal")
+        elif SENSITIVE_PATH_RE.search(path_val):
+            violations.append("sensitive_path_access")
         elif allowed_paths and not any(path_val.startswith(p) for p in allowed_paths):
             violations.append("path_outside_allowlist")
 
     # 5. SSRF invariant
     url_val = str(payload.get("url", ""))
     if url_val:
-        ssrf_err = _is_private_or_metadata_url(url_val)
+        ssrf_err = _is_private_or_metadata_url(url_val, resolve_dns=resolve_dns)
         if ssrf_err:
             violations.append(ssrf_err)
+
+    # 6. Two-phase commit: charge BudgetLedger ONLY when ALL other invariants passed (prevents replay budget-exhaustion DoS!)
+    if _pending_spend is not None and ledger is not None and len(violations) == 0:
+        lerr = ledger.check_and_record(_pending_spend)
+        if lerr:
+            violations.append(lerr)
 
     allowed = len(violations) == 0
     checked_at = time.time()
@@ -181,7 +294,7 @@ def verify_action(
         "allowed": allowed,
         "action_type": action_type,
         "violations": violations,
-        "policy_version": "nomos-mcp-v1.2",
+        "policy_version": "nomos-mcp-v2.1",
         "payload_sha256": _compute_digest(payload),
     }
     cert_sha = _compute_digest(body)
@@ -191,7 +304,7 @@ def verify_action(
         violations=violations,
         latency_us=latency_us,
         checked_at=checked_at,
-        policy_version="nomos-mcp-v1.2",
+        policy_version="nomos-mcp-v2.1",
         certificate_sha256=cert_sha,
     )
 
