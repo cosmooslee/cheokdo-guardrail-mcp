@@ -4,9 +4,25 @@ from contextlib import ExitStack
 import json
 import os
 
+import psycopg
+
 from benchmarks.pg_escrow import run
 from benchmarks.pg_ha import Cluster
 from benchmarks.pg_soak import NODES, run as central_run
+
+
+def counters(pair, label):
+    # Includes seeding, setup and audit. Record each primary before replacing it.
+    with psycopg.connect(pair.primary_dsn) as db:
+        stats = db.execute("""SELECT current_setting('wal_sync_method') AS method,
+            wal_bytes::bigint,wal_fpi,wal_sync,wal_sync_time,wal_write_time,
+            checkpoints_timed,checkpoints_req, replays.flush_lag_ms
+            FROM pg_stat_wal CROSS JOIN pg_stat_bgwriter CROSS JOIN LATERAL
+            (SELECT (extract(epoch FROM flush_lag)*1000)::float AS flush_lag_ms
+             FROM pg_stat_replication WHERE sync_state='sync') replays""")
+        print("cumulative WAL and latest standby lag", label,
+              json.dumps(dict(zip([c.name for c in stats.description], stats.fetchone()))),
+              flush=True)
 
 
 def main():
@@ -22,6 +38,7 @@ def main():
         with Cluster(tuned=True) as control:
             print("P2-C single budget control", flush=True)
             central_run(control.dsn, **kwargs)
+            counters(control, "control")
     with ExitStack() as stack:
         root = stack.enter_context(Cluster())
         pairs = [stack.enter_context(Cluster(tuned=True))
@@ -33,6 +50,8 @@ def main():
 
         def promote():
             for i, pair in enumerate([root] + pairs):
+                if i:
+                    counters(pair, i)
                 print("promotion", i, json.dumps(pair.failover()), flush=True)
 
         result = run(root.dsn, dsns, **kwargs, after_audit=promote, strict_slo=args.strict_slo)

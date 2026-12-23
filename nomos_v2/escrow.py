@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+import os
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -88,42 +90,68 @@ class Escrow:
         self._key, self.require_sync = authority, require_sync
 
     @classmethod
-    def create(cls, dsn, authority, issuer, provider, *, budget, ttl, plan, orders,
-               require_sync=True):
-        """plan maps each node to (exclusive principal, initial positive KRW)."""
+    def create(cls, dsn, authority, issuer, provider, *, root_id, budget, ttl, plan,
+               orders, routes=None, require_sync=True):
+        """Open the same immutable plan on every provisioning retry.
+
+        Use one stable root ID per real budget. Explicit routes map each order
+        to one node when the same principal is served by multiple nodes.
+        """
         _validate(budget, ttl, orders)
         identities = public_id(authority.public_key()), public_id(issuer), public_id(provider)
-        if len(set(identities)) != 3 or not isinstance(plan, dict) or not plan:
-            raise ValueError("distinct roles and a nonempty plan required")
+        if (len(set(identities)) != 3 or not isinstance(plan, dict) or not plan
+                or not _valid_id(root_id) or type(require_sync) is not bool):
+            raise ValueError("distinct roles, stable budget ID and nonempty plan required")
         plan = {node: tuple(spec) for node, spec in plan.items()}
-        partitions = {}
+        if routes is not None and (not isinstance(routes, dict) or routes.keys() != orders.keys()):
+            raise ValueError("exactly one destination required per order")
+        owners, parts = {}, {}
         total = 0
         for node, (principal, cap) in plan.items():
-            if (not _valid_id(node) or not _valid_id(principal) or principal in partitions
-                    or not _positive(cap, MAX_AMOUNT)):
-                raise ValueError("bad allocation or duplicate principal")
-            partitions[principal] = {}
+            if (not _valid_id(node) or not _valid_id(principal) or not _positive(cap, MAX_AMOUNT)
+                    or (routes is None and principal in owners)):
+                raise ValueError("invalid or ambiguous allocation")
+            owners[principal] = node
+            parts[node] = {}
             total += cap
         if total > budget:
             raise ValueError("allocations exceed budget")
         for job, spec in orders.items():
-            if spec["principal"] not in partitions:
-                raise ValueError("unassigned order")
-            partitions[spec["principal"]][job] = spec
-        rid = uuid4().hex
-        slots = [(rid, node, user, _digest(partitions[user]), uuid4().hex, cap)
-                 for node, (user, cap) in plan.items()]
+            node = owners.get(spec["principal"]) if routes is None else routes[job]
+            if not _valid_id(node) or node not in plan or spec["principal"] != plan[node][0]:
+                raise ValueError("misrouted order")
+            parts[node][job] = spec
+        expected = {node: (user, _digest(parts[node]), cap)
+                    for node, (user, cap) in plan.items()}
+        root = cls(dsn, root_id, authority, require_sync=require_sync)
         _install(dsn, require_sync)
         with _admin(dsn, require_sync) as db:
-            db.execute("""INSERT INTO nomos_pg.escrow_roots
+            inserted = db.execute("""INSERT INTO nomos_pg.escrow_roots
                 (root_id,authority,issuer,provider,ttl,budget,allocated,sync_required)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                       (rid, *identities, ttl, budget, total, require_sync))
-            with db.cursor() as cur:
-                cur.executemany("""INSERT INTO nomos_pg.escrow_nodes
-                    (root_id,node,principal,catalog,ledger_id,cap)
-                    VALUES (%s,%s,%s,%s,%s,%s)""", slots)
-        return cls(dsn, rid, authority, require_sync=require_sync)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (root_id) DO NOTHING""",
+                (root_id, *identities, ttl, budget, total, require_sync)).rowcount
+            if inserted:
+                with db.cursor() as cur:
+                    cur.executemany("""INSERT INTO nomos_pg.escrow_nodes
+                        (root_id,node,principal,catalog,ledger_id,cap)
+                        VALUES (%s,%s,%s,%s,%s,%s)""",
+                        [(root_id, n, user, digest, uuid4().hex, cap)
+                         for n, (user, digest, cap) in expected.items()])
+            else:
+                old = root._root(db)
+                # Compare initial amounts even when capacity has since grown.
+                nodes = db.execute("""SELECT n.node,n.principal,n.catalog,
+                              n.cap-coalesce(sum(g.amount),0) AS initial
+                      FROM nomos_pg.escrow_nodes n LEFT JOIN nomos_pg.escrow_grants g
+                      USING(root_id,node) WHERE n.root_id=%s GROUP BY n.root_id,n.node""",
+                                   (root_id,))
+                actual = {r["node"]: (r["principal"], r["catalog"], r["initial"]) for r in nodes}
+                if (actual != expected or old["budget"] != budget or old["ttl"] != ttl
+                        or old["sync_required"] != require_sync
+                        or (old["issuer"], old["provider"]) != identities[1:]):
+                    raise Denied("conflicting allocation plan")
+        return root
 
     def _root(self, db):
         row = db.execute("""SELECT * FROM nomos_pg.escrow_roots WHERE root_id=%s FOR UPDATE""",
@@ -195,7 +223,20 @@ class Escrow:
         _validate(1, 1, orders)
         orders = {job: dict(spec) for job, spec in orders.items()}
         digest = _digest(orders)
-        site = _install(dsn, self.require_sync)
+        with _admin(self.dsn, self.require_sync) as db:
+            self._root(db)
+            prior = self._node(db, node)
+            if prior["catalog"] != digest:
+                raise Denied("wrong catalog")
+        if prior["site"] is None:
+            site = _install(dsn, self.require_sync)
+        else:
+            # Never install a fresh spending ledger to replace an unavailable one.
+            with _admin(dsn, self.require_sync) as dest:
+                if not dest.execute("""SELECT to_regclass(
+                        'nomos_pg.escrow_installation') IS NOT NULL AS ok""").fetchone()["ok"]:
+                    raise Denied("allocation already bound to another site")
+                site = _site(dest)
         with _admin(self.dsn, self.require_sync) as db:
             root = self._root(db)
             slot = self._node(db, node)
@@ -253,6 +294,14 @@ class EscrowLedger(PgLedger):
         except BaseException:
             self.close()
             raise
+
+    def _operation_ids(self, count):
+        # Keep inserts into both operation and event indexes near each other.
+        # These opaque IDs aren't bearer credentials. A clock jump only affects
+        # locality. Uniqueness is still enforced by PostgreSQL.
+        prefix = f"{time.time_ns() // 1_000_000:012x}"
+        entropy = os.urandom(10 * count).hex()
+        return (prefix + entropy[i:i+20] for i in range(0, len(entropy), 20))
 
     def _slot(self, db):
         slot = db.execute("""SELECT s.*,p.budget FROM nomos_pg.escrow_slots s

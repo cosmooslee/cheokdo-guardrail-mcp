@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from threading import Barrier
 import unittest
+from uuid import uuid4
 
 import psycopg
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -39,9 +40,10 @@ class EscrowTests(unittest.TestCase):
         self.root = self.create(self.plan)
         self.a, self.b = [self.attach(node) for node in self.plan]
 
-    def create(self, plan):
+    def create(self, plan, root_id=None):
         return Escrow.create(self.dsn, self.authority, self.issuer.public_key(),
-                             self.provider.public_key(), budget=100, ttl=600, plan=plan,
+                             self.provider.public_key(), root_id=root_id or uuid4().hex,
+                             budget=100, ttl=600, plan=plan,
                              orders={**self.orders["A"], **self.orders["B"]}, require_sync=False)
 
     def attach(self, node, orders=None):
@@ -64,6 +66,41 @@ class EscrowTests(unittest.TestCase):
         for b in shards:
             self.assertGreaterEqual(b["available"], 0)
             self.assertEqual(b["held"] + b["committed"] + b["available"], b["budget"])
+
+    def test_provisioning_retry_cannot_refund_or_duplicate_existing_budget(self):
+        rid = self.root.root_id
+        self.a.reserve("alice", "A-2", self.issuer)
+        self.a.apply(self.root.grant("A", "credit", 5))
+        same = self.create(self.plan, rid)
+        self.assertEqual(same.snapshot(), dict(budget=100, allocated=65, available=35))
+        reopen = same.attach("A", self.dsn, self.orders["A"])
+        self.addCleanup(reopen.close)
+        self.assertEqual(reopen.ledger_id, self.a.ledger_id)
+        self.assertEqual(reopen.balances()["held"], 10)
+        self.assertRaises(Denied, self.create, dict(self.plan, A=("alice", 35)), rid)
+        self.orders["A"]["A-0"]["amount"] = 11
+        self.assertRaises(Denied, self.create, self.plan, rid)
+
+    def test_same_principal_orders_have_exactly_one_owner(self):
+        jobs = self.orders["A"]
+        args = dict(root_id=uuid4().hex, budget=100, ttl=300,
+                    plan={"left": ("alice", 50), "right": ("alice", 50)},
+                    orders=jobs, require_sync=False)
+        create = lambda routes: Escrow.create(self.dsn, self.authority,
+            self.issuer.public_key(), self.provider.public_key(), routes=routes, **args)
+        owners = {job: ("left" if i%2 else "right") for i, job in enumerate(jobs)}
+        self.assertRaises(ValueError, create, None)
+        self.assertRaises(ValueError, create, {})
+        root = create(owners)
+        for name in ("left","right"):
+            local = {job: jobs[job] for job, owner in owners.items() if owner == name}
+            child = root.attach(name, self.dsn, local)
+            self.addCleanup(child.close)
+            answers = child.reserve_many([("alice", job) for job in jobs], self.issuer)
+            accepted = {r["order_id"] for r in answers if r}
+            self.assertTrue(accepted <= local.keys())
+            self.assertEqual(len(accepted), 5)
+        self.assertRaises(Denied, create, {**owners, "A-0": "left"})
 
     def test_plan_and_principal_binding(self):
         for bad in ({"A": ("alice", 71), "B": ("bob", 30)},

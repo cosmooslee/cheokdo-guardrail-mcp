@@ -13,8 +13,10 @@ CREATE TABLE IF NOT EXISTS nomos_pg.escrow_nodes (
     ledger_id text NOT NULL UNIQUE, site text,
     cap bigint NOT NULL CHECK (cap BETWEEN 1 AND 1000000000000000),
     sequence bigint NOT NULL DEFAULT 0 CHECK (sequence>=0),
-    PRIMARY KEY (root_id,node), UNIQUE (root_id,principal)
+    PRIMARY KEY (root_id,node)
 );
+-- A principal may use multiple shards only via an explicit order map.
+ALTER TABLE nomos_pg.escrow_nodes DROP CONSTRAINT IF EXISTS escrow_nodes_root_id_principal_key;
 CREATE TABLE IF NOT EXISTS nomos_pg.escrow_grants (
     root_id text NOT NULL, request_id text NOT NULL, node text NOT NULL,
     amount bigint NOT NULL CHECK (amount>0), sequence bigint NOT NULL,

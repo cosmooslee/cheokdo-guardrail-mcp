@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 
+from .escrow import EscrowLedger
 from .gateway import Gateway, MAX_FRAME, RESERVE, _error, _number, _unique
 from .ledger import Denied
 from .keys import load_private, load_public
@@ -80,6 +81,9 @@ def main():
         cmd = commands.add_parser(name)
         cmd.add_argument("--ledger-id", required=True)
         cmd.add_argument("--require-sync", action="store_true")
+        if name in ("serve", "inspect"):
+            cmd.add_argument("--escrow", action="store_true",
+                             help="use a sealed local allocation, always requiring sync")
         if name == "serve":
             cmd.add_argument("--principal", required=True)
             cmd.add_argument("--signing-key", required=True)
@@ -102,8 +106,10 @@ def main():
                                  load_public(args.provider_public),
                                  require_sync=args.require_sync, **policy)
     else:
-        ledger = PgLedger(dsn, args.ledger_id, require_sync=args.require_sync,
-                          catalog_principal=getattr(args, "principal", None))
+        escrow = getattr(args, "escrow", False)
+        backend = EscrowLedger if escrow else PgLedger
+        ledger = backend(dsn, args.ledger_id, require_sync=escrow or args.require_sync,
+                         catalog_principal=getattr(args, "principal", None))
     try:
         if args.command == "create":
             print(ledger.ledger_id)

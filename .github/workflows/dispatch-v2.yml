@@ -154,9 +154,10 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           .venv/bin/python -W error -m benchmarks.pg_escrow_fault
+          .venv/bin/python -W error -m benchmarks.pg_escrow_cli
 
   escrow-load:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[escrow-load]')
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -179,5 +180,18 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           args=()
+          seconds=180
+          if [[ "${{ contains(github.event.head_commit.message, '[escrow-compare]') }}" == "true" ]]; then
+            seconds=120
+            args+=(--compare)
+            if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+              export TMPDIR="/mnt/nomos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              sudo install -d -o "$(id -u)" -g "$(id -g)" -m 700 "$TMPDIR"
+              trap 'rmdir "$TMPDIR"' EXIT
+            fi
+          fi
+          postgres --version
+          df -hT "${TMPDIR:-/tmp}"
+          nproc
           if [[ "${{ matrix.profile }}" == "shared-db" ]]; then args+=(--shared-db); fi
-          .venv/bin/python -W error -m benchmarks.pg_escrow_lab --seconds 180 --period-ms ${{ matrix.period }} "${args[@]}"
+          .venv/bin/python -W error -m benchmarks.pg_escrow_lab --seconds "$seconds" --period-ms ${{ matrix.period }} "${args[@]}"

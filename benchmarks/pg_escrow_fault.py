@@ -32,9 +32,9 @@ def control_link(cluster):
         yield make_conninfo(cluster.primary_dsn, port=endpoint)
 
 
-def denied(call, *args):
+def denied(call, *args, **kwargs):
     try:
-        call(*args)
+        call(*args, **kwargs)
     except Denied:
         return
     raise AssertionError("operation unexpectedly authorized")
@@ -93,7 +93,7 @@ def exercise(center, clusters):
 
         with control_link(center) as route:
             root = Escrow.create(route, authority, issuer.public_key(), provider.public_key(),
-                                 budget=TOTAL, ttl=600, plan=PLAN,
+                                 budget=TOTAL, ttl=600, plan=PLAN, root_id="failure-drill",
                                  orders={**catalogs["A"], **catalogs["B"]}, require_sync=True)
             shards = {n: keep(root.attach(n, clusters[n].dsn, catalogs[n])) for n in PLAN}
             # Lose the reply to an allocation before it reaches the shard.
@@ -113,7 +113,7 @@ def exercise(center, clusters):
         # An operator who can still see the root must not provision a
         # second live copy of A on B merely because A looks disconnected.
         denied(observer.attach, "A", clusters["B"].dsn, catalogs["A"])
-        denied(EscrowLedger, clusters["A"].dsn, shards["A"].ledger_id)
+        denied(EscrowLedger, clusters["A"].dsn, shards["A"].ledger_id, require_sync=False)
 
         # Both shards still have funds, so these denials must depend on
         # routing or identity, not on the later exhaustion of local limits.

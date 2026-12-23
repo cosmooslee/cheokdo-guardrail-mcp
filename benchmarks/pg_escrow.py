@@ -8,6 +8,7 @@ import asyncio
 import json
 import multiprocessing as mp
 import time
+from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psycopg
@@ -152,7 +153,8 @@ def _provision(root_dsn, dsns, count, issuer, require_sync):
               for index in range(count)}
     root = Escrow.create(root_dsn, Ed25519PrivateKey.generate(), issuer.public_key(),
                          Ed25519PrivateKey.generate().public_key(), budget=NODES*count*PRICE,
-                         ttl=86400, plan=plan, orders=orders, require_sync=require_sync)
+                         ttl=86400, plan=plan, orders=orders, root_id=uuid4().hex,
+                         require_sync=require_sync)
     del orders
     lids = []
     for node, dsn in enumerate(dsns):

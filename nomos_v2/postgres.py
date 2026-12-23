@@ -178,6 +178,9 @@ class PgLedger:
             raise Denied("reservation rejected")
         return answer
 
+    def _operation_ids(self, count):
+        return (uuid4().hex for _ in range(count))
+
     def reserve_many(self, requests, key):
         """Bounded, ordered group. None denotes policy denial, never a storage error."""
         if not 1 <= len(requests) <= 128:
@@ -189,6 +192,7 @@ class PgLedger:
                 raise Denied("issuer mismatch")
             now = int(time.time())
             payload, indexes = [], {}
+            ids = self._operation_ids(len(requests))
             missing = False
             for i, (actor, job) in enumerate(requests):
                 if not (_valid_id(actor) and _valid_id(job)):
@@ -200,7 +204,7 @@ class PgLedger:
                     missing = True
                     continue
                 if job not in indexes:
-                    payload.append(dict(i=i, op=uuid4().hex, job=job, actor=actor,
+                    payload.append(dict(i=i, op=next(ids), job=job, actor=actor,
                                         fleet=spec[1], cost_krw=spec[2]))
                     indexes[job] = []
                 indexes[job].append(i)
