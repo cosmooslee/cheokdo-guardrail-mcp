@@ -156,6 +156,7 @@ jobs:
           .venv/bin/python -W error -m benchmarks.pg_escrow_fault
           .venv/bin/python -W error -m benchmarks.pg_escrow_cli
           .venv/bin/python -W error -m benchmarks.pg_escrow_stress
+          .venv/bin/python -W error -m benchmarks.pg_escrow_execution
 
   escrow-load:
     if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]') || contains(github.event.head_commit.message, '[escrow-dsync]') || contains(github.event.head_commit.message, '[escrow-pin]'))
