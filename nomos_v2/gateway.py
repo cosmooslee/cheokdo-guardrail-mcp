@@ -60,7 +60,8 @@ class Gateway:
         self.key = signing_key
         self.phase = "new"
 
-    def handle(self, req):
+    def prepare(self, req):
+        """Return a validation response or a validated (id, tool, order) tuple."""
         if (not isinstance(req, dict) or req.get("jsonrpc") != "2.0"
                 or not isinstance(req.get("method"), str)
                 or req.keys() - {"jsonrpc", "id", "method", "params"}
@@ -107,22 +108,35 @@ class Gateway:
                     or not isinstance(args["order_id"], str)
                     or not IDENT.fullmatch(args["order_id"])):
                 return invalid
-            try:
-                if name == RESERVE:
-                    row = self.ledger.reserve(self.principal, args["order_id"], self.key)
-                else:
-                    row = self.ledger.status(self.principal, args["order_id"])
-                # Never expose signatures, policy rows or worker-only data.
-                failed = name == RESERVE and row["state"] in ("REVOKED", "EXPIRED", "REJECTED")
-                result = _tool_result({k: row[k] for k in VISIBLE}, failed=failed)
-            except Denied:
-                result = _tool_result({"error": "denied"}, failed=True)
-            except Exception:
-                # Internal paths, credentials and ledger details stay off the wire.
-                return _error(rid, -32603, "Operation unavailable")
+            return rid, name, args["order_id"]
         else:
             return _error(rid, -32601, "Method not found")
         return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+    @staticmethod
+    def reply(rid, name, row):
+        if row is None:
+            result = _tool_result({"error": "denied"}, failed=True)
+        else:
+            failed = name == RESERVE and row["state"] in ("REVOKED", "EXPIRED", "REJECTED")
+            result = _tool_result({k: row[k] for k in VISIBLE}, failed=failed)
+        return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+    def execute(self, rid, name, order_id):
+        try:
+            if name == RESERVE:
+                row = self.ledger.reserve(self.principal, order_id, self.key)
+            else:
+                row = self.ledger.status(self.principal, order_id)
+            return self.reply(rid, name, row)
+        except Denied:
+            return self.reply(rid, name, None)
+        except Exception:
+            return _error(rid, -32603, "Operation unavailable")
+
+    def handle(self, req):
+        prepared = self.prepare(req)
+        return self.execute(*prepared) if isinstance(prepared, tuple) else prepared
 
     def serve(self, source, output):
         while line := source.readline(MAX_FRAME + 1):

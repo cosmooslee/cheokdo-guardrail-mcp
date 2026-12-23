@@ -86,6 +86,8 @@ def report(ledger, runs, warmup):
                                      available=0, committed=0), "reservation balance mismatch")
     samples = [duration for wave in runs[warmup:] for duration, _ in wave]
     return dict(samples=len(samples), **percentiles(samples),
+                over_10ms=sum(t>10_000_000 for t in samples),
+                p95_with_warmup_ms=percentiles([t for w in runs for t,_ in w])["p95_ms"],
                 wave_p95_ms=[percentiles([t for t, _ in wave])["p95_ms"] for wave in runs[warmup:]],
                 warmup_p95_ms=[percentiles([t for t, _ in wave])["p95_ms"] for wave in runs[:warmup]],
                 within_10ms=sorted(samples)[math.ceil(.95*len(samples))-1] <= 10_000_000)

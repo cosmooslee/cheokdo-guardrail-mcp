@@ -16,14 +16,14 @@ from psycopg.types.json import Jsonb
 
 from nomos_v2.ledger import Denied
 from nomos_v2.admission import Admission
-from pg_latency import burst, group_orders, report
+from pg_latency import burst, group_orders, report, percentiles
 from nomos_v2.pgworker import PgWorker
 from nomos_v2.postgres import PgLedger
 
 NODES, SHARED, INDIVIDUAL, CAP, PRICE = 4, 5, 20, 50, 100
 
 
-WARM, WAVES = 3, 20
+WARM, WAVES = 3, 100
 
 
 def require(ok, detail):
@@ -79,21 +79,28 @@ async def latency(db, perf, issuer, node):
             ready = barrier(db, node, f"ready-{wave}", {"at": time.perf_counter_ns()})
             start = max(x["at"] for x in ready) + 75_000_000
             time.sleep(max(0, (start-time.perf_counter_ns())/1e9))
+            late = time.perf_counter_ns() - start
             values = await burst(queue, jobs, start)
-            barrier(db, node, f"latency-{wave}", {"answers": values})
+            barrier(db, node, f"latency-{wave}", {"answers": values, "late": late})
     finally:
         await queue.close()
 
 
 def verify_latency(db, perf):
-    runs = []
+    runs, wake, after_wakeup = [], [], []
     for wave in range(WARM+WAVES):
         rows = db.execute("SELECT report FROM phases WHERE phase=%s",
                           (f"latency-{wave}",)).fetchall()
         require(len(rows) == NODES, "missing replica")
         require(all(len(r[0]["answers"]) == 25 for r in rows), "missing requests")
         runs.append([answer for r in rows for answer in r[0]["answers"]])
+        if wave >= WARM:
+            for row, in rows:
+                wake.append(row["late"])
+                after_wakeup.extend(t-row["late"] for t,_ in row["answers"])
     print("network-4-replicas", json.dumps(report(perf, runs, WARM)))
+    print("diagnostic: wakeup skew", percentiles(wake))
+    print("diagnostic: post-wakeup only", percentiles(after_wakeup))
 
 
 def race(db, ledger, worker, issuer, node):

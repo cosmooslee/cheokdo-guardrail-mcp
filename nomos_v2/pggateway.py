@@ -5,9 +5,66 @@ import os
 from pathlib import Path
 import sys
 
-from .gateway import Gateway
+from .gateway import Gateway, MAX_FRAME, RESERVE, _error, _number, _unique
+from .ledger import Denied
 from .keys import load_private, load_public
 from .postgres import PgLedger
+
+
+class PgGateway(Gateway):
+    """Batch adjacent reserve calls already available on this trusted MCP stream."""
+
+    def _flush(self, pending, output):
+        if not pending:
+            return
+        try:
+            rows = self.ledger.reserve_many(
+                [(self.principal, job) for _, _, job in pending], self.key)
+            replies = [self.reply(rid, tool, row)
+                       for (rid, tool, _), row in zip(pending, rows, strict=True)]
+        except Denied:
+            replies = [self.reply(rid, tool, None) for rid, tool, _ in pending]
+        except Exception:
+            replies = [_error(rid, -32603, "Operation unavailable") for rid, _, _ in pending]
+        pending.clear()
+        for reply in replies:
+            output.write(json.dumps(reply) + "\n")
+
+    def serve(self, source, output):
+        # read1 returns after one OS read. Never wait for a full group to reply.
+        tail, oversized = b"", False
+        while chunk := source.read1(MAX_FRAME):
+            pending = []
+            parts = (tail + chunk).split(b"\n")
+            tail = parts.pop()
+            for raw in parts:
+                if oversized or len(raw) >= MAX_FRAME:
+                    prepared = _error(None, -32700, "Invalid frame")
+                    oversized = False
+                else:
+                    try:
+                        request = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                                             parse_constant=_number, parse_float=_number)
+                        prepared = self.prepare(request)
+                    except (ValueError, RecursionError):
+                        prepared = _error(None, -32700, "Parse error")
+                if isinstance(prepared, tuple) and prepared[1] == RESERVE:
+                    pending.append(prepared)
+                    if len(pending) == 128:
+                        self._flush(pending, output)
+                    continue
+                self._flush(pending, output)
+                if isinstance(prepared, tuple):
+                    prepared = self.execute(*prepared)
+                if prepared is not None:
+                    output.write(json.dumps(prepared) + "\n")
+            if len(tail) >= MAX_FRAME or oversized:
+                oversized, tail = True, b""
+            self._flush(pending, output)
+            output.flush()
+        if tail or oversized:
+            output.write(json.dumps(_error(None, -32700, "Invalid frame")) + "\n")
+            output.flush()
 
 
 def main():
@@ -35,7 +92,6 @@ def main():
         PgLedger.install(dsn)
         return
     if args.command in ("create", "revise"):
-        from .gateway import _unique
         policy = json.loads(args.policy.read_text(encoding="utf8"), object_pairs_hook=_unique)
         if set(policy) != {"budget", "ttl", "orders"}:
             parser.error("policy requires budget, ttl and orders")
@@ -48,7 +104,7 @@ def main():
         if args.command == "create":
             print(ledger.ledger_id)
         elif args.command == "serve":
-            gateway = Gateway(ledger, args.principal, load_private(args.signing_key))
+            gateway = PgGateway(ledger, args.principal, load_private(args.signing_key))
             gateway.serve(sys.stdin.buffer, sys.stdout)
         elif args.command == "revise":
             print(ledger.revise(args.expected_revision, **policy))

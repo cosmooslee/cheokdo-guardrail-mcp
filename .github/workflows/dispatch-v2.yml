@@ -64,7 +64,7 @@ jobs:
           NOMOS_TEST_DSN: host=127.0.0.1 dbname=postgres user=postgres password=disposable_ci_database port=${{ job.services.db.ports[5432] }}
         run: |
           .venv/bin/python -W error -m pgtests.run
-          .venv/bin/python benchmarks/pg_latency.py --repeat 20
+          .venv/bin/python benchmarks/pg_latency.py --repeat 50
 
   pg-replicas:
     runs-on: ubuntu-24.04
