@@ -297,7 +297,7 @@ def verify_action(
         "allowed": allowed,
         "action_type": action_type,
         "violations": violations,
-        "policy_version": "nomos-mcp-v2.2",
+        "policy_version": "nomos-mcp-v2.2.1",
         "payload_sha256": _compute_digest(payload),
     }
     cert_sha = _compute_digest(body)
@@ -307,7 +307,7 @@ def verify_action(
         violations=violations,
         latency_us=latency_us,
         checked_at=checked_at,
-        policy_version="nomos-mcp-v2.2",
+        policy_version="nomos-mcp-v2.2.1",
         certificate_sha256=cert_sha,
     )
 
@@ -374,7 +374,7 @@ def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 },
             }
     if rid is None:
-        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Invalid Request"}}
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "Invalid Request"}}
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Unknown method: {method}"}}
 
 
