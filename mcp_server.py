@@ -200,6 +200,9 @@ def verify_action(
     violations: List[str] = []
     _pending_spend: Optional[float] = None
 
+    if not isinstance(payload, dict):
+        violations.append("invalid_payload_type")
+        payload = {"_raw": str(payload)}
     raw_text = json.dumps(payload, ensure_ascii=False)
 
     # 1. Secret exfiltration invariant
@@ -214,7 +217,7 @@ def verify_action(
     }
     MONEY_KEYS = ("amount_usd", "amount", "price_usd", "price", "cost_usd", "cost", "total_usd", "total")
     act_norm = str(action_type or "").lower().strip()
-    found_money_key = next((k for k in MONEY_KEYS if k in payload), None)
+    found_money_key = next((k for k in payload if isinstance(k, str) and k.strip().lower() in MONEY_KEYS), None)
     if act_norm in FIN_ACTIONS or found_money_key is not None:
         raw_amount = payload.get("amount_usd") if "amount_usd" in payload else (payload.get(found_money_key) if found_money_key else None)
         if raw_amount is None:
@@ -294,7 +297,7 @@ def verify_action(
         "allowed": allowed,
         "action_type": action_type,
         "violations": violations,
-        "policy_version": "nomos-mcp-v2.1",
+        "policy_version": "nomos-mcp-v2.2",
         "payload_sha256": _compute_digest(payload),
     }
     cert_sha = _compute_digest(body)
@@ -304,7 +307,7 @@ def verify_action(
         violations=violations,
         latency_us=latency_us,
         checked_at=checked_at,
-        policy_version="nomos-mcp-v2.1",
+        policy_version="nomos-mcp-v2.2",
         certificate_sha256=cert_sha,
     )
 
@@ -371,7 +374,7 @@ def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 },
             }
     if rid is None:
-        return None
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Invalid Request"}}
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Unknown method: {method}"}}
 
 
