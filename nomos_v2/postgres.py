@@ -12,7 +12,8 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import ConnectionPool
 
 from .keys import public_id, sign, verify
-from .ledger import (Denied, FIELDS, RECEIPT, VISIBLE, _take, _valid_id,
+from .pgproof import verify_receipt
+from .ledger import (Denied, FIELDS, VISIBLE, _take, _valid_id,
                      _validate)
 
 
@@ -356,7 +357,7 @@ class PgLedger:
                     or public_id(provider) != p["provider"]):
                 raise Denied("bad evidence")
             state, sig = evidence["result"], evidence["signature"]
-            if not verify(provider, RECEIPT, dict(_take(row, FIELDS), result=state), sig):
+            if not verify_receipt(db, provider, _take(row, FIELDS), state, sig):
                 raise Denied("receipt mismatch")
             if row["state"] == state and row["receipt"] == sig:
                 return state

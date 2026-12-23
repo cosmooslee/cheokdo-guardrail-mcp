@@ -6,17 +6,20 @@ No command or network request is sent to an actual carrier.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 
 from psycopg.types.json import Jsonb
 
 from .escrow import EscrowLedger
-from .keys import load_private, load_public, public_id, sign, verify
+from .keys import load_private, load_public, public_id, sign
 from .ledger import FIELDS, RECEIPT, Denied
 from .postgres import PgLedger
+from .pgproof import verify_receipt
+from .pgbatch import BatchExecution
 
 
-class PgWorker:
+class PgWorker(BatchExecution):
     def __init__(self, ledger: PgLedger, issuer, provider):
         self.ledger = ledger
         self.issuer = issuer
@@ -57,8 +60,8 @@ class PgWorker:
                     WHERE ledger_id=%s AND operation_id=%s AND order_id=%s
                 """, (self.ledger.ledger_id, grant["operation_id"], grant["order_id"])).fetchone()
                 if (not row or row["envelope"] != grant
-                        or not verify(self.provider, RECEIPT, dict(grant, result=row["result"]),
-                                      row["signature"])):
+                        or not verify_receipt(db, self.provider, grant, row["result"],
+                                              row["signature"])):
                     raise Denied("no matching provider receipt")
             return {"result": row["result"], "signature": row["signature"]}
 
@@ -102,8 +105,9 @@ class PgWorker:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("command", choices=("run", "reconcile", "refuse-if-absent"))
-    parser.add_argument("operation_id")
+    parser.add_argument("command", choices=("run", "reconcile", "refuse-if-absent",
+                                            "run-many", "reconcile-many"))
+    parser.add_argument("operation_id", nargs="+")
     parser.add_argument("--ledger-id", required=True)
     parser.add_argument("--require-sync", action="store_true")
     parser.add_argument("--escrow", action="store_true",
@@ -111,17 +115,24 @@ def main():
     parser.add_argument("--issuer-public", required=True)
     parser.add_argument("--provider-key", required=True)
     args = parser.parse_args()
+    batch = args.command in ("run-many", "reconcile-many")
+    if not batch and len(args.operation_id) != 1:
+        parser.error("only one operation ID is allowed for this command")
     if not os.getenv("NOMOS_PG_DSN"):
         parser.error("NOMOS_PG_DSN is required")
     try:
         backend = EscrowLedger if args.escrow else PgLedger
         ledger = backend(os.environ["NOMOS_PG_DSN"], args.ledger_id,
-                         require_sync=args.escrow or args.require_sync)
+                         require_sync=batch or args.escrow or args.require_sync)
         try:
             worker = PgWorker(ledger, load_public(args.issuer_public), load_private(args.provider_key))
             commands = {"run": worker.run, "reconcile": worker.reconcile,
                         "refuse-if-absent": worker.refuse_if_absent}
-            print(commands[args.command](args.operation_id))
+            if batch:
+                func = worker.run_many if args.command == "run-many" else worker.reconcile_many
+                print(json.dumps(func(args.operation_id)))
+            else:
+                print(commands[args.command](args.operation_id[0]))
         finally:
             ledger.close()
     except Denied as exc:

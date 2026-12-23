@@ -216,3 +216,45 @@ jobs:
           nproc
           if [[ "${{ matrix.profile }}" != "independent" ]]; then args+=(--shared-db); fi
           .venv/bin/python -W error -m benchmarks.pg_escrow_lab --seconds "$seconds" --period-ms ${{ matrix.period }} "${args[@]}"
+
+  batch-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify all three commit boundaries on disposable synchronous pairs
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_batch_fault
+
+  execution-compare:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[execution-compare]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            nodes: 4
+          - runner: ubuntu-24.04-arm
+            nodes: 4
+          - runner: ubuntu-24.04
+            nodes: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compare completed settlements, audit every receipt and evaluate the 100x threshold
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          df -hT /tmp
+          .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves 20 --rounds 2 --require-100x

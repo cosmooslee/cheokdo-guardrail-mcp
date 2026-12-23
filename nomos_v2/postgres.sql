@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS nomos_pg.events (
     at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS pg_history ON nomos_pg.events(ledger_id,operation_id,seq);
+-- Optional signed provider batches. Existing scalar receipts need no migration.
+CREATE TABLE IF NOT EXISTS nomos_pg.receipt_sets (
+    ledger_id text REFERENCES nomos_pg.policy NOT NULL,
+    signature text NOT NULL, members text NOT NULL,
+    PRIMARY KEY (ledger_id, signature)
+);
 CREATE TABLE IF NOT EXISTS nomos_pg.tickets (
     ledger_id text NOT NULL, operation_id text NOT NULL, order_id text NOT NULL,
     envelope jsonb NOT NULL, result text NOT NULL CHECK(result IN ('COMMITTED','REJECTED')),
