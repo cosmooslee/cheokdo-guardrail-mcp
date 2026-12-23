@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from benchmarks.pg_delay import delay_feedback
-from benchmarks.pg_failover import replication_outage, wait_for
+from benchmarks.pg_failover import exercise as interrupt_admissions, replication_outage, wait_for
 from benchmarks.pg_ha import Cluster
 from benchmarks.pg_soak import require
 from nomos_v2.escrow import Escrow, EscrowLedger
@@ -292,7 +292,34 @@ def exercise(center, clusters):
                     budget=TOTAL, held=0, available=0)
 
 
+def interrupt_offline(center, pair):
+    """Crash a hot spending primary with 100 signed calls waiting inside SQL."""
+    authority = Ed25519PrivateKey.generate()
+    site = Escrow.initialize(center.dsn)
+
+    def provision(issuer, provider, orders, budget):
+        with control_link(center) as route:
+            root = Escrow.create(route, authority, issuer, provider, root_id="interrupt",
+                                 root_site=site, budget=budget, ttl=600,
+                                 plan={"hot": ("actor", budget)}, orders=orders)
+            ledger = root.attach("hot", pair.dsn, orders)
+        try:
+            root.snapshot()
+        except psycopg.OperationalError:
+            return ledger
+        ledger.close()
+        raise AssertionError("control plane reachable during interrupted load")
+
+    report = interrupt_admissions(pair, False, provision=provision)
+    root = Escrow(center.dsn, "interrupt", authority, root_site=site)
+    balance = root.snapshot()
+    require(balance["available"] == 0 and balance["allocated"] == report["balances"]["committed"],
+            "allocator balance changed during disconnected recovery")
+    print("escrow interrupted", json.dumps(report), flush=True)
+
+
 if __name__ == "__main__":
     with Cluster() as center, Cluster() as left, Cluster() as right:
         binding_race(center, [left, right])
         print("escrow fault", json.dumps(exercise(center, {"A": left, "B": right})))
+        interrupt_offline(center, right)

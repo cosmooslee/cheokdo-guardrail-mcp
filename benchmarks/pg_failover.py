@@ -109,17 +109,20 @@ def replication_outage(cluster, ledger, key, *, group):
           "autocommit group" if group else "explicit transaction", flush=True)
 
 
-def exercise(cluster, first):
+def exercise(cluster, first, *, provision=None):
     issuer, provider = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
     orders = {name: dict(amount=PRICE, principal="actor", carrier="sim")
               for name in ["settled", "ticket", "uncertain", "existing"] +
               [f"fresh-{i}" for i in range(NODES*WIDTH)]}
     with ExitStack() as stack:
-        setup = PgLedger.create(cluster.dsn, issuer.public_key(), provider.public_key(),
-                                budget=CAP*PRICE, ttl=600, orders=orders, require_sync=True)
-        lid = setup.ledger_id
+        if provision is None:
+            setup = PgLedger.create(cluster.dsn, issuer.public_key(), provider.public_key(),
+                                    budget=CAP*PRICE, ttl=600, orders=orders, require_sync=True)
+        else:
+            setup = provision(issuer.public_key(), provider.public_key(), orders, CAP*PRICE)
+        backend, lid = type(setup), setup.ledger_id
         setup.close()
-        clients = [stack.enter_context(closing(PgLedger(cluster.dsn, lid,
+        clients = [stack.enter_context(closing(backend(cluster.dsn, lid,
                          require_sync=True, pool_size=1))) for _ in range(NODES)]
         workers = [PgWorker(db, issuer.public_key(), provider) for db in clients]
         ledger, worker = clients[0], workers[0]
