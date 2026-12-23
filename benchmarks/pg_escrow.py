@@ -7,6 +7,7 @@ A late wave retains its original scheduled time, including queue backlog.
 import asyncio
 import json
 import multiprocessing as mp
+import os
 import time
 from uuid import uuid4
 
@@ -59,7 +60,9 @@ def summary(shards, period_ms):
                 strict_pass=throughput_ok and max(p95, *node_p95, *minute_p95) <= LIMIT_NS)
 
 
-def _replica(dsn, lid, node, secret, waves, period_ms, require_sync, pipe):
+def _replica(dsn, lid, node, secret, waves, period_ms, require_sync, pipe, cpu):
+    if cpu is not None:
+        os.sched_setaffinity(0, {cpu})
     key = Ed25519PrivateKey.from_private_bytes(secret)
     ledger = EscrowLedger(dsn, lid, require_sync=require_sync)
     try:
@@ -71,14 +74,15 @@ def _replica(dsn, lid, node, secret, waves, period_ms, require_sync, pipe):
         pipe.close()
 
 
-def _spawn(dsns, lids, issuer, waves, period_ms, seconds, require_sync):
+def _spawn(dsns, lids, issuer, waves, period_ms, seconds, require_sync, cpus):
     ctx = mp.get_context("spawn")
     children, readers = [], []
     try:
         for node, dsn in enumerate(dsns):
             parent, child = ctx.Pipe()
             args = (dsn, lids[node], node, issuer.private_bytes_raw(),
-                    waves, period_ms, require_sync, child)
+                    waves, period_ms, require_sync,
+                    child, cpus[node] if cpus else None)
             process = ctx.Process(target=_replica, args=args)
             readers.append(parent)
             try:
@@ -171,7 +175,7 @@ def _provision(root_dsn, dsns, count, issuer, require_sync):
 
 
 def run(root_dsn, dsns, *, seconds, period_ms, require_sync,
-        strict_slo=False, after_audit=None):
+        strict_slo=False, after_audit=None, cpus=None):
     """Measure fresh, fully funded orders on disposable clusters only."""
     if (len(dsns) != NODES or type(seconds) is not int or type(period_ms) is not int or
             not 1 <= seconds <= 3600 or not 10 <= period_ms <= 1000 or 1000 % period_ms):
@@ -190,7 +194,7 @@ def run(root_dsn, dsns, *, seconds, period_ms, require_sync,
                 (budget, budget, 0), "unexpected allocation at root")
 
     check_allocation()
-    shards = _spawn(dsns, lids, issuer, waves, period_ms, seconds, require_sync)
+    shards = _spawn(dsns, lids, issuer, waves, period_ms, seconds, require_sync, cpus)
 
     def verify():
         held = [_verify_local(dsn, lids[i], i, shards[i], count)
@@ -200,7 +204,7 @@ def run(root_dsn, dsns, *, seconds, period_ms, require_sync,
         return held
 
     held = verify()
-    result = dict(require_sync=require_sync, app_processes=NODES, budget=budget,
+    result = dict(require_sync=require_sync, app_cpus=cpus, app_processes=NODES, budget=budget,
                   reservations=NODES*count, events=NODES*count, held=sum(held),
                   held_by_shard=held, committed=0, available=0, **summary(shards, period_ms))
     if after_audit is not None:

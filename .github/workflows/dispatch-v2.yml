@@ -158,7 +158,7 @@ jobs:
           .venv/bin/python -W error -m benchmarks.pg_escrow_stress
 
   escrow-load:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]') || contains(github.event.head_commit.message, '[escrow-dsync]'))
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]') || contains(github.event.head_commit.message, '[escrow-dsync]') || contains(github.event.head_commit.message, '[escrow-pin]'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -177,6 +177,12 @@ jobs:
           - period: 40
             runner: ubuntu-24.04-arm
             profile: independent
+          - period: 40
+            runner: ubuntu-24.04
+            profile: shared-repeat
+          - period: 40
+            runner: ubuntu-24.04-arm
+            profile: shared-repeat
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -197,12 +203,15 @@ jobs:
               trap 'rmdir "$TMPDIR"' EXIT
             fi
           fi
-          if [[ "${{ contains(github.event.head_commit.message, '[escrow-dsync]') }}" == "true" ]]; then
+          if [[ "${{ contains(github.event.head_commit.message, '[escrow-pin]') }}" == "true" ]]; then
+            args+=(--wal-dsync)
+            if [[ "${{ matrix.profile }}" != "shared-repeat" ]]; then args+=(--pin); fi
+          elif [[ "${{ contains(github.event.head_commit.message, '[escrow-dsync]') }}" == "true" ]]; then
             args+=(--wal-dsync)
           fi
           postgres --version
           uname -m
           df -hT "${TMPDIR:-/tmp}"
           nproc
-          if [[ "${{ matrix.profile }}" == "shared-db" ]]; then args+=(--shared-db); fi
+          if [[ "${{ matrix.profile }}" != "independent" ]]; then args+=(--shared-db); fi
           .venv/bin/python -W error -m benchmarks.pg_escrow_lab --seconds "$seconds" --period-ms ${{ matrix.period }} "${args[@]}"

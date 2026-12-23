@@ -40,10 +40,19 @@ def main():
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--period-ms", type=int, default=50)
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--pin", action="store_true", help="Linux, four dedicated logical CPUs")
     parser.add_argument("--wal-dsync", action="store_true")
     parser.add_argument("--strict-slo", action="store_true")
     parser.add_argument("--shared-db", action="store_true")
     args = parser.parse_args()
+    cpus = None
+    if args.pin:
+        if args.compare or not hasattr(os, "sched_getaffinity"):
+            parser.error("--pin needs Linux and a standalone escrow profile")
+        allowed = os.sched_getaffinity(0)
+        cpus = sorted(allowed)[:NODES]
+        if len(cpus) < NODES:
+            parser.error("need at least four logical CPUs")
     kwargs = dict(seconds=args.seconds, period_ms=args.period_ms, require_sync=True)
 
     def spending_pair():
@@ -56,8 +65,18 @@ def main():
             counters(control, "control")
     with ExitStack() as stack:
         root = stack.enter_context(Cluster())
-        pairs = [stack.enter_context(spending_pair())
-                 for _ in range(1 if args.shared_db else NODES)]
+        pairs = []
+        for i in range(1 if args.shared_db else NODES):
+            # A private writer and its receiver inherit their application's
+            # CPU mask. A shared spending pair must serve all four CPUs.
+            pin = cpus is not None and not args.shared_db
+            try:
+                if pin:
+                    os.sched_setaffinity(0, {cpus[i]})
+                pairs.append(stack.enter_context(spending_pair()))
+            finally:
+                if pin:
+                    os.sched_setaffinity(0, allowed)
         print("P2-D escrow, allocation pair plus", len(pairs), "spending pairs", flush=True)
         dsns = [pair.dsn for pair in pairs]
         if args.shared_db:
@@ -69,7 +88,8 @@ def main():
                     counters(pair, i)
                 print("promotion", i, json.dumps(pair.failover()), flush=True)
 
-        result = run(root.dsn, dsns, **kwargs, after_audit=promote, strict_slo=args.strict_slo)
+        result = run(root.dsn, dsns, **kwargs, cpus=cpus, after_audit=promote,
+                     strict_slo=args.strict_slo)
         if not result["strict_pass"] and os.getenv("GITHUB_ACTIONS") == "true":
             print("::warning::Escrow missed 2,000/s or 5 ms p95 globally, by minute or by node.")
 
