@@ -3,3 +3,9 @@ __pycache__/
 .pytest_cache/
 .env
 *.log
+
+# Local v2 state and key material
+*.db
+*.db-*
+*.key
+.nomos*/

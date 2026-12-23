@@ -1,10 +1,15 @@
 # nomos-guardrail-mcp
 
+**Opt-in v2 developer preview** · [Enforced local dispatch and stateful budget ledger](docs/dispatch-v2.md).
+The preview needs Python 3.10+ and the separate requirements-v2.txt dependency.
+The original server below remains advisory. Its digest supports consistency checks,
+not authentication, mandatory interception or a proof of real-world safety.
+
 > *Nomos (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
-Zero-dependency **proof-carrying safety guardrail** MCP server for AI agents.
+## v1 advisory checker (standard library only)
 
-Every agent action (payment, shell command, HTTP fetch, file read, outbound POST) is checked deterministically against explicit safety invariants in **microseconds**, returning an independently verifiable **SHA-256 certificate**.
+Submitted actions are checked against explicit rules and return a SHA-256 digest. The reported latency measures local rule evaluation before digest creation.
 
 ## Why not only an LLM guardrail?
 - **Deterministic**: same input → same verdict, zero prompt-injection drift.
