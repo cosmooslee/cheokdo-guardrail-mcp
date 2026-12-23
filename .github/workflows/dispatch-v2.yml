@@ -59,6 +59,13 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r requirements-pg.txt
+      - name: Build and test the native planner
+        working-directory: native
+        run: |
+          cargo fmt --check
+          cargo clippy --offline --locked --all-targets -- -D warnings
+          cargo test --offline --locked
+          cargo build --offline --release --locked
       - name: Exercise independent processes and failures
         env:
           NOMOS_TEST_DSN: host=127.0.0.1 dbname=postgres user=postgres password=disposable_ci_database port=${{ job.services.db.ports[5432] }}
@@ -230,13 +237,12 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           .venv/bin/python -W error -m benchmarks.pg_batch_fault
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          .venv/bin/python -W error -m benchmarks.pg_native_fault
 
+  # Keep the P2-E reproduction available on explicit pushes.
   execution-compare:
-    if: >-
-      (github.event_name == 'pull_request' &&
-       github.head_ref == 'feature/nomos-v2-enforcement-ledger' &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[execution-compare]'))
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[execution-compare]')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -271,3 +277,50 @@ jobs:
           waves=20
           if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
           .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d --require-100x
+
+  native-compare:
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.head_ref == 'feature/nomos-v2-enforcement-ledger' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[native-long]'))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [staged, atomic]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        nodes: [4]
+        include:
+          - runner: ubuntu-24.04
+            nodes: 1
+            mode: staged
+          - runner: ubuntu-24.04
+            nodes: 1
+            mode: atomic
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read the exact P2-D baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2cd7dd8d512bcd9d95adba85255f2258fe723a4f
+          path: baseline-p2d
+          persist-credentials: false
+      - name: Require 100x full settlement throughput and P95 at most 5 ms
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          df -hT /tmp
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          # A marked push also exercises the longer workload, separately from PR checks.
+          waves=20
+          if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
+          flags=()
+          if [ "${{ matrix.mode }}" = atomic ]; then flags+=(--atomic); fi
+          .venv/bin/python -W error -m benchmarks.pg_native_compare --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d "${flags[@]}"
