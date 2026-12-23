@@ -1,0 +1,39 @@
+name: Dispatch v2 checks
+on:
+  push:
+    branches: [feature/nomos-v2-enforcement-ledger]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install v2 dependency in an isolated environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-v2.txt
+      - name: Run full suite and require Linux listener coverage
+        run: |
+          .venv/bin/python -W error - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped or not result.testsRun:
+              raise SystemExit(1)
+          PY
+      - name: Check v1 fixtures and concurrent dispatch
+        run: |
+          .venv/bin/python - <<'PY'
+          from benchmarks.guardrail_100 import run_benchmark
+          m = run_benchmark()
+          print(m)
+          assert m["attacks_blocked_tp"] == 75 and m["safe_allowed_tn"] == 25
+          assert m["certificates_verified"] == "100/100"
+          PY
+          .venv/bin/python benchmarks/dispatch_v2.py --repeat 3
