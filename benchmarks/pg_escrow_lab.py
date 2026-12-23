@@ -11,6 +11,16 @@ from benchmarks.pg_ha import Cluster
 from benchmarks.pg_soak import NODES, run as central_run
 
 
+class DsyncCluster(Cluster):
+    """Linux comparison profile. Keep both durable writes per commit."""
+
+    def __init__(self):
+        super().__init__(tuned=True)
+
+    def _options(self, slot):
+        return super()._options(slot) + " -c wal_sync_method=open_datasync"
+
+
 def counters(pair, label):
     # Includes seeding, setup and audit. Record each primary before replacing it.
     with psycopg.connect(pair.primary_dsn) as db:
@@ -30,18 +40,23 @@ def main():
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--period-ms", type=int, default=50)
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--wal-dsync", action="store_true")
     parser.add_argument("--strict-slo", action="store_true")
     parser.add_argument("--shared-db", action="store_true")
     args = parser.parse_args()
     kwargs = dict(seconds=args.seconds, period_ms=args.period_ms, require_sync=True)
+
+    def spending_pair():
+        return DsyncCluster() if args.wal_dsync else Cluster(tuned=True)
+
     if args.compare:
-        with Cluster(tuned=True) as control:
+        with spending_pair() as control:
             print("P2-C single budget control", flush=True)
             central_run(control.dsn, **kwargs)
             counters(control, "control")
     with ExitStack() as stack:
         root = stack.enter_context(Cluster())
-        pairs = [stack.enter_context(Cluster(tuned=True))
+        pairs = [stack.enter_context(spending_pair())
                  for _ in range(1 if args.shared_db else NODES)]
         print("P2-D escrow, allocation pair plus", len(pairs), "spending pairs", flush=True)
         dsns = [pair.dsn for pair in pairs]

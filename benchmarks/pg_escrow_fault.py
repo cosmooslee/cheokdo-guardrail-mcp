@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from benchmarks.pg_delay import delay_feedback
+from benchmarks.pg_failover import replication_outage, wait_for
 from benchmarks.pg_ha import Cluster
 from benchmarks.pg_soak import require
 from nomos_v2.escrow import Escrow, EscrowLedger
@@ -83,6 +84,87 @@ def race_workers(shard, dsn, issuer, provider, jobs):
         return len(jobs) * (len(replicas) - 1)
 
 
+def cancel_top_up(center, root):
+    """Interrupt a top-up after the primary flush but before the standby flush."""
+    with (psycopg.connect(center.primary_dsn, autocommit=True) as monitor,
+          psycopg.connect(center.primary_dsn, autocommit=True) as blocker,
+          ThreadPoolExecutor(1) as pool, ExitStack() as cleanup):
+        blocker.execute("BEGIN")
+        cleanup.callback(blocker.execute, "ROLLBACK")
+        blocker.execute("""SELECT 1 FROM nomos_pg.escrow_roots
+                         WHERE root_id=%s FOR UPDATE""", (root.root_id,))
+        pending = pool.submit(root.grant, "only", "replay", 100)
+
+        def blocked():
+            return monitor.execute("""SELECT pid FROM pg_stat_activity
+                 WHERE %s = ANY(pg_blocking_pids(pid))""", (blocker.info.backend_pid,)).fetchone()
+
+        wait_for(blocked)
+        pid = blocked()[0]
+        with center.standby_down():
+            wait_for(lambda: not monitor.execute("""SELECT 1 FROM pg_stat_replication
+                                      WHERE sync_state='sync'""").fetchone())
+            blocker.execute("ROLLBACK")
+            wait_for(lambda: monitor.execute("SELECT wait_event FROM pg_stat_activity WHERE pid=%s",
+                                             (pid,)).fetchone() == ("SyncRep",))
+            require(monitor.execute("SELECT pg_cancel_backend(%s)", (pid,)).fetchone()[0],
+                    "top-up cancel failed")
+            try:
+                pending.result(timeout=4)
+            except psycopg.OperationalError as exc:
+                require("uncertain commit" in str(exc), "unexpected allocation failure")
+            else:
+                raise AssertionError("unconfirmed grant left the allocator")
+        cleanup.pop_all()
+    token = root.grant("only", "replay", 100)
+    require(root.snapshot() == dict(budget=400, allocated=400, available=0)
+            and token["sequence"] == 1 and token["cap"] == 400,
+            "uncertain credit lost or reissued")
+    return token
+
+
+def binding_race(center, clusters):
+    authority, issuer, provider = (Ed25519PrivateKey.generate() for _ in range(3))
+    site = Escrow.initialize(center.dsn)
+    catalog = {name: dict(principal="actor", amount=PRICE, carrier="demo")
+               for name in ("settled", "ticket", "fresh-0")}
+    plan = dict(root_site=site, root_id="race", budget=400, ttl=600,
+                plan={"only": ("actor", 300)}, orders=catalog)
+    root = Escrow.create(center.dsn, authority, issuer.public_key(), provider.public_key(), **plan)
+    for pair in clusters:
+        Escrow.initialize(pair.dsn)
+    gate = Barrier(2, timeout=10)
+
+    def mount(pair):
+        gate.wait()
+        try:
+            with closing(root.attach("only", pair.dsn, catalog)) as ledger:
+                return ledger.ledger_id
+        except Denied:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(mount, clusters))
+    require(results.count(None) == 1, "an allocation mounted twice")
+    index = 0 if results[0] else 1
+    for i, pair in enumerate(clusters):
+        # Even the same key, plan and ID cannot re-provision a second root.
+        denied(Escrow.create, pair.dsn, authority, issuer.public_key(), provider.public_key(), **plan)
+        with psycopg.connect(pair.dsn) as db:
+            rows = db.execute("""SELECT ledger_id FROM nomos_pg.escrow_slots
+                               WHERE root_id='race'""").fetchall()
+            require(rows == ([(results[index],)] if i == index else []), "unexpected binding")
+    pair = clusters[index]
+    with closing(EscrowLedger(pair.dsn, results[index], pool_size=1)) as ledger:
+        replication_outage(pair, ledger, issuer, group=True)
+        token = cancel_top_up(center, root)
+        require(ledger.apply(token) == ledger.apply(token) == 400, "wrong replay amount")
+        require(ledger.balances() == dict(budget=400, available=200, held=200, committed=0),
+                "uncertain reservation or credit repeated")
+    print("escrow binding: one winner, two wrong sites denied, cancelled admission and "
+          "allocation recovered once", flush=True)
+
+
 def exercise(center, clusters):
     authority, issuer, provider = (Ed25519PrivateKey.generate() for _ in range(3))
     catalogs = {node: {f"{node}-{i}": dict(principal=actor, amount=PRICE, carrier="demo")
@@ -92,8 +174,10 @@ def exercise(center, clusters):
             return stack.enter_context(closing(ledger))
 
         with control_link(center) as route:
+            site = Escrow.initialize(route)
             root = Escrow.create(route, authority, issuer.public_key(), provider.public_key(),
-                                 budget=TOTAL, ttl=600, plan=PLAN, root_id="failure-drill",
+                                 budget=TOTAL, ttl=600, plan=PLAN, root_site=site,
+                                 root_id="failure-drill",
                                  orders={**catalogs["A"], **catalogs["B"]}, require_sync=True)
             shards = {n: keep(root.attach(n, clusters[n].dsn, catalogs[n])) for n in PLAN}
             # Lose the reply to an allocation before it reaches the shard.
@@ -108,7 +192,7 @@ def exercise(center, clusters):
             pass
         else:
             raise AssertionError("allocation succeeded over the closed route")
-        observer = Escrow(center.primary_dsn, root.root_id, authority, require_sync=True)
+        observer = Escrow(center.primary_dsn, root.root_id, authority, root_site=site, require_sync=True)
         require(observer.snapshot() == before, "central balance changed on link loss")
         # An operator who can still see the root must not provision a
         # second live copy of A on B merely because A looks disconnected.
@@ -162,7 +246,7 @@ def exercise(center, clusters):
         # available to a second allocator after the route comes back.
         central_timing = center.failover()
         with control_link(center) as recovered:
-            root = Escrow(recovered, root.root_id, authority, require_sync=True)
+            root = Escrow(recovered, root.root_id, authority, root_site=site, require_sync=True)
             token = root.grant("B", "buffer", 500)
             require(token == outstanding and root.snapshot() == before, "grant retry debited twice")
             denied(root.grant, "B", "buffer", 501)
@@ -210,4 +294,5 @@ def exercise(center, clusters):
 
 if __name__ == "__main__":
     with Cluster() as center, Cluster() as left, Cluster() as right:
+        binding_race(center, [left, right])
         print("escrow fault", json.dumps(exercise(center, {"A": left, "B": right})))

@@ -85,12 +85,20 @@ def _verify(token, slot):
 class Escrow:
     """Operator-only root. Never put the allocation key on admission workers."""
 
-    def __init__(self, dsn, root_id, authority, *, require_sync=True):
+    @staticmethod
+    def initialize(dsn, *, require_sync=True):
+        """Run once. Pin the returned site outside PostgreSQL for all retries."""
+        return _install(dsn, require_sync)
+
+    def __init__(self, dsn, root_id, authority, *, root_site, require_sync=True):
+        if not _valid_id(root_site) or type(require_sync) is not bool:
+            raise ValueError("invalid coordinator site or durability")
+        self.root_site = root_site
         self.dsn, self.root_id = dsn, root_id
         self._key, self.require_sync = authority, require_sync
 
     @classmethod
-    def create(cls, dsn, authority, issuer, provider, *, root_id, budget, ttl, plan,
+    def create(cls, dsn, authority, issuer, provider, *, root_id, root_site, budget, ttl, plan,
                orders, routes=None, require_sync=True):
         """Open the same immutable plan on every provisioning retry.
 
@@ -123,9 +131,9 @@ class Escrow:
             parts[node][job] = spec
         expected = {node: (user, _digest(parts[node]), cap)
                     for node, (user, cap) in plan.items()}
-        root = cls(dsn, root_id, authority, require_sync=require_sync)
-        _install(dsn, require_sync)
+        root = cls(dsn, root_id, authority, root_site=root_site, require_sync=require_sync)
         with _admin(dsn, require_sync) as db:
+            root._check_site(db)
             inserted = db.execute("""INSERT INTO nomos_pg.escrow_roots
                 (root_id,authority,issuer,provider,ttl,budget,allocated,sync_required)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
@@ -153,7 +161,12 @@ class Escrow:
                     raise Denied("conflicting allocation plan")
         return root
 
+    def _check_site(self, db):
+        if _site(db) != self.root_site:
+            raise Denied("unexpected allocation database")
+
     def _root(self, db):
+        self._check_site(db)
         row = db.execute("""SELECT * FROM nomos_pg.escrow_roots WHERE root_id=%s FOR UPDATE""",
                          (self.root_id,)).fetchone()
         if (not row or row["authority"] != public_id(self._key.public_key())
@@ -289,11 +302,23 @@ class EscrowLedger(PgLedger):
         try:
             with self.transaction() as db:
                 slot = self._slot(db)
-                if _site(db) != slot["site"]:
+                self._expected_site = slot["site"]
+                if _site(db) != self._expected_site:
                     raise Denied("misdirected database")
         except BaseException:
             self.close()
             raise
+
+    def _configure_connection(self, db):
+        super()._configure_connection(db)
+        # The first connection is checked in __init__. Recheck new physical
+        # sessions from the pool before lending them out after failover.
+        if hasattr(self, "_expected_site") and _site(db) != self._expected_site:
+            raise Denied("unexpected spending database")
+
+    def _stale(self, revision):
+        # Catalog updates are forbidden. Unknown orders need no SQL round trip.
+        return False
 
     def _operation_ids(self, count):
         # Keep inserts into both operation and event indexes near each other.

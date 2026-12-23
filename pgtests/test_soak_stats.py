@@ -36,3 +36,28 @@ class SoakStatsTests(unittest.TestCase):
         shards[-1][0].pop()
         with self.assertRaises(AssertionError):
             summary(shards, 50)
+
+
+class EscrowStatsTests(unittest.TestCase):
+    def test_escrow_checks_individual_nodes_and_exact_deadline(self):
+        from benchmarks.pg_escrow import LIMIT_NS, summary
+        shards = [([LIMIT_NS] * WIDTH, b"") for _ in range(NODES)]
+        self.assertTrue(summary(shards, 50)["strict_pass"])
+        for i in range(5):
+            shards[0][0][i] += 1
+        result = summary(shards, 50)
+        self.assertTrue(result["target_pass"])
+        self.assertFalse(result["strict_pass"])
+        self.assertEqual(result["p95_ms"], 5)
+        shards[0][0][5] += 1
+        self.assertFalse(summary(shards, 50)["target_pass"])
+
+    def test_escrow_one_late_completion_can_drop_rate_below_target(self):
+        from benchmarks.pg_escrow import summary
+        shards = [([1_000_000]*WIDTH, b"") for _ in range(NODES)]
+        shards[0][0][-1] = 50_000_001
+        result = summary(shards, 50)
+        self.assertTrue(result["within_5ms"])
+        self.assertLess(result["rps"], 2000)
+        self.assertFalse(result["target_pass"])
+        self.assertFalse(result["strict_pass"])

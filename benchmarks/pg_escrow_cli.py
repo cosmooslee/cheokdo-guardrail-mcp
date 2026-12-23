@@ -42,7 +42,8 @@ def reserve(local, lid, issuer):
 def exercise(root, local, directory):
     for role in ("authority", "issuer", "provider"):
         generate(directory / role, directory / (role + ".pub"))
-    auth = ["--root-id", "sample", "--authority-key", directory / "authority"]
+    site = invoke("escrow_admin", "initialize", root=root)
+    auth = ["--root-id", "sample", "--root-site", site, "--authority-key", directory / "authority"]
     orders = dict(job=dict(principal="alice", carrier="demo", amount=100))
     policy = dict(budget=100, ttl=300, plan={"A": ["alice", 60]}, orders=orders)
     (directory / "policy").write_text(json.dumps(policy))

@@ -119,7 +119,7 @@ class PgLedger:
         self.pool = ConnectionPool(
             dsn, min_size=1, max_size=pool_size, timeout=10, open=False,
             kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 1},
-            configure=_configure,
+            configure=self._configure_connection,
         )
         try:
             self.pool.open(wait=True, timeout=10)
@@ -127,6 +127,9 @@ class PgLedger:
         except BaseException:
             self.close()
             raise
+
+    def _configure_connection(self, db):
+        _configure(db)
 
     def close(self):
         self.pool.close()

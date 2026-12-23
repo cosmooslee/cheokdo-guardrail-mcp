@@ -155,21 +155,28 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           .venv/bin/python -W error -m benchmarks.pg_escrow_fault
           .venv/bin/python -W error -m benchmarks.pg_escrow_cli
+          .venv/bin/python -W error -m benchmarks.pg_escrow_stress
 
   escrow-load:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]'))
-    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]') || contains(github.event.head_commit.message, '[escrow-dsync]'))
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - period: 50
+            runner: ubuntu-24.04
             profile: independent
           - period: 40
+            runner: ubuntu-24.04
             profile: independent
           - period: 40
+            runner: ubuntu-24.04
             profile: shared-db
+          - period: 40
+            runner: ubuntu-24.04-arm
+            profile: independent
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -190,7 +197,11 @@ jobs:
               trap 'rmdir "$TMPDIR"' EXIT
             fi
           fi
+          if [[ "${{ contains(github.event.head_commit.message, '[escrow-dsync]') }}" == "true" ]]; then
+            args+=(--wal-dsync)
+          fi
           postgres --version
+          uname -m
           df -hT "${TMPDIR:-/tmp}"
           nproc
           if [[ "${{ matrix.profile }}" == "shared-db" ]]; then args+=(--shared-db); fi

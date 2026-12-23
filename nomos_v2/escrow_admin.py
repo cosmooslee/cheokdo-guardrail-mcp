@@ -22,6 +22,9 @@ def _read(path):
 
 
 def _run(args, root_dsn, local_dsn):
+    if args.command == "initialize":
+        print(Escrow.initialize(root_dsn))
+        return
     # Only a signed cumulative cap crosses the network for a top-up.
     if args.command == "apply":
         token = _read(args.token)
@@ -37,9 +40,9 @@ def _run(args, root_dsn, local_dsn):
             raise ValueError("invalid allocation policy")
         root = Escrow.create(root_dsn, authority, load_public(args.issuer_public),
                              load_public(args.provider_public), root_id=args.root_id,
-                             require_sync=True, **policy)
+                             root_site=args.root_site, require_sync=True, **policy)
     else:
-        root = Escrow(root_dsn, args.root_id, authority, require_sync=True)
+        root = Escrow(root_dsn, args.root_id, authority, root_site=args.root_site, require_sync=True)
     if args.command == "attach":
         with closing(root.attach(args.node, local_dsn, _read(args.orders))) as ledger:
             print(ledger.ledger_id)
@@ -52,9 +55,11 @@ def _run(args, root_dsn, local_dsn):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("initialize", allow_abbrev=False)
     for name in ("provision", "attach", "inspect", "grant"):
         cmd = commands.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--root-id", required=True)
+        cmd.add_argument("--root-site", required=True)
         cmd.add_argument("--authority-key", required=True)
         if name == "provision":
             cmd.add_argument("--policy", type=Path, required=True,

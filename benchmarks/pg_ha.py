@@ -91,7 +91,7 @@ class Cluster:
     def standby_dsn(self):
         return self._direct(1 - self._slot)
 
-    def _start(self, slot, data):
+    def _options(self, slot):
         # Even the promoted node must wait for synchronous replication. Never
         # weaken synchronous_commit or synchronous_standby_names for recovery.
         opts = (f"-p {self._ports[slot]} -c listen_addresses=127.0.0.1 "
@@ -104,6 +104,10 @@ class Cluster:
             opts += (" -c shared_buffers=512MB -c wal_buffers=16MB "
                      "-c wal_compression=on -c max_wal_size=2GB "
                      "-c track_wal_io_timing=on -c track_io_timing=on")
+        return opts
+
+    def _start(self, slot, data):
+        opts = self._options(slot)
         self._stack.callback(self._stop, data)
         _run("pg_ctl", "-D", data, "-l", self._root / (data.name + ".log"),
              "-o", opts, "-w", "start", env=self._env)

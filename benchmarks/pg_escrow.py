@@ -154,6 +154,7 @@ def _provision(root_dsn, dsns, count, issuer, require_sync):
     root = Escrow.create(root_dsn, Ed25519PrivateKey.generate(), issuer.public_key(),
                          Ed25519PrivateKey.generate().public_key(), budget=NODES*count*PRICE,
                          ttl=86400, plan=plan, orders=orders, root_id=uuid4().hex,
+                         root_site=Escrow.initialize(root_dsn, require_sync=require_sync),
                          require_sync=require_sync)
     del orders
     lids = []

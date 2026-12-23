@@ -37,13 +37,14 @@ class EscrowTests(unittest.TestCase):
         self.plan = {"A": ("alice", 30), "B": ("bob", 30)}
         self.orders = {node: {f"{node}-{i}": dict(principal=name, amount=10, carrier="test")
                              for i in range(16)} for node, (name, _) in self.plan.items()}
+        self.site = Escrow.initialize(self.dsn, require_sync=False)
         self.root = self.create(self.plan)
         self.a, self.b = [self.attach(node) for node in self.plan]
 
     def create(self, plan, root_id=None):
         return Escrow.create(self.dsn, self.authority, self.issuer.public_key(),
                              self.provider.public_key(), root_id=root_id or uuid4().hex,
-                             budget=100, ttl=600, plan=plan,
+                             budget=100, ttl=600, plan=plan, root_site=self.site,
                              orders={**self.orders["A"], **self.orders["B"]}, require_sync=False)
 
     def attach(self, node, orders=None):
@@ -81,9 +82,19 @@ class EscrowTests(unittest.TestCase):
         self.orders["A"]["A-0"]["amount"] = 11
         self.assertRaises(Denied, self.create, self.plan, rid)
 
+    def test_pinned_allocator_rejects_a_different_site(self):
+        wrong = Escrow(self.dsn, self.root.root_id, self.authority,
+                       root_site="unrelated", require_sync=False)
+        self.assertRaises(Denied, wrong.snapshot)
+        self.assertRaises(Denied, wrong.attach, "A", self.dsn, self.orders["A"])
+        self.assertRaises(Denied, wrong.grant, "A", "credit", 10)
+        self.site = "unrelated"
+        self.assertRaises(Denied, self.create, self.plan, self.root.root_id)
+        self.totals(60)
+
     def test_same_principal_orders_have_exactly_one_owner(self):
         jobs = self.orders["A"]
-        args = dict(root_id=uuid4().hex, budget=100, ttl=300,
+        args = dict(root_id=uuid4().hex, root_site=self.site, budget=100, ttl=300,
                     plan={"left": ("alice", 50), "right": ("alice", 50)},
                     orders=jobs, require_sync=False)
         create = lambda routes: Escrow.create(self.dsn, self.authority,
