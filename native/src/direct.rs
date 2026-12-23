@@ -45,6 +45,7 @@ pub struct Session {
     inline: bool,
     poisoned: bool,
 }
+
 impl Session {
     fn open(
         engine: &Engine,
@@ -113,7 +114,7 @@ impl Session {
             .read_exact(&mut random)
             .map_err(|_| Error::Unknown)?;
         let mut id = [0; 30];
-        for (pair, b) in id.chunks_exact_mut(2).zip(random) {
+        for (pair, b) in id.as_chunks_mut::<2>().0.iter_mut().zip(random) {
             let alphabet = b"0123456789abcdef";
             pair[0] = alphabet[usize::from(b >> 4)];
             pair[1] = alphabet[usize::from(b & 15)];
@@ -160,11 +161,21 @@ impl Session {
             let proof = receipt()?;
             args[5] = Some("COMMITTED");
             args[6] = Some(&proof);
-            let winner = self.db.execute("record", &args)?;
+            // A later SQL denial or sync loss cannot undo the confirmed
+            // hold. Report uncertainty so callers audit instead of retrying.
+            let winner = self
+                .db
+                .execute("record", &args)
+                .map_err(|_| Error::Unknown)?;
             recorded = Instant::now();
             match winner.as_str() {
                 "t" => {
-                    if self.db.execute("finish", &args)? != "COMMITTED" {
+                    if self
+                        .db
+                        .execute("finish", &args)
+                        .map_err(|_| Error::Unknown)?
+                        != "COMMITTED"
+                    {
                         return Err(Error::Unknown);
                     }
                 }

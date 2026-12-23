@@ -1,16 +1,17 @@
 # Native escrow execution core
 
-The dependency-free Rust library compiles a fixed order catalog, validates
+The Rust library has no Cargo dependencies. It compiles a fixed order catalog, validates
 each request against its ledger and principal, and groups exact integer charges
-by ledger in ascending lock order. It drives execution through synchronous
-storage callbacks. PostgreSQL independently enforces spending
+by ledger in ascending lock order. P2-F drives execution through synchronous
+storage callbacks. P2-G executes through a persistent libpq connection. PostgreSQL independently enforces spending
 limits, order consumption and durable transitions. Repeating a plan is safe
 only because the database checks it again. The caller must authenticate the
 principal and bind the plan to the verified catalog scope before execution.
 
 ## Build and verify
 
-Run in `native/` with Rust 1.88 and Cargo. The Linux library is
+Run in `native/` with Rust 1.88 or newer, Cargo, the system libpq.so.5 and
+OpenSSL 3 libcrypto (Ubuntu packages `libpq5` and `libssl-dev`). The Linux library is
 `target/release/libnomos_native.so`.
 
 ```sh
@@ -99,3 +100,42 @@ after returning. It must keep the engine alive and immutable. Never propagate
 an exception or unwind across the ABI. In a Python ctypes adapter, catch
 `BaseException`, save the error in the context, return a negative acknowledgement
 and re-raise on the Python side only after the native call ends.
+
+## P2-G direct session
+
+See [the service guide](../docs/postgres-p2g.md) and the matching ctypes
+declarations in `nomos_v2/direct.py`. A trusted worker owns the libpq session.
+It must serialize dispatch and close, and open a separate session per process.
+
+```c
+typedef struct Session Session;
+typedef struct {
+    uint64_t timings[4];
+    uint8_t id[30];
+    uint8_t count;
+    uint8_t positions[128];
+} Reply;
+Session *nomos_session_open(const Engine *engine, const char *dsn,
+    const char *site, const char *scope, const uint8_t issuer[32],
+    const uint8_t provider[32], uint8_t sync, uint8_t atomic);
+int32_t nomos_dispatch(Session *s, const uint8_t *data, size_t len, Reply *out);
+void nomos_session_close(Session *s);
+```
+
+The three C strings must be NUL-terminated. The two raw private seeds
+must each have exactly 32 readable bytes. Keep their buffers alive throughout
+open. The session holds a shared reference to its catalog. Open returns NULL
+on failure. Close a non-null handle once. Sync and atomic must be 0 or 1.
+Sync 0 only works with explicitly non-replicated test grants.
+
+Supply a zero-initialized output disjoint from all live inputs. Dispatch
+returns 1 on a confirmed settlement. Code 2 means a competing ticket needs
+independent verification and reconciliation. For either positive result,
+the 30 ASCII hex bytes and the two-digit hex position for each caller
+identify the operation. Timings are monotonic nanosecond durations for
+planning and issuer proof, claim, provider proof and recording, then settlement.
+Atomic mode includes both proofs in the first duration and all writes in the
+second. Only read output on a positive result. Code −1 rejects the request
+and −2 indicates the claim failed a prerequisite. Code −3 means uncertainty.
+Discard the session, audit the original keys and reconcile before proceeding.
+A failed later stage cannot be treated as a fresh rejection.

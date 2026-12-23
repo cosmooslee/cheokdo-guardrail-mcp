@@ -5,6 +5,7 @@ import os
 import secrets
 import weakref
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psycopg
 from psycopg.conninfo import make_conninfo
 
@@ -42,6 +43,8 @@ class DirectEngine(FrameEngine):
     """
 
     def __init__(self, shards, issuer, provider, *, atomic=False):
+        if not all(isinstance(key, Ed25519PrivateKey) for key in (issuer, provider)):
+            raise Denied("direct worker requires Ed25519 keys")
         super().__init__(shards, issuer, provider, atomic=atomic)
         self._pid = os.getpid()
         self.last_phase_ns = None
@@ -50,9 +53,12 @@ class DirectEngine(FrameEngine):
             self._app = "nomos-direct-" + secrets.token_hex(8)
             dsn = make_conninfo(self.db.pool.conninfo, connect_timeout=5,
                                 application_name=self._app).encode()
+            seeds = issuer.private_bytes_raw(), provider.private_bytes_raw()
+            if any(type(seed) is not bytes or len(seed) != 32 for seed in seeds):
+                raise Denied("invalid key size")
             self._session = lib.nomos_session_open(
                 self._ptr, dsn, self.db._expected_site.encode("ascii"), self.scope.encode("ascii"),
-                issuer.private_bytes_raw(), provider.private_bytes_raw(), self.db.require_sync, atomic
+                *seeds, self.db.require_sync, atomic
             )
             if not self._session:
                 raise Denied("direct worker unavailable or incompatible with sealed database")

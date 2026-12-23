@@ -319,7 +319,16 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           postgres --version
           uname -m
-          df -hT /tmp
+          # Prefer the runner's separate disk when present. Both engines and
+          # all four PostgreSQL instances use the same temporary filesystem.
+          if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+            work=$(sudo mktemp -d /mnt/nomos.XXXXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$work"
+            export TMPDIR="$work"
+            trap 'rmdir "$TMPDIR"' EXIT
+          fi
+          df -hT "${TMPDIR:-/tmp}"
+          test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
           cargo build --release --offline --locked --manifest-path native/Cargo.toml
           # A marked push also exercises the longer workload, separately from PR checks.
           waves=20
@@ -347,6 +356,15 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           postgres --version
           uname -m
-          df -hT /tmp
+          # Prefer the runner's separate disk when present. Both engines and
+          # all four PostgreSQL instances use the same temporary filesystem.
+          if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+            work=$(sudo mktemp -d /mnt/nomos.XXXXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$work"
+            export TMPDIR="$work"
+            trap 'rmdir "$TMPDIR"' EXIT
+          fi
+          df -hT "${TMPDIR:-/tmp}"
+          test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
           cargo build --release --offline --locked --manifest-path native/Cargo.toml
-          .venv/bin/python -W error -m benchmarks.pg_direct_soak --orders 1000000 --cycles 5
+          .venv/bin/python -W error -m benchmarks.pg_direct_soak --orders 1000000 --cycles 5 --strict-slo

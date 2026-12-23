@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from nomos_v2.direct import DirectEngine
 from nomos_v2.escrow import Escrow
 from nomos_v2.ledger import Denied
 from nomos_v2.native import FrameEngine
@@ -185,4 +186,4 @@ class NativeModelTests(unittest.TestCase):
 
 
 class DirectModelTests(NativeModelTests):
-    from nomos_v2.direct import DirectEngine as worker
+    worker = DirectEngine

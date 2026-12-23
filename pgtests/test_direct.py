@@ -105,3 +105,38 @@ class DirectTests(fixtures.FrameFixture):
             self.assertRaisesRegex(psycopg.OperationalError, "uncertain commit",
                                    worker.run, [self.request(i)])
         self.assertEqual(worker.audit(), {})
+
+    def test_late_sql_failure_cannot_turn_a_durable_hold_into_a_denial(self):
+        for target in ("frame_tickets", "frame_settled"):
+            worker = self.connect()
+            job = self.request(8 if target == "frame_tickets" else 9)
+            # Inject a deterministic failure inside the later statement. This
+            # database is disposable. Limit the trigger to this worker only.
+            with self.a.transaction() as db:
+                db.execute("""CREATE OR REPLACE FUNCTION nomos_pg.test_late_failure()
+                    RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF current_setting('application_name') = TG_ARGV[0] THEN
+                            RAISE SQLSTATE 'N0010';
+                        END IF;
+                        RETURN NEW;
+                    END $$""")
+                db.execute(psycopg.sql.SQL("""CREATE TRIGGER fail_late BEFORE INSERT
+                    ON nomos_pg.{} FOR EACH ROW EXECUTE FUNCTION nomos_pg.test_late_failure({})"""
+                    ).format(psycopg.sql.Identifier(target), psycopg.sql.Literal(worker._app)))
+            try:
+                self.assertRaisesRegex(psycopg.OperationalError, "uncertain commit",
+                                       worker.run, [job])
+                self.assertRaisesRegex(psycopg.OperationalError, "uncertain commit",
+                                       worker.run, [self.request(11)])
+                row = worker.audit()[job[0], job[2]]
+                self.assertEqual(row["state"], "CLAIMED")
+                fid = row["operation_id"][:30]
+                result = worker.refuse_if_absent(fid)
+                self.assertEqual(result, "REJECTED" if target == "frame_tickets" else "COMMITTED")
+                self.assertEqual(worker.reconcile(fid), result)
+            finally:
+                with self.a.transaction() as db:
+                    db.execute(psycopg.sql.SQL("DROP TRIGGER fail_late ON nomos_pg.{}")
+                               .format(psycopg.sql.Identifier(target)))
+                    db.execute("DROP FUNCTION nomos_pg.test_late_failure()")

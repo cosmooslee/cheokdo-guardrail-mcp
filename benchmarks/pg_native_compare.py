@@ -18,11 +18,26 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from benchmarks.pg_escrow_lab import DsyncCluster
+from benchmarks.pg_escrow_lab import DsyncCluster, counters
 from benchmarks.pg_execution_compare import CONCURRENCY, RELEASE, baseline_engine, trial
 from benchmarks.pg_ha import Cluster
 from benchmarks.pg_soak import NODES, PRICE, _rank, actor, require
 from nomos_v2.escrow import Escrow
+
+
+class DirectCluster(DsyncCluster):
+    """Enforce the disk profile on both members, including after promotion."""
+
+    def inspect(self):
+        for role, dsn in (("primary", self.primary_dsn), ("standby", self.standby_dsn)):
+            with psycopg.connect(dsn) as conn:
+                row = conn.execute("""SELECT current_setting('wal_segment_size'),
+                    current_setting('wal_sync_method'), current_setting('wal_init_zero'),
+                    current_setting('fsync'), current_setting('full_page_writes'),
+                    current_setting('synchronous_commit'), pg_is_in_recovery()""").fetchone()
+                require(row == ("16MB", "open_datasync", "on", "on", "on", "on", role == "standby"),
+                        "unsafe or unexpected WAL profile")
+                print("direct storage", role, json.dumps(row), flush=True)
 
 
 def database(pair, name):
@@ -93,13 +108,17 @@ def native_trial(center, spending, keys, parts, waves, label, atomic, direct=Fal
         require(len(rows) == len(ops), "wrong receipt count")
         # Verify the selected commit mode and durable coverage independently.
         with shards[0].transaction() as db:
-            frames = db.execute("""SELECT c.fid, c.inline, t.outcome, s.fid AS settled
+            frames = db.execute("""SELECT c.fid, c.inline, t.outcome, s.fid AS settled,
+                     c.xmin::text AS claim_xid, t.xmin::text AS ticket_xid, s.xmin::text AS settle_xid
                      FROM nomos_pg.frame_claims c LEFT JOIN nomos_pg.frame_tickets t USING(fid)
                      LEFT JOIN nomos_pg.frame_settled s USING(fid)""").fetchall()
         require({r["fid"] for r in frames} == {op[:30] for op in ops.values()} and
                 all(r["inline"] is atomic and r["outcome"] == "COMMITTED"
                     and r["settled"] == r["fid"] for r in frames),
                 "wrong execution mode or incomplete frame settlement")
+        xids = {r[field] for r in frames for field in ("claim_xid", "ticket_xid", "settle_xid")}
+        require(len(frames) == waves and len(xids) == waves * (1 if atomic else 3),
+                "unexpected number of commits or frames")
         require(engine.reconcile(ops["0-0"][:30]) == "COMMITTED", "frame recovery failed")
         for shard, part in zip(shards, parts, strict=True):
             for job, spec in part.items():
@@ -165,6 +184,8 @@ def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=Fals
             for mode in order:
                 t, samples = timed_trial(center, spending, keys, parts, waves, f"{mode}_{i}",
                                          atomic, scalar if mode == "scalar" else None, direct=direct)
+                if direct and isinstance(spending, DirectCluster):
+                    counters(spending, f"{mode}_{i}")
                 require(len(samples) == waves*CONCURRENCY, "incomplete wave")
                 pair[mode] = t, samples
                 totals[mode][0] += t
@@ -190,5 +211,8 @@ if __name__ == "__main__":
     parser.add_argument("--atomic", action="store_true")
     parser.add_argument("--direct", action="store_true", help="use the Rust PostgreSQL worker")
     args = parser.parse_args()
-    with Cluster() as allocator, DsyncCluster() as local:
+    profile = DirectCluster if args.direct else DsyncCluster
+    with Cluster() as allocator, profile() as local:
+        if args.direct:
+            local.inspect()
         run(allocator, local, **vars(args))

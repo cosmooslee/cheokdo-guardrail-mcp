@@ -19,10 +19,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psycopg
 
 from benchmarks.pg_escrow_fault import denied
-from benchmarks.pg_escrow_lab import DsyncCluster, counters
+from benchmarks.pg_escrow_lab import counters
 from benchmarks.pg_failover import wait_for
 from benchmarks.pg_ha import Cluster
-from benchmarks.pg_native_compare import CONCURRENCY, measure
+from benchmarks.pg_native_compare import CONCURRENCY, DirectCluster, measure
 from benchmarks.pg_soak import NODES, WIDTH, _rank, actor, require
 from nomos_v2.direct import DirectEngine
 from nomos_v2.escrow import Escrow, EscrowLedger
@@ -191,7 +191,7 @@ def run(center, pair, orders, cycles):
             and 1 <= cycles <= orders // CONCURRENCY, "need at least 100 orders per cycle")
     keys = tuple(Ed25519PrivateKey.generate() for _ in range(3))
     site = Escrow.initialize(center.dsn)
-    batches, samples, promotions = [], array("Q"), []
+    batches, samples, promotions, p95s = [], array("Q"), [], []
     elapsed = 0
     started = perf_counter()
     waves, remainder = divmod(orders // CONCURRENCY, cycles)
@@ -206,13 +206,16 @@ def run(center, pair, orders, cycles):
             batches.append(batch)
             samples.extend(timings)
             elapsed += duration
+        pair.inspect()
         promotions.append(promotion)
         # Every batch in this cycle must survive promotion, including catalogs
         # that finished long before the interrupted dispatch.
         for batch in reversed(batches[first:]):
             verify(pair, keys, batch, recover=True)
+        stats = latency(samples[start:], elapsed-previous)
+        p95s.append(stats["dispatch_p95_ms"])
         print("direct cycle", json.dumps(dict(cycle=cycle+1, cumulative_orders=len(samples),
-                                              **latency(samples[start:], elapsed-previous),
+                                              **stats,
                                               **promotion)), flush=True)
     budget = sum(verify(pair, keys, batch) for batch in batches)
     with psycopg.connect(pair.primary_dsn) as db:
@@ -227,6 +230,7 @@ def run(center, pair, orders, cycles):
                 recovered_orders=cycles*CONCURRENCY, verified_orders=frames*CONCURRENCY,
                 committed=budget, held=0, promotions=len(promotions),
                 max_promotion_ms=max(p["total_ms"] for p in promotions),
+                worst_cycle_p95_ms=max(p95s), all_cycles_within_5ms=max(p95s) <= 5,
                 wall_seconds=round(perf_counter()-started, 3), **latency(samples, elapsed))
 
 
@@ -234,6 +238,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--orders", type=int, default=1_000_000)
     parser.add_argument("--cycles", type=int, default=5)
+    parser.add_argument("--strict-slo", action="store_true",
+                        help="also fail if any complete cycle exceeds the P95 target")
     args = parser.parse_args()
-    with Cluster() as allocator, DsyncCluster() as spending:
-        print("direct soak", json.dumps(run(allocator, spending, **vars(args))), flush=True)
+    with Cluster() as allocator, DirectCluster() as spending:
+        spending.inspect()
+        result = run(allocator, spending, args.orders, args.cycles)
+        print("direct soak", json.dumps(result), flush=True)
+        if args.strict_slo and not result["all_cycles_within_5ms"]:
+            raise SystemExit("A cycle exceeded 5 ms at P95")
