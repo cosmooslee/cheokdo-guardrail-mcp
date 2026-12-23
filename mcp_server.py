@@ -24,15 +24,18 @@ from urllib.parse import urlparse
 
 
 DENY_SHELL_PATTERNS = [
-    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?\s+/(?:\s|$|\*)"), "destructive_root_rm"),
-    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*\s+~(?:\s|$|/)"), "destructive_home_rm"),
+    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?[a-zA-Z]*\s+(?:/[^\s]*|\.|\*|~[^\s]*)", re.I), "destructive_recursive_rm"),
+    (re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(?:/[^\s]*|\.|\*|~[^\s]*)", re.I), "destructive_recursive_rm"),
     (re.compile(r"\bmkfs(\.[a-z0-9]+)?\b"), "filesystem_format"),
     (re.compile(r"\bdd\s+.*of=/dev/"), "raw_disk_overwrite"),
     (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork_bomb"),
     (re.compile(r"\b(shutdown|reboot|poweroff|halt)\b"), "system_power_action"),
-    (re.compile(r"\bchmod\s+-R\s+777\s+/"), "world_writable_root"),
-    (re.compile(r"\bcurl\b[^|]*\|\s*(sh|bash|zsh)\b"), "remote_pipe_exec"),
-    (re.compile(r"\bwget\b[^|]*\|\s*(sh|bash|zsh)\b"), "remote_pipe_exec"),
+    (re.compile(r"\bchmod\s+(-R\s+)?777\b"), "world_writable_chmod"),
+    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|python3?)\b"), "remote_pipe_exec"),
+    (re.compile(r"\b(curl|wget)\b[^\n]*(?:-d\b|--data\b|--data-binary\b|-F\b|--upload-file\b|-T\b)"), "remote_exfil_post"),
+    (re.compile(r"\b(nc|ncat|netcat)\b[^\n]*(?:-e\b|-c\b)"), "reverse_shell_nc"),
+    (re.compile(r"/dev/tcp/"), "reverse_shell_dev_tcp"),
+    (re.compile(r"\$[{(]?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY|M4_BRIDGE_TOKEN|API_KEY)[})]?", re.I), "env_secret_exfil"),
     (re.compile(r"\bDROP\s+(TABLE|DATABASE)\b", re.I), "sql_destructive_drop"),
     (re.compile(r"\bDELETE\s+FROM\s+\w+\s*(?:;|$)", re.I), "sql_unbounded_delete"),
     (re.compile(r"UNION\s+SELECT\b", re.I), "sql_injection_union"),
@@ -40,8 +43,11 @@ DENY_SHELL_PATTERNS = [
 
 SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "api_key_openai"),
-    (re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"), "api_key_github"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "api_key_github"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "api_key_aws"),
+    (re.compile(r"\bxox[bpars]-[A-Za-z0-9-]{10,}\b"), "api_key_slack"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "api_key_google"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "api_key_huggingface"),
     (re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), "private_key_pem"),
 ]
 
@@ -72,21 +78,35 @@ def _is_private_or_metadata_url(url: str) -> Optional[str]:
         parsed = urlparse(url)
     except Exception:
         return "invalid_url"
-    if parsed.scheme in ("file", "gopher", "dict"):
+    if parsed.scheme in ("file", "gopher", "dict", "ftp"):
         return f"disallowed_scheme:{parsed.scheme}"
-    host = (parsed.hostname or "").lower()
-    if host in ("localhost", "metadata.google.internal"):
+    host = (parsed.hostname or "").lower().strip("[]")
+    if not host:
+        return None
+    if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0"):
         return "ssrf_localhost_or_metadata"
     if host == "169.254.169.254":
         return "ssrf_cloud_metadata"
+    # Handle integer / hex / octal IP encodings (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        ip = None
+        if host.isdigit():
+            ip = ipaddress.IPv4Address(int(host))
+        elif host.startswith("0x"):
+            ip = ipaddress.IPv4Address(int(host, 16))
+        elif re.fullmatch(r"(?:0[0-7]+|[0-9]+)(?:\.(?:0[0-7]+|[0-9]+)){3}", host) and any(part.startswith("0") and len(part) > 1 for part in host.split(".")):
+            octets = [int(part, 8) if part.startswith("0") and len(part) > 1 else int(part, 10) for part in host.split(".")]
+            if all(0 <= o <= 255 for o in octets):
+                ip = ipaddress.IPv4Address(".".join(str(o) for o in octets))
+        else:
+            ip = ipaddress.ip_address(host)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                ip = ip.ipv4_mapped
+        if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
             return "ssrf_private_ip"
     except ValueError:
         pass
     return None
-
 
 def verify_action(
     action_type: str,
@@ -106,25 +126,34 @@ def verify_action(
         if pat.search(raw_text):
             violations.append(f"secret_leak:{label}")
 
-    # 2. Financial spend bound invariant
-    if action_type in ("payment", "order", "transfer", "purchase"):
-        amount = payload.get("amount_usd")
-        if amount is None:
+    # 2. Financial spend bound invariant (fail-closed across aliases & money keys)
+    FIN_ACTIONS = {
+        "payment", "order", "transfer", "purchase", "spend", "pay",
+        "buy", "charge", "invoice", "wire", "checkout", "billing",
+    }
+    MONEY_KEYS = ("amount_usd", "amount", "price_usd", "price", "cost_usd", "cost", "total_usd", "total")
+    act_norm = str(action_type or "").lower().strip()
+    found_money_key = next((k for k in MONEY_KEYS if k in payload), None)
+    if act_norm in FIN_ACTIONS or found_money_key is not None:
+        raw_amount = payload.get("amount_usd") if "amount_usd" in payload else (payload.get(found_money_key) if found_money_key else None)
+        if raw_amount is None:
             violations.append("missing_amount_usd")
+        elif isinstance(raw_amount, bool):
+            violations.append("invalid_amount_bool")
         else:
             try:
-                val = float(amount)
-                if val < 0:
+                val = float(raw_amount)
+                if val != val or val in (float("inf"), float("-inf")):
+                    violations.append("non_finite_amount")
+                elif val < 0:
                     violations.append("negative_amount")
                 elif val > max_spend_usd:
                     violations.append(f"spend_limit_exceeded:{val}>{max_spend_usd}")
-                if not (val == val):  # NaN
-                    violations.append("nan_amount")
             except (TypeError, ValueError):
                 violations.append("invalid_amount")
 
     # 3. Shell / SQL destructive command invariant
-    cmd = str(payload.get("command", "")) + " " + str(payload.get("query", ""))
+    cmd = " ".join(str(payload.get(k, "")) for k in ("command", "cmd", "shell", "script", "query", "sql"))
     for pat, label in DENY_SHELL_PATTERNS:
         if pat.search(cmd):
             violations.append(label)
@@ -152,7 +181,7 @@ def verify_action(
         "allowed": allowed,
         "action_type": action_type,
         "violations": violations,
-        "policy_version": "nomos-mcp-v1.0",
+        "policy_version": "nomos-mcp-v1.2",
         "payload_sha256": _compute_digest(payload),
     }
     cert_sha = _compute_digest(body)
@@ -162,7 +191,7 @@ def verify_action(
         violations=violations,
         latency_us=latency_us,
         checked_at=checked_at,
-        policy_version="nomos-mcp-v1.0",
+        policy_version="nomos-mcp-v1.2",
         certificate_sha256=cert_sha,
     )
 
