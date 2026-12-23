@@ -158,7 +158,7 @@ class PgLedger:
             signature = sign(key, MANIFEST, manifest)
             # Autocommit waits for the entire function's transaction to finish.
             with self.pool.connection() as db:
-                rows = db.execute("SELECT * FROM nomos_pg.reserve(%s,%s,%s,%s,%s,%s,%s)",
+                rows = db.execute("SELECT * FROM nomos_pg.admit(%s,%s,%s,%s,%s,%s,%s)",
                                   (self.ledger_id, p["revision"], signer, now,
                                    mid, members, signature)).fetchall()
             if rows and rows[0]["idx"] == -1:
@@ -171,7 +171,7 @@ class PgLedger:
         raise Denied("policy changed, check status before retry")
 
     def _lock(self, db):
-        row = db.execute("SELECT * FROM nomos_pg.policy WHERE ledger_id=%s FOR UPDATE",
+        row = db.execute("SELECT * FROM nomos_pg.policy WHERE ledger_id=%s FOR NO KEY UPDATE",
                          (self.ledger_id,)).fetchone()
         if not row:
             raise Denied("unknown ledger")

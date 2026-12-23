@@ -118,14 +118,14 @@ def race(db, ledger, worker, issuer, node):
         addr = conn.execute("SELECT host(inet_client_addr()) AS ip").fetchone()["ip"]
     barrier(db, node, "start", {"ip": addr})
     reserved = {}
-    for j, order in enumerate(jobs(node)):
-        if j == SHARED:
-            # Every node must have seen the same successful overlapping orders.
+    for batch in (jobs(node)[:SHARED], jobs(node)[SHARED:]):
+        # Four replicas race on identical signed groups, then compete for the
+        # remaining capacity with different orders (including a partial fit).
+        rows = ledger.reserve_many([("agent", order) for order in batch], issuer)
+        for order, row in zip(batch, rows, strict=True):
+            reserved[order] = row["operation_id"] if row else None
+        if len(reserved) == SHARED:
             barrier(db, node, "shared")
-        try:
-            reserved[order] = ledger.reserve("agent", order, issuer)["operation_id"]
-        except Denied:
-            reserved[order] = None
     reports = barrier(db, node, "reserved", reserved)
     ids = sorted({op for report in reports for op in report.values() if op})
     require(len(ids) == CAP, "incorrect number of distinct reservations")

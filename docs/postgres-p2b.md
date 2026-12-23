@@ -91,10 +91,13 @@ transition RESERVED to CLAIMED. Each outcome has a separate per-operation
 signature. Proposals and ticket data include business details. Restrict access
 and apply a retention policy appropriate to the deployment.
 
-The database policy row is locked before every change to a budget. Under
-READ COMMITTED this serializes a ledger across pools, with independent locks
-for different ledgers. The reserve function verifies the current catalog and
-revision after locking. It skips unaffordable orders in input order. A unique
+New, fully funded groups validate the catalog and stage their operations
+in parallel. A conditional UPDATE takes the policy row lock, rechecks the
+revision and remaining balance, and serializes budget changes under READ
+COMMITTED. A conflict rolls the entire speculative group back to a savepoint.
+The fallback path locks first and skips unaffordable orders in input order.
+Per-ledger shared/exclusive transaction advisory locks separate the two write
+orders. Existing and single requests also use the lock-first fallback. A unique
 business key, an operation ID, a transactionally updated balance, a check
 constraint and an event log cover each accepted effect. Timeouts fail closed.
 Each service uses synchronous commits. Keep fsync and normal WAL durability

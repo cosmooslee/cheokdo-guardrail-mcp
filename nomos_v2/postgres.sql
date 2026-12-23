@@ -1,4 +1,4 @@
--- One authoritative PostgreSQL primary. Writers take the policy row first.
+-- One authoritative PostgreSQL primary. Balance updates serialize on the policy row.
 CREATE SCHEMA IF NOT EXISTS nomos_pg;
 REVOKE CREATE ON SCHEMA nomos_pg FROM PUBLIC;
 CREATE TABLE IF NOT EXISTS nomos_pg.policy (
@@ -160,5 +160,74 @@ BEGIN
     IF delta <> 0 THEN
         UPDATE nomos_pg.policy SET held=held+delta WHERE ledger_id=lid;
     END IF;
+END $$;
+-- A group of new, fully funded orders can do its expensive work in parallel.
+-- The conditional budget update is the serialization point. A failed attempt
+-- leaves no hold, proposal, event or operation. Mixed groups use reserve().
+CREATE OR REPLACE FUNCTION nomos_pg.admit(
+    lid text, expected bigint, signer text, issued bigint,
+    batch_id text, signed_members text, sig text
+) RETURNS TABLE (idx int, operation_id text, order_id text, amount bigint,
+                 expires_at bigint, state text)
+LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    p nomos_pg.policy%ROWTYPE;
+    requests jsonb := signed_members::jsonb;
+    n int := jsonb_array_length(requests);
+    total_cost bigint;
+    accepted int;
+    guard bigint := hashtextextended(lid, 77422);
+BEGIN
+    IF n NOT BETWEEN 1 AND 128 THEN RAISE EXCEPTION 'invalid group size'; END IF;
+    IF n > 1 THEN
+        BEGIN
+            -- Do not mix optimistic insert-first and fallback lock-first writers.
+            -- PostgreSQL releases this shared lock on subtransaction rollback.
+            PERFORM pg_advisory_xact_lock_shared(guard);
+            SELECT * INTO STRICT p FROM nomos_pg.policy WHERE ledger_id=lid;
+            IF p.revision <> expected OR p.issuer <> signer OR EXISTS (
+                SELECT FROM nomos_pg.operations o WHERE o.ledger_id=lid AND o.state='RESERVED'
+                AND o.expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint
+            ) THEN RAISE SQLSTATE 'N0001'; END IF;
+
+            INSERT INTO nomos_pg.manifests VALUES (lid,batch_id,signed_members,sig);
+            WITH pending AS (
+                INSERT INTO nomos_pg.operations
+                    (ledger_id, operation_id, order_id, principal, carrier, amount, revision,
+                     issued_at, expires_at, manifest_id, state)
+                SELECT lid,x.op,x.job,x.actor,x.fleet,x.cost_krw,expected,issued,
+                       issued+p.ttl,batch_id,'RESERVED'
+                FROM jsonb_to_recordset(requests)
+                    AS x(i int, op text, job text, actor text, fleet text, cost_krw bigint)
+                JOIN LATERAL (SELECT 1 FROM nomos_pg.orders c
+                    WHERE c.ledger_id=lid AND c.order_id=x.job AND c.principal=x.actor
+                      AND c.carrier=x.fleet AND c.amount=x.cost_krw OFFSET 0) valid ON true
+                ORDER BY x.job
+                ON CONFLICT DO NOTHING
+                RETURNING nomos_pg.operations.amount AS cost
+            )
+            SELECT count(*),sum(cost) INTO accepted,total_cost FROM pending;
+            IF accepted <> n THEN RAISE SQLSTATE 'N0001'; END IF;
+
+            -- READ COMMITTED rechecks the predicate on the current locked row.
+            UPDATE nomos_pg.policy SET held=held+total_cost
+            WHERE ledger_id=lid AND revision=expected AND issuer=signer
+              AND held+committed+total_cost<=budget;
+            IF NOT FOUND THEN RAISE SQLSTATE 'N0001'; END IF;
+            IF issued>floor(extract(epoch FROM clock_timestamp()))+1 OR
+               issued+p.ttl<=floor(extract(epoch FROM clock_timestamp())) THEN
+                RAISE EXCEPTION 'grant outside time window';
+            END IF;
+            RETURN QUERY SELECT x.i,x.op,x.job,x.cost_krw,issued+p.ttl,'RESERVED'::text
+               FROM jsonb_to_recordset(requests)
+                    AS x(i int, op text, job text, cost_krw bigint);
+            RETURN;
+        EXCEPTION WHEN SQLSTATE 'N0001' THEN
+            NULL;
+        END;
+    END IF;
+    PERFORM pg_advisory_xact_lock(guard);
+    RETURN QUERY SELECT * FROM nomos_pg.reserve(
+        lid,expected,signer,issued,batch_id,signed_members,sig);
 END $$;
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA nomos_pg FROM PUBLIC;

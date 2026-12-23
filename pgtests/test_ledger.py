@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -157,6 +158,52 @@ class LedgerTests(unittest.TestCase):
                 await asyncio.gather(*(q.close() for q in queues))
         asyncio.run(run())
         self.assertEqual(self.db.balances()["held"], 390)
+        self.check()
+
+    def test_concurrent_mixed_groups_and_retries(self):
+        self.db.revise(1, budget=400, ttl=120, orders=orders([10]*115))
+        # Refresh before starting the common barrier.
+        peers = [self.peer() for _ in range(8)]
+        start = threading.Barrier(8, timeout=15)
+
+        def compete(i):
+            group = list(range(3)) + list(range(3+i*14, 3+(i+1)*14))
+            if i%2:
+                group.reverse()
+            start.wait()
+            result = peers[i].reserve_many([("user",str(j)) for j in group], self.key)
+            return dict(zip(group,result))
+
+        with ThreadPoolExecutor(8) as pool:
+            groups = list(pool.map(compete, range(8)))
+        for j in range(3):
+            self.assertEqual(len({x[j]["operation_id"] for x in groups}),1)
+        rows = self.db.snapshot()["operations"]
+        self.assertEqual(len(rows),40)
+        self.assertEqual(self.db.balances()["held"],400)
+        with self.db.transaction() as conn:
+            count = conn.execute("SELECT count(*) AS n FROM nomos_pg.events WHERE ledger_id=%s",
+                                 (self.db.ledger_id,)).fetchone()["n"]
+            self.assertEqual(count,40)
+        self.check()
+
+    def test_catalog_change_against_concurrent_funded_group(self):
+        self.db.revise(1, budget=100, ttl=120, orders=orders([1]*100))
+        peer = self.peer()
+        start = threading.Barrier(2,timeout=10)
+
+        def submit():
+            start.wait()
+            return peer.reserve_many([("user",str(i)) for i in range(100)], self.key)
+
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(submit)
+            start.wait()
+            self.db.revise(2, budget=1, ttl=60, orders={})
+            rows = future.result(timeout=20)
+        self.assertIn(sum(r is not None for r in rows), (0,100))
+        self.assertTrue(all(r["state"]=="REVOKED" for r in self.db.snapshot()["operations"]))
+        self.assertEqual(self.db.balances()["available"],1)
         self.check()
 
     def test_cancelled_caller_can_recover_same_order(self):
