@@ -1,0 +1,164 @@
+-- One authoritative PostgreSQL primary. Writers take the policy row first.
+CREATE SCHEMA IF NOT EXISTS nomos_pg;
+REVOKE CREATE ON SCHEMA nomos_pg FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS nomos_pg.policy (
+    ledger_id text PRIMARY KEY,
+    issuer text NOT NULL, provider text NOT NULL CHECK (provider <> issuer),
+    budget bigint NOT NULL CHECK (budget BETWEEN 1 AND 1000000000000000),
+    held bigint NOT NULL DEFAULT 0 CHECK (held >= 0),
+    committed bigint NOT NULL DEFAULT 0 CHECK (committed >= 0),
+    revision bigint NOT NULL DEFAULT 1,
+    ttl int NOT NULL CHECK (ttl BETWEEN 1 AND 86400),
+    CHECK (held + committed <= budget)
+);
+CREATE TABLE IF NOT EXISTS nomos_pg.orders (
+    ledger_id text REFERENCES nomos_pg.policy NOT NULL,
+    order_id text NOT NULL, principal text NOT NULL, carrier text NOT NULL,
+    amount bigint NOT NULL CHECK (amount BETWEEN 1 AND 1000000000000000),
+    PRIMARY KEY (ledger_id,order_id)
+);
+CREATE TABLE IF NOT EXISTS nomos_pg.manifests (
+    ledger_id text REFERENCES nomos_pg.policy NOT NULL,
+    manifest_id text NOT NULL, members text NOT NULL, signature text NOT NULL,
+    PRIMARY KEY (ledger_id, manifest_id)
+);
+CREATE TABLE IF NOT EXISTS nomos_pg.operations (
+    ledger_id text REFERENCES nomos_pg.policy NOT NULL, operation_id text NOT NULL,
+    order_id text NOT NULL, principal text NOT NULL, carrier text NOT NULL,
+    amount bigint NOT NULL CHECK (amount BETWEEN 1 AND 1000000000000000),
+    revision bigint NOT NULL, issued_at bigint NOT NULL,
+    expires_at bigint NOT NULL CHECK (expires_at > issued_at),
+    manifest_id text NOT NULL,
+    state text NOT NULL CHECK (state IN
+        ('RESERVED','CLAIMED','UNKNOWN','COMMITTED','REJECTED','EXPIRED','REVOKED')),
+    receipt text,
+    PRIMARY KEY (ledger_id,operation_id), UNIQUE (ledger_id,order_id),
+    CHECK ((state IN ('COMMITTED','REJECTED')) = (receipt IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS pg_expiry ON nomos_pg.operations(ledger_id,expires_at)
+    WHERE state='RESERVED';
+CREATE TABLE IF NOT EXISTS nomos_pg.events (
+    seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    ledger_id text NOT NULL, operation_id text NOT NULL, state text NOT NULL,
+    at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS pg_history ON nomos_pg.events(ledger_id,operation_id,seq);
+CREATE TABLE IF NOT EXISTS nomos_pg.tickets (
+    ledger_id text NOT NULL, operation_id text NOT NULL, order_id text NOT NULL,
+    envelope jsonb NOT NULL, result text NOT NULL CHECK(result IN ('COMMITTED','REJECTED')),
+    signature text NOT NULL, PRIMARY KEY(ledger_id,order_id), UNIQUE(ledger_id,operation_id),
+    FOREIGN KEY (ledger_id,operation_id) REFERENCES nomos_pg.operations
+);
+
+CREATE OR REPLACE FUNCTION nomos_pg.transition() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT (
+        (OLD.state='RESERVED' AND NEW.state IN ('CLAIMED','REVOKED','EXPIRED')) OR
+        (OLD.state='CLAIMED' AND NEW.state='UNKNOWN') OR
+        (OLD.state IN ('CLAIMED','UNKNOWN') AND NEW.state IN ('REJECTED','COMMITTED'))
+    ) OR (to_jsonb(OLD) - 'state' - 'receipt') <> (to_jsonb(NEW) - 'state' - 'receipt') THEN
+        RAISE EXCEPTION 'invalid transition';
+    END IF;
+    INSERT INTO nomos_pg.events(ledger_id,operation_id,state)
+        VALUES (NEW.ledger_id,NEW.operation_id,NEW.state);
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION nomos_pg.reserved_events() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT FROM inserted WHERE state <> 'RESERVED') THEN
+        RAISE EXCEPTION 'invalid initial state';
+    END IF;
+    INSERT INTO nomos_pg.events(ledger_id,operation_id,state)
+        SELECT ledger_id,operation_id,state FROM inserted;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER new_reservations AFTER INSERT ON nomos_pg.operations
+REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT
+EXECUTE FUNCTION nomos_pg.reserved_events();
+CREATE OR REPLACE TRIGGER validate_transition AFTER UPDATE ON nomos_pg.operations
+FOR EACH ROW EXECUTE FUNCTION nomos_pg.transition();
+
+-- Caller already holds the policy lock. A claimed operation never expires.
+CREATE OR REPLACE FUNCTION nomos_pg.expire_locked(lid text, ts bigint)
+RETURNS bigint LANGUAGE sql VOLATILE AS $$
+    WITH released AS (
+        UPDATE nomos_pg.operations SET state='EXPIRED'
+        WHERE ledger_id=lid AND state='RESERVED' AND expires_at<=ts RETURNING amount
+    ) SELECT coalesce(sum(amount),0)::bigint FROM released;
+$$;
+
+-- One synchronous commit per group. All order costs and actors are rechecked
+-- against the locked version. Responses are positional, including duplicates.
+CREATE OR REPLACE FUNCTION nomos_pg.reserve(
+    lid text, expected bigint, signer text, issued bigint,
+    batch_id text, signed_members text, sig text
+) RETURNS TABLE (idx int, operation_id text, order_id text, amount bigint,
+                 expires_at bigint, state text)
+LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    p nomos_pg.policy%ROWTYPE;
+    ts bigint;
+    delta bigint;
+    request record;
+    accepted int[] := '{}';
+    requests jsonb := signed_members::jsonb;
+BEGIN
+    IF jsonb_array_length(requests) NOT BETWEEN 1 AND 128 THEN
+        RAISE EXCEPTION 'invalid group size';
+    END IF;
+    SELECT * INTO STRICT p FROM nomos_pg.policy WHERE ledger_id=lid FOR UPDATE;
+    IF p.issuer <> signer THEN RAISE EXCEPTION 'issuer mismatch'; END IF;
+    IF p.revision <> expected THEN
+        idx := -1; RETURN NEXT; RETURN;
+    END IF;
+    ts := floor(extract(epoch FROM clock_timestamp()))::bigint;
+    IF issued > ts + 1 OR issued + p.ttl <= ts THEN
+        RAISE EXCEPTION 'grant outside time window';
+    END IF;
+    delta := -nomos_pg.expire_locked(lid, ts);
+    -- Parameterized index lookups avoid table scans as the catalog grows.
+    FOR request IN
+        SELECT x.*, o.operation_id AS old_id, o.state AS old_state,
+               o.expires_at AS old_expiry, o.principal AS old_actor,
+               o.carrier AS old_fleet, o.amount AS old_cost
+        FROM jsonb_to_recordset(requests)
+            AS x(i int, op text, job text, actor text, fleet text, cost_krw bigint)
+        JOIN LATERAL (SELECT 1 FROM nomos_pg.orders c
+           WHERE c.ledger_id=lid AND c.order_id=x.job AND c.principal=x.actor
+             AND c.carrier=x.fleet AND c.amount=x.cost_krw OFFSET 0) valid ON true
+        LEFT JOIN LATERAL (SELECT prior.* FROM nomos_pg.operations prior
+           WHERE prior.ledger_id=lid AND prior.order_id=x.job OFFSET 0) o ON true
+        ORDER BY x.i
+    LOOP
+        idx := request.i; order_id := request.job; amount := request.cost_krw;
+        IF request.old_id IS NOT NULL THEN
+            IF (request.old_actor,request.old_fleet,request.old_cost) <>
+               (request.actor,request.fleet,request.cost_krw) THEN CONTINUE; END IF;
+            operation_id := request.old_id; expires_at := request.old_expiry;
+            state := request.old_state;
+        ELSE
+            IF p.committed+p.held+delta+request.cost_krw > p.budget THEN CONTINUE; END IF;
+            operation_id := request.op; expires_at := issued+p.ttl; state := 'RESERVED';
+            accepted := array_append(accepted,idx);
+            delta := delta + request.cost_krw;
+        END IF;
+        RETURN NEXT;
+    END LOOP;
+    IF cardinality(accepted) > 0 THEN
+        INSERT INTO nomos_pg.manifests VALUES (lid,batch_id,signed_members,sig);
+        INSERT INTO nomos_pg.operations
+            (ledger_id,operation_id,order_id,principal,carrier,amount,revision,
+             issued_at,expires_at,manifest_id,state)
+        SELECT lid,x.op,x.job,x.actor,x.fleet,x.cost_krw,expected,issued,issued+p.ttl,
+               batch_id,'RESERVED'
+        FROM jsonb_to_recordset(requests)
+            AS x(i int, op text, job text, actor text, fleet text, cost_krw bigint)
+        WHERE x.i=ANY(accepted);
+    END IF;
+    IF delta <> 0 THEN
+        UPDATE nomos_pg.policy SET held=held+delta WHERE ledger_id=lid;
+    END IF;
+END $$;
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA nomos_pg FROM PUBLIC;

@@ -1,0 +1,2 @@
+-r requirements-v2.txt
+psycopg[binary,pool]>=3.2.6,<4

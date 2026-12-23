@@ -1,0 +1,192 @@
+"""Four-container correctness exercise against one disposable PostgreSQL primary.
+
+Only synthetic data. Each node independently connects, signs and runs work.
+A separate warm admission workload uses 25 requests per replica per burst.
+"""
+import asyncio
+import json
+import os
+import sys
+import time
+from collections import Counter
+
+import psycopg
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from psycopg.types.json import Jsonb
+
+from nomos_v2.ledger import Denied
+from nomos_v2.admission import Admission
+from pg_latency import burst, group_orders, report
+from nomos_v2.pgworker import PgWorker
+from nomos_v2.postgres import PgLedger
+
+NODES, SHARED, INDIVIDUAL, CAP, PRICE = 4, 5, 20, 50, 100
+
+
+WARM, WAVES = 3, 20
+
+
+def require(ok, detail):
+    if not ok:
+        raise AssertionError(detail)
+
+
+def jobs(node):
+    return [f"shared-{i}" for i in range(SHARED)] + [
+        f"node-{node}-{i}" for i in range(INDIVIDUAL)]
+
+
+def seed(db, dsn, issuer, provider):
+    PgLedger.install(dsn)
+    orders = {k: dict(principal="agent", carrier="demo", amount=PRICE)
+              for i in range(NODES) for k in jobs(i)}
+    ledger = PgLedger.create(dsn, issuer.public_key(), provider.public_key(),
+                             budget=CAP * PRICE, ttl=300, orders=orders)
+    try:
+        db.execute("CREATE TABLE run_config (ledger_id text NOT NULL, perf_id text NOT NULL)")
+        perf_orders = {order: dict(principal="agent", carrier="demo", amount=PRICE)
+                       for w in range(WARM+WAVES) for order in group_orders(0, 100, w)}
+        perf = PgLedger.create(dsn, issuer.public_key(), provider.public_key(),
+                               budget=len(perf_orders)*PRICE, ttl=600, orders=perf_orders)
+        db.execute("INSERT INTO run_config VALUES (%s,%s)", (ledger.ledger_id, perf.ledger_id))
+        perf.close()
+        db.execute("""CREATE TABLE phases (
+            node int, phase text, peer inet NOT NULL DEFAULT inet_client_addr(),
+            report jsonb NOT NULL, PRIMARY KEY (node,phase))""")
+    finally:
+        ledger.close()
+
+
+def barrier(db, node, phase, report=None):
+    db.execute("INSERT INTO phases(node,phase,report) VALUES (%s,%s,%s)",
+               (node, phase, Jsonb(report or {})))
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        rows = db.execute("SELECT report FROM phases WHERE phase=%s", (phase,)).fetchall()
+        if len(rows) == NODES:
+            return [r[0] for r in rows]
+        time.sleep(0.01)
+    raise TimeoutError(f"node {node}: incomplete phase {phase}")
+
+
+async def latency(db, perf, issuer, node):
+    # Linux containers share the host monotonic clock. The common release
+    # includes wakeup skew and event-loop queue time, not fixture setup.
+    queue = Admission(perf, issuer)
+    try:
+        for wave in range(WARM+WAVES):
+            jobs = group_orders(node, 100//NODES, wave)
+            ready = barrier(db, node, f"ready-{wave}", {"at": time.perf_counter_ns()})
+            start = max(x["at"] for x in ready) + 75_000_000
+            time.sleep(max(0, (start-time.perf_counter_ns())/1e9))
+            values = await burst(queue, jobs, start)
+            barrier(db, node, f"latency-{wave}", {"answers": values})
+    finally:
+        await queue.close()
+
+
+def verify_latency(db, perf):
+    runs = []
+    for wave in range(WARM+WAVES):
+        rows = db.execute("SELECT report FROM phases WHERE phase=%s",
+                          (f"latency-{wave}",)).fetchall()
+        require(len(rows) == NODES, "missing replica")
+        require(all(len(r[0]["answers"]) == 25 for r in rows), "missing requests")
+        runs.append([answer for r in rows for answer in r[0]["answers"]])
+    print("network-4-replicas", json.dumps(report(perf, runs, WARM)))
+
+
+def race(db, ledger, worker, issuer, node):
+    with ledger.transaction() as conn:
+        addr = conn.execute("SELECT host(inet_client_addr()) AS ip").fetchone()["ip"]
+    barrier(db, node, "start", {"ip": addr})
+    reserved = {}
+    for j, order in enumerate(jobs(node)):
+        if j == SHARED:
+            # Every node must have seen the same successful overlapping orders.
+            barrier(db, node, "shared")
+        try:
+            reserved[order] = ledger.reserve("agent", order, issuer)["operation_id"]
+        except Denied:
+            reserved[order] = None
+    reports = barrier(db, node, "reserved", reserved)
+    ids = sorted({op for report in reports for op in report.values() if op})
+    require(len(ids) == CAP, "incorrect number of distinct reservations")
+    require(ledger.balances() == dict(budget=CAP*PRICE, held=CAP*PRICE, committed=0, available=0),
+            "hold mismatch before dispatch")
+    barrier(db, node, "dispatch")
+    outcomes = {}
+    for op in ids:
+        try:
+            outcomes[op] = worker.run(op)
+        except Denied:
+            outcomes[op] = "DENIED"
+    barrier(db, node, "done", outcomes)
+    print(json.dumps(dict(node=node, ip=addr, attempts=len(ids),
+                          wins=list(outcomes.values()).count("COMMITTED"))))
+
+
+def verify(db, ledger, worker):
+    def reports(phase):
+        rows = db.execute("SELECT node,report FROM phases WHERE phase=%s ORDER BY node",
+                          (phase,)).fetchall()
+        require([r[0] for r in rows] == list(range(NODES)), f"incomplete {phase}")
+        return [r[1] for r in rows]
+
+    peers = {r["ip"] for r in reports("start")}
+    require(len(peers) == NODES, "expected four independent client addresses")
+    reserved = {}
+    for node, report in enumerate(reports("reserved")):
+        require(set(report) == set(jobs(node)), "missing reservation attempt")
+        for order, op in report.items():
+            if order.startswith("shared-"):
+                require(op, "shared order denied")
+            require(reserved.setdefault(order, op) == op, "conflicting duplicate ID")
+    admitted = {order: op for order, op in reserved.items() if op}
+    ids = set(admitted.values())
+    require(len(ids) == len(admitted) == CAP, "wrong admission count or ID aliasing")
+    outcomes = reports("done")
+    require(all(set(row) == ids for row in outcomes), "incomplete execution attempts")
+    for op in ids:
+        require(Counter(row[op] for row in outcomes) == {"COMMITTED": 1, "DENIED": NODES-1},
+                "worker claim count mismatch")
+        require([e["state"] for e in ledger.history(op)] == ["RESERVED", "CLAIMED", "COMMITTED"],
+                "wrong history")
+    require(worker.count() == CAP, "wrong ticket count")
+    tickets = db.execute("""SELECT order_id,operation_id FROM nomos_pg.tickets
+                            WHERE ledger_id=%s""", (ledger.ledger_id,)).fetchall()
+    require(dict(tickets) == admitted, "ticket identity mismatch")
+    balances = ledger.balances()
+    require(balances == dict(budget=CAP*PRICE, committed=CAP*PRICE, held=0, available=0),
+            "final balance mismatch")
+    print(json.dumps(dict(servers=sorted(peers), reservation_requests=NODES*(SHARED+INDIVIDUAL),
+                          unique_orders=len(reserved), unique_grants=len(ids),
+                          claim_attempts=len(ids)*NODES, duplicate_claims_denied=len(ids)*(NODES-1),
+                          committed_tickets=len(tickets), balances=balances)))
+
+
+def main(command):
+    dsn = os.environ["NOMOS_CLUSTER_DSN"]
+    issuer, provider = [Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ[key]))
+                        for key in ("TEST_ISSUER", "TEST_PROVIDER")]
+    with psycopg.connect(dsn, autocommit=True) as db:
+        if command == "seed":
+            return seed(db, dsn, issuer, provider)
+        lid, perf_id = db.execute("SELECT ledger_id,perf_id FROM run_config").fetchone()
+        ledger = PgLedger(dsn, lid)
+        perf = PgLedger(dsn, perf_id)
+        try:
+            worker = PgWorker(ledger, issuer.public_key(), provider)
+            if command == "verify":
+                verify(db, ledger, worker)
+                verify_latency(db, perf)
+            else:
+                race(db, ledger, worker, issuer, int(command))
+                asyncio.run(latency(db, perf, issuer, int(command)))
+        finally:
+            perf.close()
+            ledger.close()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

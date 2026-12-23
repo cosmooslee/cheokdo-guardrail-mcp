@@ -37,3 +37,46 @@ jobs:
           assert m["certificates_verified"] == "100/100"
           PY
           .venv/bin/python benchmarks/dispatch_v2.py --repeat 3
+
+  pg-ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: disposable_ci_database
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 3s --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL client
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+      - name: Exercise independent processes and failures
+        env:
+          NOMOS_TEST_DSN: host=127.0.0.1 dbname=postgres user=postgres password=disposable_ci_database port=${{ job.services.db.ports[5432] }}
+        run: |
+          .venv/bin/python -W error - <<'PY'
+          import unittest
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover("pgtests"))
+          if not result.wasSuccessful() or result.skipped or not result.testsRun:
+              raise SystemExit(1)
+          PY
+          .venv/bin/python benchmarks/pg_latency.py --repeat 20
+
+  pg-replicas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise four application containers and PostgreSQL over an internal bridge
+        run: bash benchmarks/pg_cluster.sh
