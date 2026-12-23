@@ -132,6 +132,7 @@ class PgLedger:
         self._catalog_principal = catalog_principal
         self.require_sync = require_sync
         self.ledger_id = ledger_id
+        self._confirmed_group = None
         self.pool = ConnectionPool(
             dsn, min_size=1, max_size=pool_size, timeout=10, open=False,
             kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 1},
@@ -257,6 +258,10 @@ class PgLedger:
                         or ack["amount"] != len(payload) or ack["state"] != "RESERVED"
                         or ack["expires_at"] != now+p["ttl"]):
                     raise RuntimeError("inconsistent group confirmation")
+                # A bounded hint for a co-located worker, never a capability.
+                # Store only after a confirmed commit. Losing the hint is safe.
+                self._confirmed_group = (mid, now, ack["expires_at"], p["revision"],
+                                         members, signature)
                 for item in payload:
                     for i in indexes[item["job"]]:
                         answers[i] = dict(operation_id=item["op"], order_id=item["job"],

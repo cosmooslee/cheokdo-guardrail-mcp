@@ -73,3 +73,40 @@ BEGIN
 END $$;
 REVOKE EXECUTE ON FUNCTION nomos_pg.record_group(text,text,text,text),
                             nomos_pg.settle_group(text,text,text,text) FROM PUBLIC;
+
+-- The worker already checked the signature on the exact manifest bytes.
+-- Revalidate them and every current order under the balance lock. Abort
+-- the entire statement on even one stale or missing reservation.
+CREATE OR REPLACE FUNCTION nomos_pg.claim_manifest(
+    lid text, issuer_key text, mid text, issued bigint, expiry bigint,
+    rev bigint, body text, sig text
+) RETURNS int LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    items jsonb := body::jsonb;
+    n int := jsonb_array_length(items);
+    claimed int;
+BEGIN
+    IF n NOT BETWEEN 1 AND 128 THEN RAISE SQLSTATE 'N0004'; END IF;
+    PERFORM 1 FROM nomos_pg.policy p WHERE p.ledger_id=lid AND p.issuer=issuer_key
+          AND p.revision=rev AND issued+p.ttl=expiry FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RAISE SQLSTATE 'N0004'; END IF;
+    PERFORM 1 FROM nomos_pg.manifests WHERE ledger_id=lid AND manifest_id=mid
+          AND members=body AND signature=sig FOR SHARE;
+    IF NOT FOUND THEN RAISE SQLSTATE 'N0004'; END IF;
+    UPDATE nomos_pg.operations o SET state='CLAIMED'
+    FROM jsonb_to_recordset(items) AS x(op text,job text,actor text,fleet text,cost_krw bigint)
+    JOIN nomos_pg.orders c ON c.ledger_id=lid AND c.order_id=x.job AND c.principal=x.actor
+                            AND c.carrier=x.fleet AND c.amount=x.cost_krw
+    WHERE o.ledger_id=lid AND o.operation_id=x.op AND o.manifest_id=mid
+      AND o.revision=rev AND o.issued_at=issued AND o.expires_at=expiry
+      AND o.state='RESERVED' AND o.order_id=x.job AND o.principal=x.actor
+      AND o.carrier=x.fleet AND o.amount=x.cost_krw;
+    GET DIAGNOSTICS claimed = ROW_COUNT;
+    IF claimed<>n OR issued>floor(extract(epoch FROM clock_timestamp()))+1
+       OR expiry<=floor(extract(epoch FROM clock_timestamp())) THEN
+        RAISE SQLSTATE 'N0004';
+    END IF;
+    RETURN claimed;
+END $$;
+REVOKE EXECUTE ON FUNCTION nomos_pg.claim_manifest(text,text,text,bigint,bigint,bigint,text,text)
+FROM PUBLIC;

@@ -63,9 +63,39 @@ def _verify_claims(lid, issuer, rows, manifests):
 class BatchExecution:
     """Trusted PgWorker methods. Input order is preserved, including on recovery."""
 
+    def _claim_confirmed(self, ids, hint):
+        lid = self.ledger.ledger_id
+        mid, issued, expires, rev, body, sig = hint
+        proof = _envelope(lid, rev, issued, expires, mid, body)
+        if not verify(self.issuer, MANIFEST, proof, sig):
+            raise Denied("bad manifest hint")
+        members = _members(body)
+        if len(members) != len(ids) or {row[0] for row in members} != set(ids):
+            return None
+        grants = {op: dict(operation_id=op, ledger_id=lid, order_id=job, principal=actor,
+                           carrier=fleet, amount=cost, revision=rev, issued_at=issued,
+                           expires_at=expires) for op, job, actor, fleet, cost in members}
+        guard = "nomos_pg.require_sync(%s)" if self.ledger.require_sync else "%s"
+        query = "SELECT nomos_pg.claim_manifest(" + guard + ",%s,%s,%s,%s,%s,%s,%s) AS n"
+        params = (lid, public_id(self.issuer), mid, issued, expires, rev, body, sig)
+        try:
+            with self.ledger.pool.connection() as db, _confirmed(db):
+                if db.execute(query, params).fetchone()["n"] != len(ids):
+                    raise Denied("incomplete claim")
+        except psycopg.Error as exc:
+            if exc.sqlstate == "N0004":
+                raise Denied("manifest is no longer eligible") from exc
+            raise
+        return [grants[op] for op in ids]
+
     def claim_many(self, operation_ids):
         ids = _ids(operation_ids)
         lid = self.ledger.ledger_id
+        hint = self.ledger._confirmed_group
+        if hint:
+            grants = self._claim_confirmed(ids, hint)
+            if grants is not None:
+                return grants
         with self.ledger.transaction() as db:
             # Pipeline ordered statements after the replication guard.
             # Commit only after every member has passed issuer verification.

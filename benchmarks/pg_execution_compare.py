@@ -26,6 +26,7 @@ from benchmarks.pg_ha import Cluster
 from benchmarks.pg_soak import NODES, PRICE, WIDTH, _rank, actor, require
 from nomos_v2.admission import Admission
 from nomos_v2.escrow import Escrow
+from nomos_v2.execution import ExecutionQueue
 from nomos_v2.ledger import FIELDS
 from nomos_v2.pgproof import verify_receipt
 from nomos_v2.pgworker import PgWorker
@@ -84,24 +85,16 @@ async def measure(queues, workers, waves, grouped):
     """Keep the P2-D scalar schedule, replacing only the worker dispatch."""
     nodes = len(queues)
     width = CONCURRENCY // nodes
-    times, operations = [], {}
+    times, operations, last_admitted = [], {}, []
     loop = asyncio.get_running_loop()
 
     async def execute(node, job, start):
         row = await queues[node].reserve(actor(node), job)
         require(row["order_id"] == job and row["state"] == "RESERVED", "bad reservation")
         op = row["operation_id"]
+        last_admitted[-1] = perf_counter_ns() - start
         if grouped:
-            # All arrivals for this node belong to one wave. Retain every
-            # caller's position and include waiting for its last peer.
-            ids, completed = groups[node]
-            index = len(ids)
-            ids.append(op)
-            if len(ids) == width:
-                results = await loop.run_in_executor(pool, workers[node].run_many, ids)
-                require(len(results) == width, "missing worker results")
-                completed.set_result(results)
-            result = (await completed)[index]
+            result = await groups[node].execute(op)
         else:
             result = await loop.run_in_executor(pool, workers[node].run, op)
         times.append(perf_counter_ns() - start)
@@ -109,19 +102,19 @@ async def measure(queues, workers, waves, grouped):
         operations[job] = op
 
     with ThreadPoolExecutor(16) as pool:
+        groups = [ExecutionQueue(worker, executor=pool) for worker in workers] if grouped else []
         try:
             begin = perf_counter_ns()
             for wave in range(waves):
                 start = perf_counter_ns()
-                if grouped:
-                    groups = [([], loop.create_future()) for _ in queues]
+                last_admitted.append(0)
                 await asyncio.gather(*(execute(i, f"{i}-{wave*width+j}", start)
                                        for j in range(width) for i in range(nodes)))
             elapsed = perf_counter_ns() - begin
         finally:
-            for queue in queues:
+            for queue in [*queues, *groups]:
                 await queue.close()
-    return elapsed, times, operations
+    return elapsed, times, operations, last_admitted
 
 
 def audit(shard, orders, ops, provider):
@@ -167,7 +160,7 @@ def trial(center, site, spending, keys, parts, waves, label, grouped, engine):
                   for i, part in enumerate(parts)]
         workers = [engine.PgWorker(db, issuer.public_key(), provider) for db in shards]
         queues = [engine.Admission(db, issuer) for db in shards]
-        elapsed, samples, ops = asyncio.run(measure(queues, workers, waves, grouped))
+        elapsed, samples, ops, admitted = asyncio.run(measure(queues, workers, waves, grouped))
         require(len(samples) == len(ops) == len(set(ops.values())) == waves*CONCURRENCY,
                 "duplicate or missing operation")
         for shard, part in zip(shards, parts, strict=True):
@@ -193,12 +186,14 @@ def trial(center, site, spending, keys, parts, waves, label, grouped, engine):
                         "scalar reconciliation failed")
         require(root.snapshot() == dict(budget=budget, allocated=budget, available=0),
                 "incorrect central allocation")
-    return elapsed, samples, xids
+    return elapsed, samples, xids, admitted
 
 
-def stats(elapsed, samples, xids):
+def stats(elapsed, samples, xids, admitted):
     ordered = sorted(samples)
-    return dict(receipts=len(ordered), committed=len(ordered)*PRICE, worker_write_xids=xids,
+    return dict(mean_last_reservation_ms=sum(admitted)/len(admitted)/1e6,
+                mean_wave_ms=elapsed/len(admitted)/1e6,
+                receipts=len(ordered), committed=len(ordered)*PRICE, worker_write_xids=xids,
                 elapsed_s=elapsed/1e9,
                 rps=len(ordered)*1e9/elapsed, p50_ms=_rank(ordered, 50)/1e6,
                 p95_ns=_rank(ordered), p95_ms=_rank(ordered)/1e6, p99_ms=_rank(ordered, 99)/1e6,
@@ -211,6 +206,7 @@ def comparison(results):
     # Use integer deadlines for targets even if the displayed numbers round up.
     old_ns, new_ns = results["scalar"][0], results["grouped"][0]
     return dict(scalar=before, grouped=after, throughput_speedup=old_ns/new_ns,
+                target_mean_wave_ms=before["mean_wave_ms"]/100,
                 p95_speedup=before["p95_ns"]/after["p95_ns"],
                 worker_write_xid_ratio=before["worker_write_xids"]/after["worker_write_xids"],
                 throughput_100x=old_ns >= 100*new_ns,
@@ -233,7 +229,7 @@ def compare(center, spending, waves, rounds, nodes, require_100x, scalar):
               for j in range(count)} for i in range(nodes)]
     config = dict(nodes=nodes, waves_per_trial=waves, concurrency=CONCURRENCY, rounds=rounds,
                   baseline_release=RELEASE if scalar is not CURRENT else "same-checkout-scalar")
-    totals = {"scalar": [0, [], 0], "grouped": [0, [], 0]}
+    totals = {"scalar": [0, [], 0, []], "grouped": [0, [], 0, []]}
     passes = []
     for i in range(rounds):
         order = ["scalar", "grouped"] if i % 2 == 0 else ["grouped", "scalar"]
@@ -241,12 +237,13 @@ def compare(center, spending, waves, rounds, nodes, require_100x, scalar):
         for mode in order:
             engine = CURRENT if mode == "grouped" else scalar
             site = engine.Escrow.initialize(center.dsn)
-            t, samples, xids = trial(center, site, spending, keys, parts, waves,
+            t, samples, xids, admitted = trial(center, site, spending, keys, parts, waves,
                                      f"{mode}-{i}", mode == "grouped", engine)
-            pair[mode] = t, samples, xids
+            pair[mode] = t, samples, xids, admitted
             totals[mode][0] += t
             totals[mode][1].extend(samples)
             totals[mode][2] += xids
+            totals[mode][3].extend(admitted)
         result = comparison(pair)
         passes.append(result["throughput_100x"])
         print("execution pair", json.dumps(dict(**config, round=i+1, order=order, **result)),
