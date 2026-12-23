@@ -1,15 +1,15 @@
 """Bounded, single-ledger execution. Claim, provider and settlement commit separately."""
 from __future__ import annotations
 
-import json
 import re
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from .keys import public_id, verify
 from .ledger import Denied, FIELDS, _take, _valid_id
-from .pgproof import issue, verify_receipt
-from .postgres import MANIFEST, _envelope
+from .pgproof import authenticated_body, exact_envelope, issue, verify_receipt
+from .postgres import MANIFEST, _confirmed, _envelope, _members
 
 _ID = re.compile("[0-9a-f]{32}")
 _LIMIT = 128
@@ -42,12 +42,8 @@ def _grants(values, lid):
     return grants
 
 
-def _verify_claims(db, lid, issuer, rows):
-    # Each issuer signature covers one bounded manifest. Check a manifest
-    # once, then check each operation against the exact signed tuple.
-    mids = list({r["manifest_id"] for r in rows})
-    manifests = db.execute("""SELECT manifest_id,members,signature FROM nomos_pg.manifests
-                          WHERE ledger_id=%s AND manifest_id=ANY(%s) FOR SHARE""", (lid, mids))
+def _verify_claims(lid, issuer, rows, manifests):
+    # Check a manifest once, then verify each operation's exact signed tuple.
     records = {r["manifest_id"]: r for r in manifests}
     accepted = {}
     for row in rows:
@@ -58,18 +54,7 @@ def _verify_claims(db, lid, issuer, rows):
             if not doc or not verify(issuer, MANIFEST, _envelope(lid, *context, doc["members"]),
                                      doc["signature"]):
                 raise Denied("invalid issuer signature")
-            try:
-                items = json.loads(doc["members"])
-                if type(items) is not list or not 1 <= len(items) <= _LIMIT:
-                    raise Denied("invalid manifest length")
-                if (any(type(x) is not dict or type(x["cost_krw"]) is not int for x in items)
-                        or len({x["op"] for x in items}) != len(items)
-                        or len({x["job"] for x in items}) != len(items)):
-                    raise Denied("invalid manifest members")
-                accepted[context] = {(x["op"], x["job"], x["actor"], x["fleet"], x["cost_krw"])
-                                     for x in items}
-            except (TypeError, KeyError, ValueError, RecursionError) as exc:
-                raise Denied("invalid manifest") from exc
+            accepted[context] = _members(doc["members"])
         if (row["operation_id"], row["order_id"], row["principal"], row["carrier"],
                 row["amount"]) not in accepted[context]:
             raise Denied("operation outside signed manifest")
@@ -82,29 +67,58 @@ class BatchExecution:
         ids = _ids(operation_ids)
         lid = self.ledger.ledger_id
         with self.ledger.transaction() as db:
-            p = self.ledger._lock(db)
-            if p["issuer"] != public_id(self.issuer):
-                raise Denied("wrong issuer")
-            changes = db.execute("""UPDATE nomos_pg.operations o SET state='CLAIMED'
-                FROM nomos_pg.orders c
-                WHERE o.ledger_id=%s AND o.operation_id=ANY(%s) AND o.state='RESERVED'
-                  AND o.revision=%s
-                  AND (o.ledger_id,o.order_id,o.principal,o.carrier,o.amount)=
-                      (c.ledger_id,c.order_id,c.principal,c.carrier,c.amount)
-                  AND o.issued_at<=floor(extract(epoch FROM clock_timestamp()))+1
-                  AND o.expires_at>floor(extract(epoch FROM clock_timestamp()))
-                RETURNING o.*""", (lid, ids, p["revision"])).fetchall()
+            # Pipeline ordered statements after the replication guard.
+            # Commit only after every member has passed issuer verification.
+            with db.pipeline():
+                db.execute("""SELECT 1 FROM nomos_pg.policy WHERE ledger_id=%s
+                              FOR NO KEY UPDATE""", (lid,))
+                changed = db.execute("""UPDATE nomos_pg.operations o SET state='CLAIMED'
+                    FROM nomos_pg.orders c, nomos_pg.policy p
+                    WHERE o.ledger_id=%s AND o.operation_id=ANY(%s) AND o.state='RESERVED'
+                      AND p.ledger_id=o.ledger_id AND p.issuer=%s AND p.revision=o.revision
+                      AND (o.ledger_id,o.order_id,o.principal,o.carrier,o.amount)=
+                          (c.ledger_id,c.order_id,c.principal,c.carrier,c.amount)
+                      AND o.issued_at<=floor(extract(epoch FROM clock_timestamp()))+1
+                      AND o.expires_at>floor(extract(epoch FROM clock_timestamp()))
+                    RETURNING o.*""", (lid, ids, public_id(self.issuer)))
+                manifests = db.execute("""SELECT manifest_id,members,signature
+                        FROM nomos_pg.manifests WHERE ledger_id=%s AND manifest_id IN (
+                            SELECT manifest_id FROM nomos_pg.operations
+                            WHERE ledger_id=%s AND operation_id=ANY(%s)) FOR SHARE""", (lid, lid, ids))
+            changes = changed.fetchall()
             if len(changes) != len(ids):
                 raise Denied("group contains an ineligible operation")
-            _verify_claims(db, lid, self.issuer, changes)
+            _verify_claims(lid, self.issuer, changes, manifests)
             grants = {r["operation_id"]: _take(r, FIELDS) for r in changes}
         return [grants[op] for op in ids]
+
+    def _commit_group(self, action, body, signature):
+        # One durable SQL call per phase. The replication preflight is a
+        # volatile argument. _confirmed also rejects cancelled SyncRep waits.
+        lid = self.ledger.ledger_id
+        query = {"record": "SELECT nomos_pg.record_group(",
+                 "settle": "SELECT nomos_pg.settle_group("}[action]
+        guard = "nomos_pg.require_sync(%s)" if self.ledger.require_sync else "%s"
+        query += guard + ",%s,%s,%s) AS ok"
+        params = (lid, public_id(self.provider), body, signature)
+        try:
+            with self.ledger.pool.connection() as db, _confirmed(db):
+                return db.execute(query, params).fetchone()["ok"]
+        except psycopg.Error as exc:
+            if exc.sqlstate == "N0003":
+                return False
+            raise
 
     def record_many(self, grants):
         """Simulated sink. Existing receipts always win, including refusals."""
         lid = self.ledger.ledger_id
         grants = _grants(grants, lid)
         ids = [g["operation_id"] for g in grants]
+        if public_id(self.key.public_key()) != public_id(self.provider):
+            raise Denied("wrong provider")
+        members, signature = issue(self.key, lid, grants)
+        if self._commit_group("record", members, signature):
+            return [dict(result="COMMITTED", signature=signature) for _ in ids]
         with self.ledger.transaction() as db:
             # Serialize overlapping provider groups. A racing scalar insertion
             # is arbitrated by the unique ticket indexes below.
@@ -122,7 +136,7 @@ class BatchExecution:
                 if not row:
                     fresh.append(grant)
                     continue
-                if (row["envelope"] != grant or not verify_receipt(
+                if (not exact_envelope(row["envelope"], grant) or not verify_receipt(
                         db, self.provider, grant, row["result"], row["signature"], cache)):
                     raise Denied("bad previous receipt")
                 evidence[op] = _take(row, ("result", "signature"))
@@ -166,7 +180,7 @@ class BatchExecution:
             for row in rows:
                 grant = _take(row, FIELDS)
                 op, result, sig = row["operation_id"], row["result"], row["signature"]
-                if (row["envelope"] != grant or not verify_receipt(
+                if (not exact_envelope(row["envelope"], grant) or not verify_receipt(
                         db, self.provider, grant, result, sig, cache)):
                     raise Denied("invalid receipt")
                 results[op] = result
@@ -195,7 +209,13 @@ class BatchExecution:
         ids = _ids(operation_ids)
         grants = self.claim_many(ids)
         try:
-            self.record_many(grants)
+            receipts = self.record_many(grants)
+            sig = receipts[0]["signature"]
+            if (len(receipts) == len(ids)
+                    and all(r["signature"] == sig and r["result"] == "COMMITTED" for r in receipts)):
+                body = authenticated_body(self.provider, self.ledger.ledger_id, grants, sig)
+                if body and self._commit_group("settle", body, sig):
+                    return ["COMMITTED"] * len(ids)
             return self.reconcile_many(ids)
         except Exception:
             try:

@@ -12,7 +12,7 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import ConnectionPool
 
 from .keys import public_id, sign, verify
-from .pgproof import verify_receipt
+from .pgproof import exact_envelope, verify_receipt
 from .ledger import (Denied, FIELDS, VISIBLE, _take, _valid_id,
                      _validate)
 
@@ -35,9 +35,23 @@ def _signed_member(db, row, issuer):
                          row["expires_at"], row["manifest_id"], record["members"])
     if not verify(issuer, MANIFEST, manifest, record["signature"]):
         return False
-    return any((x["op"], x["job"], x["actor"], x["fleet"], x["cost_krw"]) ==
-               (row["operation_id"], row["order_id"], row["principal"],
-                row["carrier"], row["amount"]) for x in json.loads(record["members"]))
+    return (row["operation_id"], row["order_id"], row["principal"],
+            row["carrier"], row["amount"]) in _members(record["members"])
+
+
+def _members(raw):
+    try:
+        items = json.loads(raw)
+        if (type(items) is not list or not 1 <= len(items) <= 128
+                or any(type(x) is not dict or type(x["cost_krw"]) is not int
+                       or any(type(x[field]) is not str for field in ("op", "job", "actor", "fleet"))
+                       for x in items)
+                or len({x["op"] for x in items}) != len(items)
+                or len({x["job"] for x in items}) != len(items)):
+            raise Denied("invalid manifest members")
+        return {(x["op"], x["job"], x["actor"], x["fleet"], x["cost_krw"]) for x in items}
+    except (TypeError, KeyError, ValueError, RecursionError) as exc:
+        raise Denied("invalid manifest") from exc
 
 
 def _install_orders(db, lid, orders):
@@ -88,6 +102,7 @@ class PgLedger:
             db.execute("SET LOCAL synchronous_commit = on")
             db.execute("SELECT pg_advisory_xact_lock(722433910)")
             db.execute(Path(__file__).with_suffix(".sql").read_text(encoding="utf8"))
+            db.execute(Path(__file__).with_name("pgbatch.sql").read_text(encoding="utf8"))
             if require_sync:
                 db.execute("SELECT nomos_pg.require_sync('install')")
 
@@ -359,14 +374,15 @@ class PgLedger:
             state, sig = evidence["result"], evidence["signature"]
             if not verify_receipt(db, provider, _take(row, FIELDS), state, sig):
                 raise Denied("receipt mismatch")
+            ticket = db.execute("""SELECT envelope FROM nomos_pg.tickets WHERE ledger_id=%s
+                        AND operation_id=%s AND order_id=%s AND result=%s AND signature=%s
+                        FOR SHARE""", (self.ledger_id, operation_id, row["order_id"], state, sig)).fetchone()
+            if not ticket or not exact_envelope(ticket["envelope"], _take(row, FIELDS)):
+                raise Denied("missing or inconsistent durable receipt")
             if row["state"] == state and row["receipt"] == sig:
                 return state
             if row["state"] not in ("CLAIMED", "UNKNOWN"):
                 raise Denied("invalid settlement")
-            if not db.execute("""SELECT 1 FROM nomos_pg.tickets WHERE ledger_id=%s
-                         AND operation_id=%s AND result=%s AND signature=%s""",
-                              (self.ledger_id, operation_id, state, sig)).fetchone():
-                raise Denied("missing durable receipt")
             db.execute("""UPDATE nomos_pg.operations SET state=%s,receipt=%s
                           WHERE ledger_id=%s AND operation_id=%s""",
                        (state, sig, self.ledger_id, operation_id))

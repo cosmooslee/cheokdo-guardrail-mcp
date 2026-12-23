@@ -356,3 +356,61 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(self.worker.reconcile(ids[1]), outcome)
         self.assertEqual(len(self.tickets()), 3)
         self.states("COMMITTED", outcome, "COMMITTED")
+
+    def test_fast_settlement_checks_actual_ticket_and_receipt_set(self):
+        # An altered ticket must abort even the optimized full-set SQL path.
+        ids = self.reserve(0, 1)
+        record = self.worker.record_many
+
+        def corrupt(grants):
+            replies = record(grants)
+            with self.db.transaction() as tx:
+                tx.execute("""UPDATE nomos_pg.tickets SET envelope=jsonb_set(
+                          envelope,'{amount}','1.0'::jsonb) WHERE ledger_id=%s AND operation_id=%s""",
+                           (self.lid, ids[0]))
+            return replies
+
+        with patch.object(self.worker, "record_many", side_effect=corrupt):
+            self.assertRaises(Denied, self.worker.run_many, ids)
+        self.assertRaises(Denied, self.worker.reconcile_many, ids)
+        self.assertRaises(Denied, self.worker.reconcile, ids[0])
+        self.states("UNKNOWN", "UNKNOWN")
+        self.assertEqual(self.worker.count(), 2)
+
+    def test_lost_settlement_reply_reconciles_without_recharge(self):
+        ids = self.reserve(0, 1)
+        commit = self.worker._commit_group
+
+        def lose_reply(phase, *args):
+            answer = commit(phase, *args)
+            if phase == "settle":
+                self.assertTrue(answer)
+                raise ConnectionError("lost settlement ack")
+            return answer
+
+        with patch.object(self.worker, "_commit_group", side_effect=lose_reply):
+            self.assertRaises(ConnectionError, self.worker.run_many, ids)
+        self.assertRaises(Denied, self.worker.run_many, ids)
+        self.assertEqual(self.worker.reconcile_many(ids), ["COMMITTED"] * 2)
+        self.states("COMMITTED", "COMMITTED")
+        for op in ids:
+            self.assertEqual([x["state"] for x in self.db.history(op)],
+                             ["RESERVED", "CLAIMED", "COMMITTED"])
+
+    def test_scalar_and_batch_reject_ambiguous_signed_prices(self):
+        ids = self.reserve(0, 1)
+        for bad in (True, 1.0):
+            with self.db.transaction() as tx:
+                row = tx.execute("""SELECT o.*,m.members FROM nomos_pg.operations o
+                                JOIN nomos_pg.manifests m USING(ledger_id,manifest_id)
+                                WHERE ledger_id=%s AND order_id='0'""", (self.lid,)).fetchone()
+                proposals = json.loads(row["members"])
+                proposals[0]["cost_krw"] = bad
+                body = _envelope(self.lid, row["revision"], row["issued_at"], row["expires_at"],
+                                 row["manifest_id"], json.dumps(proposals))
+                tx.execute("""UPDATE nomos_pg.manifests SET members=%s, signature=%s
+                               WHERE ledger_id=%s""", (body["members"], sign(self.key, MANIFEST, body),
+                                                       self.lid))
+            self.assertRaises(Denied, self.worker.run, ids[0])
+            self.assertRaises(Denied, self.worker.run_many, ids)
+            self.states("RESERVED", "RESERVED")

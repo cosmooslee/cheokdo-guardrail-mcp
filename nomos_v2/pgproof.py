@@ -16,6 +16,12 @@ def _well_formed(member, lid):
             and all(type(x) is int for x in member[5:]))
 
 
+def exact_envelope(stored, grant):
+    """JSON booleans and floating-point numbers are never integer amounts."""
+    return (type(stored) is dict and stored == grant
+            and _well_formed(_member(stored), grant["ledger_id"]))
+
+
 def _member(grant):
     return tuple(grant[field] for field in FIELDS)
 
@@ -24,9 +30,23 @@ def _proof(ledger_id, members):
     return dict(ledger_id=ledger_id, result="COMMITTED", members=members)
 
 
+def _encode(grants):
+    return json.dumps([_member(g) for g in grants], separators=(",", ":"))
+
+
+def authenticated_body(provider, ledger_id, grants, signature):
+    """Reconstruct the entire signed set from a successful claim, in order."""
+    if not signature.startswith(PREFIX):
+        return None
+    members = _encode(grants)
+    if verify(provider, DOMAIN, _proof(ledger_id, members), signature[len(PREFIX):]):
+        return members
+    return None
+
+
 def issue(key, ledger_id, grants):
     """The provider stores the signed set and its tickets in one transaction."""
-    members = json.dumps([_member(g) for g in grants], separators=(",", ":"))
+    members = _encode(grants)
     signature = PREFIX + sign(key, DOMAIN, _proof(ledger_id, members))
     return members, signature
 

@@ -249,6 +249,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Read the exact P2-D baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2cd7dd8d512bcd9d95adba85255f2258fe723a4f
+          path: baseline-p2d
+          persist-credentials: false
       - name: Compare completed settlements, audit every receipt and evaluate the 100x threshold
         run: |
           python3 -m venv .venv
@@ -257,4 +263,4 @@ jobs:
           postgres --version
           uname -m
           df -hT /tmp
-          .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves 20 --rounds 2 --require-100x
+          .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves 20 --rounds 2 --baseline baseline-p2d --require-100x

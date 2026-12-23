@@ -15,7 +15,7 @@ from .escrow import EscrowLedger
 from .keys import load_private, load_public, public_id, sign
 from .ledger import FIELDS, RECEIPT, Denied
 from .postgres import PgLedger
-from .pgproof import verify_receipt
+from .pgproof import exact_envelope, verify_receipt
 from .pgbatch import BatchExecution
 
 
@@ -59,7 +59,7 @@ class PgWorker(BatchExecution):
                     SELECT envelope, result, signature FROM nomos_pg.tickets
                     WHERE ledger_id=%s AND operation_id=%s AND order_id=%s
                 """, (self.ledger.ledger_id, grant["operation_id"], grant["order_id"])).fetchone()
-                if (not row or row["envelope"] != grant
+                if (not row or not exact_envelope(row["envelope"], grant)
                         or not verify_receipt(db, self.provider, grant, row["result"],
                                               row["signature"])):
                     raise Denied("no matching provider receipt")
