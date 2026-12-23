@@ -1,4 +1,4 @@
-"""Compare P2-F and pinned P2-D through final settlement on synchronous PG16.
+"""Compare P2-F or P2-G and pinned P2-D through final settlement on synchronous PG16.
 
 Each trial gets fresh databases on the same two disposable primary/standby
 pairs. This keeps the native storage schema off the baseline's write path.
@@ -32,7 +32,7 @@ def database(pair, name):
     return SimpleNamespace(dsn=make_conninfo(pair.dsn, dbname=name))
 
 
-async def measure(engine, shards, waves):
+async def measure(engine, shards, waves, phases=None):
     from nomos_v2.native import FrameQueue
 
     queue = FrameQueue(engine)
@@ -51,14 +51,20 @@ async def measure(engine, shards, waves):
             start = perf_counter_ns()
             await asyncio.gather(*(execute(i, f"{i}-{wave*width+j}", start)
                                    for j in range(width) for i in range(len(shards))))
+            if phases is not None:
+                phases.append((*engine.last_phase_ns, perf_counter_ns() - start))
         elapsed = perf_counter_ns() - begin
     finally:
         await queue.close()
     return elapsed, samples, operations
 
 
-def native_trial(center, spending, keys, parts, waves, label, atomic):
+def native_trial(center, spending, keys, parts, waves, label, atomic, direct=False):
     from nomos_v2.native import FrameEngine
+    from nomos_v2.direct import DirectEngine
+
+    worker = DirectEngine if direct else FrameEngine
+    phases = [] if direct else None
 
     authority, issuer, provider = keys
     budget = PRICE * CONCURRENCY * waves
@@ -71,8 +77,16 @@ def native_trial(center, spending, keys, parts, waves, label, atomic):
         shards = [stack.enter_context(closing(root.attach(str(i), spending.dsn, part)))
                   for i, part in enumerate(parts)]
         FrameEngine.install(shards)
-        engine = stack.enter_context(closing(FrameEngine(shards, issuer, provider, atomic=atomic)))
-        elapsed, samples, ops = asyncio.run(measure(engine, shards, waves))
+        engine = stack.enter_context(closing(worker(shards, issuer, provider, atomic=atomic)))
+        elapsed, samples, ops = asyncio.run(measure(engine, shards, waves, phases))
+        if direct:
+            breakdown = {}
+            for name, values in zip(("plan_sign", "claim", "sign_record", "finish", "wave"),
+                                    zip(*phases, strict=True), strict=True):
+                ordered = sorted(values)
+                breakdown[name] = dict(p50_us=_rank(ordered, 50)/1e3, p95_us=_rank(ordered)/1e3,
+                                       max_us=max(ordered)/1e3)
+            print("direct phase", label, json.dumps(breakdown), flush=True)
         require(len(samples) == len(ops) == len(set(ops.values())) == waves*CONCURRENCY,
                 "duplicate or missing operation")
         rows = engine.audit()
@@ -101,10 +115,10 @@ def native_trial(center, spending, keys, parts, waves, label, atomic):
     return elapsed, samples
 
 
-def timed_trial(center, spending, keys, parts, waves, label, atomic, scalar):
+def timed_trial(center, spending, keys, parts, waves, label, atomic, scalar, *, direct=False):
     center, spending = database(center, label), database(spending, label)
     if scalar is None:
-        return native_trial(center, spending, keys, parts, waves, label, atomic)
+        return native_trial(center, spending, keys, parts, waves, label, atomic, direct)
     site = scalar.Escrow.initialize(center.dsn)
     elapsed, samples, _, _ = trial(center, site, spending, keys, parts, waves, label, False, scalar)
     return elapsed, samples
@@ -131,7 +145,7 @@ def comparison(pair):
                 p95_5ms=latency, passed=speed and latency)
 
 
-def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=False):
+def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=False, direct=False):
     if baseline is None:
         raise ValueError("--baseline is required")
     require(CONCURRENCY == 100 and nodes in (1, 4) and 1 <= waves <= 200 and 1 <= rounds <= 10,
@@ -141,7 +155,7 @@ def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=Fals
     parts = [{f"{i}-{j}": dict(principal=actor(i), carrier="demo", amount=PRICE)
               for j in range(count)} for i in range(nodes)]
     config = dict(nodes=nodes, waves_per_trial=waves, concurrency=CONCURRENCY, rounds=rounds,
-                  baseline_release=RELEASE, atomic=atomic)
+                  baseline_release=RELEASE, atomic=atomic, direct=direct)
     totals = {"scalar": [0, []], "native": [0, []]}
     passes = []
     with baseline_engine(baseline) as scalar:
@@ -150,7 +164,7 @@ def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=Fals
             pair = {}
             for mode in order:
                 t, samples = timed_trial(center, spending, keys, parts, waves, f"{mode}_{i}",
-                                         atomic, scalar if mode == "scalar" else None)
+                                         atomic, scalar if mode == "scalar" else None, direct=direct)
                 require(len(samples) == waves*CONCURRENCY, "incomplete wave")
                 pair[mode] = t, samples
                 totals[mode][0] += t
@@ -174,6 +188,7 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--nodes", type=int, default=NODES, choices=(1, NODES))
     parser.add_argument("--atomic", action="store_true")
+    parser.add_argument("--direct", action="store_true", help="use the Rust PostgreSQL worker")
     args = parser.parse_args()
     with Cluster() as allocator, DsyncCluster() as local:
         run(allocator, local, **vars(args))

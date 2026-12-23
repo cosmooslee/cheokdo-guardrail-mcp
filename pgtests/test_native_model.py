@@ -15,6 +15,8 @@ from nomos_v2.native import FrameEngine
 
 @unittest.skipUnless(os.getenv("NOMOS_TEST_DSN"), "requires disposable PostgreSQL")
 class NativeModelTests(unittest.TestCase):
+    worker = FrameEngine
+
     def test_seeded_order_and_money_conservation(self):
         rng = Random(260324)
         dsn = os.environ["NOMOS_TEST_DSN"]
@@ -53,8 +55,8 @@ class NativeModelTests(unittest.TestCase):
             self.addCleanup(shards[node].close)
         books = list(shards.values())
         FrameEngine.install(books)
-        staged = FrameEngine(books, issuer, provider)
-        atomic = FrameEngine(books[::-1], issuer, provider, atomic=True)
+        staged = self.worker(books, issuer, provider)
+        atomic = self.worker(books[::-1], issuer, provider, atomic=True)
         self.addCleanup(staged.close)
         self.addCleanup(atomic.close)
 
@@ -180,3 +182,7 @@ class NativeModelTests(unittest.TestCase):
             counts,
         )
         self.assertEqual(root.snapshot(), dict(budget=budget, allocated=budget, available=0))
+
+
+class DirectModelTests(NativeModelTests):
+    from nomos_v2.direct import DirectEngine as worker

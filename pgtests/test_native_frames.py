@@ -19,7 +19,7 @@ from nomos_v2.native import FrameEngine
 
 
 @unittest.skipUnless(os.getenv("NOMOS_TEST_DSN"), "requires disposable PostgreSQL")
-class FrameTests(unittest.TestCase):
+class FrameFixture(unittest.TestCase):
     def setUp(self):
         self.dsn = os.environ["NOMOS_TEST_DSN"]
         self.authority, self.issuer, self.provider = (Ed25519PrivateKey.generate() for _ in range(3))
@@ -57,6 +57,8 @@ class FrameTests(unittest.TestCase):
         self.addCleanup(engine.close)
         return engine
 
+
+class FrameTests(FrameFixture):
     def test_full_frame_spans_pages_and_reopens_in_reverse_ledger_order(self):
         worker = self.engine()
         indexes = [256, 255, 128, 127, *range(60)]

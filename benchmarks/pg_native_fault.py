@@ -3,6 +3,7 @@
 Uses two disposable loopback pairs, two sealed ledgers and a simulated provider.
 No external connection parameters or real orders are accepted.
 """
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 import json
@@ -47,18 +48,18 @@ def fixture():
 
 
 @contextmanager
-def client(pair, lids, issuer, provider, *, atomic=False):
+def client(pair, lids, issuer, provider, *, atomic=False, worker=FrameEngine):
     # Reopen from durable IDs with independent pools and no in-process caches.
     with ExitStack() as stack:
         shards = [stack.enter_context(closing(EscrowLedger(pair.dsn, lid))) for lid in lids]
-        with closing(FrameEngine(shards, issuer, provider, atomic=atomic)) as engine:
+        with closing(worker(shards, issuer, provider, atomic=atomic)) as engine:
             yield engine, shards
 
 
-def compete(pair, lids, issuer, provider, requests):
+def compete(pair, lids, issuer, provider, requests, worker=FrameEngine):
     barrier = Barrier(CLIENTS, timeout=15)
     with ExitStack() as stack:
-        workers = [stack.enter_context(client(pair, lids, issuer, provider, atomic=i >= 2))[0]
+        workers = [stack.enter_context(client(pair, lids, issuer, provider, atomic=i >= 2, worker=worker))[0]
                    for i in range(CLIENTS)]
 
         def execute(i):
@@ -118,7 +119,7 @@ def interrupt_commit(pair, engine, requests):
     return engine.audit()[lid, job]["operation_id"][:30]
 
 
-def exercise(center, pair):
+def exercise(center, pair, worker=FrameEngine):
     authority, issuer, provider = (Ed25519PrivateKey.generate() for _ in range(3))
     catalogs, plan = fixture()
     budget = sum(cap for _, cap in plan.values())
@@ -196,17 +197,17 @@ def exercise(center, pair):
     race, paid = batch("race", WIDTH), batch("paid", WIDTH)
     lost, extra, overflow = batch("lost", 4), batch("extra", 4), batch("over", 2)
     args = pair, lids, issuer, provider
-    with client(*args) as (engine, shards), client(*args, atomic=True) as (atomic, _):
+    with client(*args, worker=worker) as (engine, shards), client(*args, atomic=True, worker=worker) as (atomic, _):
         # One bad member must cancel debits on the other ledger as well.
-        for worker in (engine, atomic):
+        for candidate in (engine, atomic):
             for i in range(2):
-                denied(worker.run, [race[i], batch("large", 2)[1-i]])
-            denied(worker.run, [race[0], race[0]])
-            denied(worker.run, [race[0], (lids[0], race[0][1], race[1][2])])
+                denied(candidate.run, [race[i], batch("large", 2)[1-i]])
+            denied(candidate.run, [race[0], race[0]])
+            denied(candidate.run, [race[0], (lids[0], race[0][1], race[1][2])])
         lose_standby(pair, engine.claim, race)
         lose_standby(pair, atomic.run, race)
         check(engine, shards)
-        identities.update(compete(*args, race))
+        identities.update(compete(*args, race, worker))
         winning_frame = next(iter(identities.values()))[:30]
         expect(race, winning_frame, "COMMITTED")
         missing = interrupt_commit(pair, engine, lost)
@@ -214,7 +215,7 @@ def exercise(center, pair):
         check(engine, shards)
 
     promotions.append(pair.failover()["total_ms"])
-    with client(*args) as (engine, shards):
+    with client(*args, worker=worker) as (engine, shards):
         check(engine, shards)
         denied(engine.run, lost)
         denied(engine.reconcile, missing)
@@ -229,7 +230,7 @@ def exercise(center, pair):
         check(engine, shards)
 
     promotions.append(pair.failover()["total_ms"])
-    with client(*args) as (engine, shards), client(*args, atomic=True) as (atomic, _):
+    with client(*args, worker=worker) as (engine, shards), client(*args, atomic=True, worker=worker) as (atomic, _):
         check(engine, shards)
         denied(atomic.run, paid)
         denied(atomic.run, overflow)
@@ -254,14 +255,14 @@ def exercise(center, pair):
         check(engine, shards)
 
     promotions.append(pair.failover()["total_ms"])
-    with client(*args) as (engine, shards):
+    with client(*args, worker=worker) as (engine, shards):
         check(engine, shards)
         denied(engine.run, race)
         denied(engine.run, overflow)
         for frame, state in set(expected.values()):
             require(engine.reconcile(frame) == state, "recovery changed a terminal result")
         check(engine, shards)
-        return dict(promotions_ms=promotions, standby_outages=6, clients=CLIENTS,
+        return dict(worker=worker.__name__, promotions_ms=promotions, standby_outages=6, clients=CLIENTS,
                     cancelled_sync_waits=2, uncertain_claims=len(lost),
                     competing_orders=len(race), losing_batches=CLIENTS-1, ledgers=len(lids),
                     receipt_recoveries=len(paid), refused=len(lost), operations=len(expected),
@@ -271,5 +272,10 @@ def exercise(center, pair):
 
 
 if __name__ == "__main__":
+    from nomos_v2.direct import DirectEngine
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--direct", action="store_true")
+    args = parser.parse_args()
     with Cluster() as center, Cluster() as spending:
-        print("native fault", json.dumps(exercise(center, spending)))
+        print("native fault", json.dumps(exercise(center, spending, DirectEngine if args.direct else FrameEngine)))

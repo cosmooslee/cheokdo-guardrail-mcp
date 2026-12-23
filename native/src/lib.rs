@@ -1,11 +1,16 @@
 //! P2-F escrow planning and execution. All durable state belongs to the database.
-//! The ABI transfers byte counts, never NUL-terminated strings or Rust buffers.
+//! P2-G adds a persistent connection for a trusted service. See direct.rs.
 #![deny(unsafe_op_in_unsafe_fn)]
+
+mod direct;
+mod pq;
+mod proof;
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fmt::Write;
 use std::panic::catch_unwind;
+use std::sync::Arc;
 use std::{ptr, slice, str};
 
 const MAX_LEDGERS: usize = 64;
@@ -23,15 +28,19 @@ struct Order {
     index: u32,
 }
 
+type Books = BTreeMap<Box<str>, BTreeMap<Box<str>, Order>>;
+
 /// Opaque immutable policy snapshot. Sharing a live handle between readers is safe.
+#[derive(Clone)]
 pub struct Engine {
-    ledgers: BTreeMap<Box<str>, BTreeMap<Box<str>, Order>>,
+    ledgers: Arc<Books>,
 }
 
 #[derive(Default)]
 struct Group {
     total: u64,
     indexes: Vec<u32>,
+    callers: Vec<usize>,
 }
 
 fn id(s: &str) -> bool {
@@ -53,9 +62,7 @@ fn fields<const N: usize>(line: &str) -> Option<[&str; N]> {
 
 impl Engine {
     fn compile(catalog: &str) -> Option<Self> {
-        let mut state = Engine {
-            ledgers: BTreeMap::new(),
-        };
+        let mut ledgers = Books::new();
         for (n, line) in catalog.strip_suffix('\n')?.split('\n').enumerate() {
             let [ledger, job, principal, carrier, cost] = fields(line)?;
             if n >= MAX_ORDERS
@@ -81,21 +88,28 @@ impl Engine {
                 amount,
                 index: 0,
             };
-            let orders = state.ledgers.entry(ledger.into()).or_default();
-            if orders.insert(job.into(), order).is_some() || state.ledgers.len() > MAX_LEDGERS {
+            let orders = ledgers.entry(ledger.into()).or_default();
+            if orders.insert(job.into(), order).is_some() || ledgers.len() > MAX_LEDGERS {
                 return None;
             }
         }
         // Rust byte order for validated ASCII matches PostgreSQL COLLATE "C".
-        for orders in state.ledgers.values_mut() {
+        for orders in ledgers.values_mut() {
             for (i, order) in orders.values_mut().enumerate() {
                 order.index = u32::try_from(i).ok()?;
             }
         }
-        Some(state)
+        Some(Engine {
+            ledgers: Arc::new(ledgers),
+        })
     }
 
     fn plan(&self, requests: &str) -> Option<String> {
+        self.plan_mapped(requests).map(|(body, _)| body)
+    }
+
+    fn plan_mapped(&self, requests: &str) -> Option<(String, Vec<u8>)> {
+        let mut positions = Vec::with_capacity(MAX_BATCH);
         // Ordered keys establish one policy lock order across concurrent batches.
         let mut groups: BTreeMap<&str, Group> = BTreeMap::new();
         for (n, line) in requests.strip_suffix('\n')?.split('\n').enumerate() {
@@ -114,10 +128,13 @@ impl Engine {
             }
             group.total = group.total.checked_add(order.amount)?;
             group.indexes.push(order.index);
+            group.callers.push(n);
+            positions.push(0);
         }
         // No user-supplied text reaches JSON other than a validated hex ledger ID.
         let mut output = String::with_capacity(groups.len() * 64 + MAX_BATCH * 7 + 2);
         output.push('[');
+        let mut ordinal = 0u8;
         for (i, (ledger, group)) in groups.into_iter().enumerate() {
             if i > 0 {
                 output.push(',');
@@ -127,12 +144,14 @@ impl Engine {
                 if j > 0 {
                     output.push(',');
                 }
+                positions[group.callers[j]] = ordinal;
+                ordinal += 1;
                 write!(output, "{index}").ok()?;
             }
             output.push_str("]]");
         }
         output.push(']');
-        (output.len() <= MAX_PLAN_BYTES).then_some(output)
+        (output.len() <= MAX_PLAN_BYTES).then_some((output, positions))
     }
 }
 

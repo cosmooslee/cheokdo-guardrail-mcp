@@ -61,6 +61,8 @@ jobs:
           .venv/bin/python -m pip install -r requirements-pg.txt
       - name: Build and test the native planner
         working-directory: native
+        env:
+          NOMOS_TEST_DSN: host=127.0.0.1 dbname=postgres user=postgres password=disposable_ci_database port=${{ job.services.db.ports[5432] }}
         run: |
           cargo fmt --check
           cargo clippy --offline --locked --all-targets -- -D warnings
@@ -239,6 +241,7 @@ jobs:
           .venv/bin/python -W error -m benchmarks.pg_batch_fault
           cargo build --release --offline --locked --manifest-path native/Cargo.toml
           .venv/bin/python -W error -m benchmarks.pg_native_fault
+          .venv/bin/python -W error -m benchmarks.pg_native_fault --direct
 
   # Keep the P2-E reproduction available on explicit pushes.
   execution-compare:
@@ -323,4 +326,27 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
           flags=()
           if [ "${{ matrix.mode }}" = atomic ]; then flags+=(--atomic); fi
-          .venv/bin/python -W error -m benchmarks.pg_native_compare --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d "${flags[@]}"
+          .venv/bin/python -W error -m benchmarks.pg_native_compare --direct --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d "${flags[@]}"
+
+  direct-soak:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[direct-soak]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check one million signed orders across five in-flight writer crashes
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          df -hT /tmp
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          .venv/bin/python -W error -m benchmarks.pg_direct_soak --orders 1000000 --cycles 5

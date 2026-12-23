@@ -70,9 +70,12 @@ FOR EACH ROW EXECUTE FUNCTION nomos_pg.frame_page_guard();
 
 -- The native worker validates both signing roles. The database independently
 -- arbitrates prices, freshness, scope, ownership, budget and single use.
+-- Page lookups have at most 128 distinct keys, even as the catalog grows.
+-- Restrict join tuning to this function and retain deterministic balance locks.
 CREATE OR REPLACE FUNCTION nomos_pg.frame_claim(
     book text, id text, ts bigint, body text, issuer_sig text, payment text
-) RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+) RETURNS text LANGUAGE plpgsql VOLATILE
+SET enable_hashjoin = off SET enable_mergejoin = off AS $$
 DECLARE
     root jsonb := body::jsonb;
     part jsonb;
@@ -81,7 +84,6 @@ DECLARE
     charge bigint;
     window_s int;
     n int := 0;
-    exact numeric;
     hits int;
     stop_at bigint;
 BEGIN
@@ -107,27 +109,35 @@ BEGIN
             RETURNING p.ttl INTO window_s;
         IF NOT FOUND THEN RAISE SQLSTATE 'N0010'; END IF;
         stop_at := least(stop_at,ts+window_s);
-        -- One row update per touched page. A missing page, an existing bit,
-        -- a duplicate position or a short tail page fails the whole transaction.
-        WITH slots AS (
-            SELECT v::integer AS pos FROM jsonb_array_elements_text(part->2) AS x(v)
-        ), masks AS (
-            SELECT pos/128 AS page,bit_or(set_bit(B'0'::bit(128),pos%128,1)) AS mask,
-                   max(pos%128)+1 AS needed,array_agg(pos%128+1) AS offsets
-            FROM slots WHERE pos>=0 GROUP BY pos/128
-        ), writes AS (
-            UPDATE nomos_pg.frame_pages p SET used=p.used | m.mask FROM masks m
-            WHERE p.ledger_id=lid AND p.page=m.page AND bit_count(p.used & m.mask)=0
-                AND coalesce(p.repetitions,cardinality(p.prices))>=m.needed
-            RETURNING bit_count(m.mask) AS changed,p.prices,p.repetitions,m.offsets
-        )
-        SELECT sum(changed),sum(CASE WHEN repetitions IS NOT NULL THEN prices[1]*changed
-            ELSE (SELECT sum(prices[i]) FROM unnest(offsets) AS u(i)) END)
-            INTO hits,exact FROM writes;
-        IF hits IS DISTINCT FROM jsonb_array_length(part->2) OR exact IS DISTINCT FROM charge THEN
-            RAISE SQLSTATE 'N0010';
-        END IF;
     END LOOP;
+    -- Policy locks serialize every page mutation for each ledger. Group
+    -- pages across the whole frame now, and verify the receipt count and
+    -- price independently for each ledger, including short/missing pages.
+    -- The prior length checks prove the bound. LIMIT exposes it to the planner.
+    WITH entries AS (
+        SELECT value->>0 AS key, (value->>1)::bigint AS wanted, value->2 AS slots
+        FROM jsonb_array_elements(root)
+    ), slots AS (
+        SELECT key, v::int AS pos
+        FROM entries e CROSS JOIN LATERAL jsonb_array_elements_text(e.slots) AS x(v)
+        LIMIT 128
+    ), masks AS (
+        SELECT key, pos/128 AS page,bit_or(set_bit(B'0'::bit(128),pos%128,1)) AS mask,
+               max(pos%128)+1 AS needed,array_agg(pos%128+1) AS offsets
+        FROM slots WHERE pos>=0 GROUP BY key,pos/128
+    ), writes AS (
+        UPDATE nomos_pg.frame_pages p SET used=p.used | m.mask FROM masks m
+        WHERE p.ledger_id=m.key AND p.page=m.page AND bit_count(p.used & m.mask)=0
+            AND coalesce(p.repetitions,cardinality(p.prices))>=m.needed
+        RETURNING p.ledger_id AS key,bit_count(m.mask) AS changed,p.prices,p.repetitions,m.offsets
+    ), balances AS (
+        SELECT key,sum(changed) AS delta,sum(CASE WHEN repetitions IS NOT NULL THEN prices[1]*changed
+            ELSE (SELECT sum(prices[i]) FROM unnest(offsets) AS u(i)) END) AS charged
+        FROM writes GROUP BY key
+    )
+    SELECT count(*) INTO hits FROM entries e JOIN balances b ON b.key=e.key
+    WHERE b.delta=jsonb_array_length(e.slots) AND b.charged=e.wanted;
+    IF hits<>jsonb_array_length(root) THEN RAISE SQLSTATE 'N0010'; END IF;
     IF ts>floor(extract(epoch FROM clock_timestamp()))+1 OR
         stop_at<=floor(extract(epoch FROM clock_timestamp())) THEN RAISE SQLSTATE 'N0010'; END IF;
     INSERT INTO nomos_pg.frame_claims(fid,scope,issued,plan,sig,inline)

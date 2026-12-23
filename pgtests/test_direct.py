@@ -1,0 +1,107 @@
+"""Real libpq and independent Python control-path tests on disposable PG16."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from unittest.mock import patch
+
+import psycopg
+
+from benchmarks.pg_failover import wait_for
+from nomos_v2.direct import DirectEngine, _direct
+from nomos_v2.native import FrameEngine
+from nomos_v2.ledger import Denied
+from pgtests import test_native_frames as fixtures
+
+
+class DirectTests(fixtures.FrameFixture):
+    def connect(self, atomic=False):
+        FrameEngine.install(self.shards)
+        engine = DirectEngine(self.shards, self.issuer, self.provider, atomic=atomic)
+        self.addCleanup(engine.close)
+        return engine
+
+    def test_native_round_trip_needs_no_python_storage_callback(self):
+        for mode in (False, True):
+            worker = self.connect(mode)
+            group = [self.request(i+int(mode), n)
+                     for i in (0, 126, 128, 254, *range(2, 122, 2)) for n in ("b", "a")]
+            with (patch.object(worker, "_write", side_effect=AssertionError),
+                  patch.object(worker, "_sign", side_effect=AssertionError),
+                  patch.object(worker, "_receipt", side_effect=AssertionError)):
+                rows = worker.run(group)
+            self.assertTrue(all(t > 0 for t in worker.last_phase_ns[:2]))
+            self.assertEqual(worker.last_phase_ns[2:] == (0, 0), mode)
+            reader = self.engine(reopen=True)
+            audit = reader.audit()
+            for (lid, _, job), row in zip(group, rows, strict=True):
+                self.assertEqual((job, audit[lid, job]["operation_id"], "COMMITTED"),
+                                 (row["order_id"], row["operation_id"], row["state"]))
+            self.assertRaises(Denied, worker.run, group[::-1])
+            self.assertRaises(Denied, reader.run, group)
+            worker.close()
+            worker.close()
+            self.assertRaises(Denied, worker.run, group)
+
+    def test_wrong_socket_binding_mode_and_pid(self):
+        worker = self.connect()
+        lib = _direct()
+        args = [worker._ptr, self.dsn.encode(), worker.db._expected_site.encode(),
+                worker.scope.encode(), self.issuer.private_bytes_raw(),
+                self.provider.private_bytes_raw(), 0, 0]
+        for index, value in [(2, b"wrong"), (3, b"f"*64), (4, self.authority.private_bytes_raw()),
+                             (5, self.authority.private_bytes_raw()), (6, 1), (7, 2)]:
+            bad = args.copy()
+            bad[index] = value
+            self.assertIsNone(lib.nomos_session_open(*bad))
+        with patch.object(worker, "_pid", -1):
+            self.assertRaises(Denied, worker.run, [self.request(0)])
+        self.assertEqual(worker.audit(), {})
+
+    def test_per_ledger_charge_check_and_no_partial_claim(self):
+        worker = self.connect()
+        group = [self.request(7), self.request(6, "b")]
+        parts = json.loads(worker._plan(group)[1])
+        parts[0][1] += 1
+        parts[1][1] -= 1
+        for mode in (True, False):
+            frame = worker._sign(json.dumps(parts, separators=(",", ":")), mode)
+            proof = worker._receipt(frame, "COMMITTED") if mode else None
+            with self.a.pool.connection() as conn:
+                self.assertRaises(Denied, worker._write, conn, "claim", frame, proof)
+            self.assertEqual(worker.audit(), {})
+        self.assertRaises(Denied, worker.run, [group[0], self.request(258, "b")])
+        self.assertRaises(Denied, worker.run, [group[0], group[0]])
+        self.assertRaises(Denied, worker.run, [(self.a.ledger_id, "bob", "a-007")])
+        self.assertEqual(worker.audit(), {})
+        self.assertEqual(len(worker.run(group)), 2)
+
+    def test_independent_refusal_wins_between_claim_and_ticket(self):
+        worker = self.connect()
+        group = [self.request(17, "b"), self.request(18)]
+        with ThreadPoolExecutor(1) as pool:
+            with self.a.transaction() as blocker:
+                blocker.execute("LOCK TABLE nomos_pg.frame_tickets IN SHARE MODE")
+                future = pool.submit(worker.run, group)
+                wait_for(lambda: blocker.execute("""SELECT FROM pg_locks WHERE NOT granted
+                    AND relation='nomos_pg.frame_tickets'::regclass
+                    AND pg_backend_pid()=ANY(pg_blocking_pids(pid))""").fetchone() is not None)
+                row = blocker.execute(worker._select, (worker.scope,)).fetchone()
+                frame = worker._verify(row)
+                sig = worker._receipt(frame, "REJECTED")
+                self.assertTrue(worker._write(blocker, "record", frame, "REJECTED", sig))
+            rows = future.result(timeout=5)
+        self.assertEqual([r["state"] for r in rows], ["REJECTED"] * 2)
+        self.assertEqual(worker.audit()[group[0][0], group[0][2]]["state"], "REJECTED")
+        self.assertEqual([s.balances()["available"] for s in self.shards], [20000, 20000])
+        self.assertRaises(Denied, worker.run, group)
+
+    def test_lost_session_is_never_reconnected_or_replayed(self):
+        worker = self.connect()
+        with psycopg.connect(self.dsn, autocommit=True) as admin:
+            rows = admin.execute("""SELECT pg_terminate_backend(pid, 3000)
+                FROM pg_stat_activity WHERE application_name=%s
+                AND datname=current_database()""", (worker._app,)).fetchall()
+            self.assertEqual(rows, [(True,)])
+        for i in range(2):
+            self.assertRaisesRegex(psycopg.OperationalError, "uncertain commit",
+                                   worker.run, [self.request(i)])
+        self.assertEqual(worker.audit(), {})
