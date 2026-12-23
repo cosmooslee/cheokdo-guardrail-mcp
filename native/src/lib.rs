@@ -1,8 +1,9 @@
-//! P2-F sealed catalog planner. All mutable state belongs to the database.
+//! P2-F escrow planning and execution. All durable state belongs to the database.
 //! The ABI transfers byte counts, never NUL-terminated strings or Rust buffers.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::fmt::Write;
 use std::panic::catch_unwind;
 use std::{ptr, slice, str};
@@ -199,6 +200,90 @@ pub unsafe extern "C" fn nomos_plan(
         Some(plan.len() as isize)
     })
     .map(|n| n.unwrap_or(-1))
+    .unwrap_or(-3)
+}
+
+/// Synchronous storage adapter. The plan is borrowed only during each call.
+pub type Callback = unsafe extern "C" fn(*mut c_void, u8, *const u8, usize) -> i32;
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum Action {
+    Claim = 1,
+    Issue = 2,
+    Finish = 3,
+    Reconcile = 4,
+    Atomic = 5,
+}
+
+const CONFIRMED: i32 = 1;
+const CONFLICT: i32 = 2;
+const REJECTED: i32 = 3;
+const ABORT: i32 = -2;
+
+// Only the issuer can report a competing ticket. Only reconciliation can
+// establish a permanent refusal. No response ever causes a replay.
+fn drive(atomic: bool, mut send: impl FnMut(Action) -> i32) -> i32 {
+    if atomic {
+        return match send(Action::Atomic) {
+            CONFIRMED => CONFIRMED,
+            _ => ABORT,
+        };
+    }
+    if send(Action::Claim) != CONFIRMED {
+        return ABORT;
+    }
+    match send(Action::Issue) {
+        CONFIRMED => match send(Action::Finish) {
+            CONFIRMED => CONFIRMED,
+            _ => ABORT,
+        },
+        CONFLICT => match send(Action::Reconcile) {
+            CONFIRMED => CONFIRMED,
+            REJECTED => REJECTED,
+            _ => ABORT,
+        },
+        _ => ABORT,
+    }
+}
+
+/// Validate one complete group and drive its durable state transitions.
+/// The storage adapter must acknowledge each completed phase synchronously.
+/// See README.md for the protocol and return codes.
+///
+/// # Safety
+/// The engine and input must obey the nomos_plan lifetime requirements.
+/// A non-null callback must use the declared ABI and stay live until return.
+/// The caller owns the context and must keep it valid for the callback.
+/// The callback must never unwind across the ABI, retain or modify the plan,
+/// mutate the input or engine, or release the engine during this call.
+#[no_mangle]
+pub unsafe extern "C" fn nomos_execute(
+    engine: *const Engine,
+    data: *const u8,
+    len: usize,
+    atomic: u8,
+    callback: Option<Callback>,
+    ctx: *mut c_void,
+) -> i32 {
+    if engine.is_null() || atomic > 1 {
+        return -1;
+    }
+    catch_unwind(|| {
+        // SAFETY: the caller keeps both inputs immutable for this entire call.
+        let engine = unsafe { &*engine };
+        let requests = unsafe { input(data, len, MAX_REQUEST_BYTES) }?;
+        let plan = engine.plan(requests)?;
+        let Some(callback) = callback else {
+            return Some(ABORT);
+        };
+        Some(drive(atomic == 1, |action| {
+            // SAFETY: the plan is alive and immutable through every call.
+            // Rust never dereferences the caller's opaque context.
+            unsafe { callback(ctx, action as u8, plan.as_ptr(), plan.len()) }
+        }))
+    })
+    .map(|code| code.unwrap_or(-1))
     .unwrap_or(-3)
 }
 

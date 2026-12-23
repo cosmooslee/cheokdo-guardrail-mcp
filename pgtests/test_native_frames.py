@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -146,6 +147,72 @@ class FrameTests(unittest.TestCase):
         self.assertRaises(Denied, FrameEngine.install, self.shards)
         self.assertEqual(self.a.balances()["held"], 1)
         self.assertEqual(self.b.reserve("bob", "b-000", self.issuer)["state"], "RESERVED")
+
+    def test_native_compilation_error_preserves_legacy_access(self):
+        with patch("nomos_v2.native._compile", side_effect=Denied("compiler unavailable")):
+            self.assertRaisesRegex(Denied, "compiler unavailable", FrameEngine.install, self.shards)
+        for lid, actor, job in (self.request(0), self.request(0, "b")):
+            db = self.a if lid == self.a.ledger_id else self.b
+            self.assertEqual(db.reserve(actor, job, self.issuer)["state"], "RESERVED")
+
+    def test_native_reader_cannot_widen_a_principal_restricted_session(self):
+        self.engine()
+        scoped = EscrowLedger(self.dsn, self.a.ledger_id, catalog_principal="bob",
+                              require_sync=False)
+        self.addCleanup(scoped.close)
+        self.assertRaises(Denied, FrameEngine, [scoped, self.b], self.issuer, self.provider)
+
+    def test_adapter_exceptions_stop_native_execution_and_require_recovery(self):
+        worker = self.engine()
+        peer = self.engine(atomic=True, reopen=True)
+        for i, (action, before) in enumerate((("record", True), ("record", False),
+                                               ("finish", False), ("claim", False))):
+            # The final case simulates losing an inline commit acknowledgement.
+            engine = peer if action == "claim" else worker
+            write = engine._write
+            calls = []
+
+            def interrupt(db, stage, frame, *args):
+                calls.append(stage)
+                if stage == action and before:
+                    raise ConnectionError("before provider")
+                answer = write(db, stage, frame, *args)
+                if stage == action:
+                    raise ConnectionError("lost acknowledgement")
+                return answer
+
+            lid, actor, job = request = self.request(i)
+            with self.subTest(stage=action, before=before), patch.object(engine, "_write", interrupt):
+                self.assertRaises(ConnectionError, engine.run, [request])
+            self.assertEqual(calls, ["claim", "record", "finish"][:calls.index(action)+1])
+            row = peer.audit()[lid, job]
+            self.assertEqual(row["state"], "CLAIMED" if action == "record" else "COMMITTED")
+            self.assertRaises(Denied, peer.run, [request])
+            fid = row["operation_id"][:30]
+            if before:
+                self.assertRaises(Denied, peer.reconcile, fid)
+                self.assertEqual(peer.refuse_if_absent(fid), "REJECTED")
+            else:
+                self.assertEqual(peer.reconcile(fid), "COMMITTED")
+        self.assertEqual(len(worker.audit()), 4)
+        self.assertEqual(self.a.balances()["committed"], 9)
+        self.assertEqual(self.a.balances()["held"], 0)
+
+    def test_reader_authenticates_both_signatures_before_recovery(self):
+        worker = self.engine()
+        fid = worker.claim([self.request(0)])
+        self.assertEqual(worker.record(fid), "COMMITTED")
+        # Present modified copies to the real verifier, leaving immutable rows intact.
+        verify = worker._verify
+        for field in ("sig", "proof"):
+            def tamper(row):
+                return verify({**row, field: "0"*128})
+
+            with self.subTest(field=field), patch.object(worker, "_verify", tamper):
+                self.assertRaises(Denied, worker.reconcile, fid)
+                self.assertRaises(Denied, worker.audit)
+            self.assertEqual(self.a.balances()["held"], 1)
+        self.assertEqual(worker.reconcile(fid), "COMMITTED")
 
     def test_signed_history_and_bits_are_immutable_and_audit_detects_balance_drift(self):
         worker = self.engine()

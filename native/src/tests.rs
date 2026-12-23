@@ -243,3 +243,142 @@ fn concurrent_readers_never_share_batch_state() {
         }
     });
 }
+
+#[derive(Default)]
+struct Adapter {
+    replies: Vec<i32>,
+    calls: Vec<u8>,
+    plans: Vec<Vec<u8>>,
+}
+
+unsafe extern "C" fn storage(ctx: *mut c_void, action: u8, data: *const u8, len: usize) -> i32 {
+    // SAFETY: execute() exclusively borrows a live Adapter. The engine keeps
+    // the plan allocated for this callback. Store copies for inspection.
+    let adapter = unsafe { &mut *ctx.cast::<Adapter>() };
+    let plan = unsafe { slice::from_raw_parts(data, len) };
+    let index = adapter.calls.len();
+    adapter.calls.push(action);
+    adapter.plans.push(plan.to_vec());
+    adapter.replies.get(index).copied().unwrap_or(-99)
+}
+
+fn execute(engine: &Engine, requests: &[u8], mode: u8, replies: &[i32]) -> (i32, Adapter) {
+    let mut adapter = Adapter {
+        replies: replies.to_vec(),
+        ..Adapter::default()
+    };
+    // SAFETY: the context stays exclusively owned by the callback while
+    // requests and the compiled engine stay live and read-only.
+    let code = unsafe {
+        nomos_execute(
+            engine,
+            requests.as_ptr(),
+            requests.len(),
+            mode,
+            Some(storage),
+            ptr::addr_of_mut!(adapter).cast(),
+        )
+    };
+    (code, adapter)
+}
+
+#[test]
+fn one_immutable_plan_drives_every_confirmed_phase() {
+    let engine = fixture();
+    let requests = format!("{B}|Bob|z\n{A}|Bob|z\n{A}|Ann|a\n");
+    let plan = engine.plan(&requests).unwrap();
+    for (mode, replies, actions, expected) in [
+        (0, vec![1, 1, 1], vec![1, 2, 3], 1),
+        (0, vec![1, 2, 1], vec![1, 2, 4], 1),
+        (0, vec![1, 2, 3], vec![1, 2, 4], 3),
+        (1, vec![1], vec![5], 1),
+    ] {
+        let (result, trace) = execute(&engine, requests.as_bytes(), mode, &replies);
+        assert_eq!(result, expected);
+        assert_eq!(trace.calls, actions);
+        assert_eq!(trace.plans, vec![plan.as_bytes(); actions.len()]);
+    }
+}
+
+#[test]
+fn uncertain_or_out_of_phase_acks_never_advance_or_retry() {
+    let engine = fixture();
+    let job = format!("{A}|Bob|z\n");
+    for (mode, prefix, actions, valid) in [
+        (0, vec![], vec![1], vec![1]),
+        (0, vec![1], vec![1, 2], vec![1, 2]),
+        (0, vec![1, 1], vec![1, 2, 3], vec![1]),
+        (0, vec![1, 2], vec![1, 2, 4], vec![1, 3]),
+        (1, vec![], vec![5], vec![1]),
+    ] {
+        for ack in [i32::MIN, -3, -2, -1, 0, 2, 3, 4, 255, i32::MAX] {
+            if valid.contains(&ack) {
+                continue;
+            }
+            let mut replies = prefix.clone();
+            replies.extend([ack, 1, 1, 1]);
+            let (code, trace) = execute(&engine, job.as_bytes(), mode, &replies);
+            assert_eq!(code, -2);
+            assert_eq!(trace.calls, actions);
+        }
+    }
+}
+
+#[test]
+fn execution_rejects_the_whole_batch_before_any_callback() {
+    let engine = fixture();
+    let job = format!("{A}|Bob|z\n");
+    for bad in [
+        vec![],
+        vec![0xff],
+        format!("{job}{job}").into_bytes(),
+        format!("{job}{B}|Ann|z\n").into_bytes(),
+        format!("{job}{B}|Bob|bad\n").into_bytes(),
+        format!("{job}no-final-newline").into_bytes(),
+    ] {
+        for mode in [0, 1] {
+            let (code, trace) = execute(&engine, &bad, mode, &[1, 1, 1]);
+            assert_eq!(code, -1);
+            assert!(trace.calls.is_empty());
+        }
+    }
+    for mode in [2, 255] {
+        let (code, trace) = execute(&engine, job.as_bytes(), mode, &[1, 1, 1]);
+        assert_eq!(code, -1);
+        assert!(trace.calls.is_empty());
+    }
+    // SAFETY: no callback means no access to the null context.
+    unsafe {
+        assert_eq!(
+            nomos_execute(
+                ptr::null(),
+                job.as_ptr(),
+                job.len(),
+                0,
+                None,
+                ptr::null_mut()
+            ),
+            -1
+        );
+        assert_eq!(
+            nomos_execute(&engine, job.as_ptr(), job.len(), 0, None, ptr::null_mut()),
+            -2
+        );
+    }
+}
+
+#[test]
+fn overlapping_calls_keep_confirmation_state_local() {
+    let engine = fixture();
+    let job = format!("{A}|Bob|z\n");
+    std::thread::scope(|scope| {
+        // The storage adapter arbitrates identical claims. A denied claim
+        // must never borrow the other caller's authorization.
+        let admitted = scope.spawn(|| execute(&engine, job.as_bytes(), 0, &[1, 1, 1]));
+        let denied = scope.spawn(|| execute(&engine, job.as_bytes(), 0, &[0, 1, 1]));
+        let (code, trace) = admitted.join().unwrap();
+        assert_eq!((code, trace.calls), (1, vec![1, 2, 3]));
+        let (code, trace) = denied.join().unwrap();
+        assert_eq!((code, trace.calls), (-2, vec![1]));
+    });
+}
