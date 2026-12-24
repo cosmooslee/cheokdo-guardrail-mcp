@@ -14,6 +14,8 @@ cheokdo-guardrail-mcp --manifest-show --manifest-path ~/.cheokdo/manifest.json  
 # Retire the old key — `--manifest-show` is read-only and now prints each entry's `key_id` + `stale_key` + real cryptographic `sig_ok`/`signature_ok` + `stale_key_entries`; drop the old key only once `stale_key_entries` is `[]` (every entry on the new `key_id`). With `CHEOKDO_MANIFEST_TRUSTED_KEYS` set it is the ONLY trust source: the env key / key file are signing keys and must be in the trusted set to sign.
 ```
 
+**Verified Field PoC (2026-12-25)** · [Real stdio JSON-RPC on the released wheel: 2/2 exfil blocked, 5/5 normal calls allowed (median 1.816 ms round trip · 621.06 µs certificate), rug-pull refused -32010, per-tool quarantine, HMAC k1→k2 rotation, ledger 8/8 verified](docs/field_poc_2026-12-25/README.md)
+
 **Shared MCP for Codex, Claude Desktop and Cursor** · [One P2-H dispatch budget, trusted operator setup and recovery](docs/shared-mcp.md)
 
 **P2-H developer preview** · [Bounded database waits, HTTPS recovery and endurance tests](docs/postgres-p2h.md) · Experimental
