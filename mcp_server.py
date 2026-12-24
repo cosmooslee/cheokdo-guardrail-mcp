@@ -1,11 +1,11 @@
-"""Zero-dependency MCP (Model Context Protocol) guardrail server for nomos.
+"""Zero-dependency MCP (Model Context Protocol) guardrail server for cheokdo.
 
 Exposes one local advisory tool over stdio JSON-RPC 2.0:
-  - nomos_verify_action: Deterministic invariant check (budget, shell safety,
+  - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
 Usage (plug into Claude Desktop / Cursor / any MCP client):
-  python3 -m nomos.mcp_server
+  python3 -m cheokdo.mcp_server
 """
 
 from __future__ import annotations
@@ -295,7 +295,7 @@ def verify_action(
         "allowed": allowed,
         "action_type": action_type,
         "violations": violations,
-        "policy_version": "nomos-mcp-v2.2.1",
+        "policy_version": "cheokdo-mcp-v2.2.1",
         "payload_sha256": _compute_digest(payload),
     }
     cert_sha = _compute_digest(body)
@@ -305,7 +305,7 @@ def verify_action(
         violations=violations,
         latency_us=latency_us,
         checked_at=checked_at,
-        policy_version="nomos-mcp-v2.2.1",
+        policy_version="cheokdo-mcp-v2.2.1",
         certificate_sha256=cert_sha,
     )
 
@@ -324,7 +324,7 @@ def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) 
 
 TOOLS = [
     {
-        "name": "nomos_verify_action",
+        "name": "cheokdo_verify_action",
         "description": "Deterministically verify an AI agent action against mathematical safety invariants and return a SHA-256 proof certificate.",
         "inputSchema": {
             "type": "object",
@@ -353,14 +353,14 @@ def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nomos-guardrail-mcp", "version": "1.0.0"},
+                "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": "1.0.0"},
             },
         }
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
     if method == "tools/call":
         params = req.get("params", {})
-        if params.get("name") == "nomos_verify_action":
+        if params.get("name") == "cheokdo_verify_action":
             args = params.get("arguments", {})
             cert = verify_action(
                 args.get("action_type", "unknown"),

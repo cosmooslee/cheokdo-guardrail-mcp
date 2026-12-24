@@ -1,4 +1,4 @@
-# nomos-guardrail-mcp
+# cheokdo-guardrail-mcp
 
 **P2-H developer preview** · [Bounded database waits, HTTPS recovery and endurance tests](docs/postgres-p2h.md) · Experimental
 
@@ -19,7 +19,7 @@ The preview needs Python 3.10+ and the separate requirements-v2.txt dependency.
 The original server below remains advisory. Its digest supports consistency checks,
 not authentication, mandatory interception or a proof of real-world safety.
 
-> *Nomos (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
+> *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
 ## v1 advisory checker (standard library only)
 
