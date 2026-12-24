@@ -29,6 +29,7 @@ PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
 CONFIGS = {
     "claude": HOME / "Library/Application Support/Claude/claude_desktop_config.json",
     "cursor": HOME / ".cursor/mcp.json",
+    "codex": Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "config.toml",
 }
 PYTHON = str(Path(sys.executable).absolute())
 SERVER = "nomos"
@@ -55,7 +56,7 @@ def atomic(path, data):
 
 
 def encode(item):
-    return (json.dumps(item, ensure_ascii=False, indent=2) + "\n").encode()
+    return (json.dumps(item, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
 
 
 def unique(items):
@@ -190,6 +191,28 @@ def registration():
     return {"command": PYTHON, "args": ["-I", "-B", str(ROOT / "local_mcp.py"), "serve"]}
 
 
+def prepare_codex(path):
+    check(path.is_absolute(), "Use an absolute CODEX_HOME")
+    check(sys.version_info >= (3, 11), "Codex setup requires Python 3.11 or newer")
+    import tomllib
+    raw = read(path)
+    content = (raw or b"").decode("utf-8")
+    doc = tomllib.loads(content)
+    servers = doc.setdefault("mcp_servers", {})
+    check(type(servers) is dict, "Invalid Codex MCP server list")
+    desired = registration()
+    if SERVER in servers:
+        check(servers[SERVER] == desired, "An unrelated Codex nomos entry already exists")
+        return raw, raw
+    # Append only. Do not reserialize comments, credentials, project tables or other settings.
+    block = "[mcp_servers." + SERVER + "]\n" + "".join(
+        key + " = " + json.dumps(value, ensure_ascii=False) + "\n" for key, value in desired.items())
+    result = content + ("\n\n" if content else "") + block
+    servers[SERVER] = desired
+    check(tomllib.loads(result) == doc, "Codex settings would change unexpectedly")
+    return raw, result.encode("utf-8")
+
+
 def prepare(path):
     raw = read(path)
     obj = json.loads(raw if raw is not None else b"{}", object_pairs_hook=unique)
@@ -204,6 +227,20 @@ def prepare(path):
     return raw, encode(obj)
 
 
+def configurations(client):
+    keys = {"all": tuple(CONFIGS), "both": ("claude", "cursor")}.get(client, (client,))
+    check(all(key in CONFIGS for key in keys), "Choose an MCP client")
+    for key in keys:
+        path = CONFIGS[key]
+        old, new = (prepare_codex if key == "codex" else prepare)(path)
+        yield path, old, new
+
+
+def service_loaded():
+    service = "gui/" + str(os.getuid()) + "/" + LABEL
+    return subprocess.run(["/bin/launchctl", "print", service], capture_output=True).returncode == 0
+
+
 def agent():
     payload = {"Label": LABEL, "ProgramArguments": [
         PYTHON, "-I", "-B", str(ROOT / "local_mcp.py"), "update"],
@@ -211,18 +248,30 @@ def agent():
     data = plistlib.dumps(payload)
     current = read(PLIST)
     check(current is None or current == data, "Existing launch agent differs")
-    if current is None:
-        atomic(PLIST, data)
     domain = "gui/" + str(os.getuid())
     ctl = "/bin/launchctl"
-    probe = subprocess.run([ctl, "print", domain + "/" + LABEL], capture_output=True)
-    if probe.returncode:
+    service = domain + "/" + LABEL
+
+    if service_loaded():
+        check(current == data, "Another login item already uses the Nomos label")
+        return
+    if current is None:
+        atomic(PLIST, data)
+    started = False
+    try:
         subprocess.run([ctl, "bootstrap", domain, str(PLIST)], check=True)
+        started = True
+        check(service_loaded(), "Unable to confirm the Nomos login item")
+    except Exception:
+        if current is None and read(PLIST) == data:
+            PLIST.unlink()
+        if started:
+            subprocess.run([ctl, "bootout", service], capture_output=True)
+        raise
 
 
 def install(client):
-    changes = [(p, *prepare(p)) for key, p in CONFIGS.items() if client in (key, "both")]
-    check(changes, "Choose an MCP client")
+    changes = list(configurations(client))
     source = Path(__file__).read_bytes()
     existing = read(ROOT / "local_mcp.py")
     check(existing is None or existing == source, "Different updater installed, review before replacing")
@@ -243,6 +292,8 @@ def install(client):
             applied.append((path, old, new))
         agent()
     except Exception:
+        if existing is None and read(ROOT / "local_mcp.py") == source:
+            (ROOT / "local_mcp.py").unlink()
         for path, old, new in reversed(applied):
             if read(path) == new:
                 if old is None:
@@ -260,7 +311,7 @@ def install(client):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["install", "serve", "update", "status", "rollback", "resume"])
-    parser.add_argument("--client", choices=["claude", "cursor", "both"])
+    parser.add_argument("--client", choices=["claude", "cursor", "both", "codex", "all"])
     args = parser.parse_args()
     check(sys.platform == "darwin" and os.getuid() != 0, "Use the Mac user's account without sudo")
     os.umask(0o077)
@@ -275,7 +326,12 @@ def main():
         elif args.action == "status":
             s = state()
             smoke(version(s["current"]))
-            print(json.dumps(dict(s, smoke="ok", mode="stdio-verifier")))
+            check(service_loaded(), "Nomos login item is not loaded")
+            if args.client:
+                check(all(old == new for _, old, new in configurations(args.client)),
+                      "One or more Nomos client registrations are missing")
+            print(json.dumps(dict(s, smoke="ok", mode="stdio-verifier", agent="loaded",
+                                  checked_clients=args.client)))
         elif args.action == "rollback":
             rollback()
         elif args.action == "resume":

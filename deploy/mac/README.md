@@ -8,20 +8,27 @@ separately on an Apple Silicon GitHub runner.
 
 ## First install
 
-Use a standard Mac account with Python 3.9 or newer and network access
+Use a standard Mac account logged into the desktop with Python 3.11 or newer and network access
 to the public GitHub API and raw.githubusercontent.com. Quit the target
 MCP app first. Run the following from a trusted checkout of this repository.
 
 ```sh
-python3 -I deploy/mac/local_mcp.py install --client claude
+python3 -I -B deploy/mac/local_mcp.py install --client all
+python3 -I -B "$HOME/Library/Application Support/Nomos Local MCP/local_mcp.py" status --client all
 ```
 
-Use `--client cursor` or `--client both` if appropriate. Reopen the chosen
-app and verify that the local server named `nomos` offers the verifier.
+The `all` option registers Claude Desktop, Cursor and Codex for the same Mac
+account. Codex uses `$CODEX_HOME/config.toml` or defaults to `~/.codex/config.toml`.
+Use the same account and Codex home as the desktop apps when using a remote
+web terminal. Do not paste credentials or raw application configuration into chat.
+For just one client use `--client claude`, `--client cursor` or `--client codex`.
+The `both` option selects Claude Desktop and Cursor only.
+Reopen the chosen apps and verify that the local server named `nomos` offers the verifier.
 A verification call with a test payment of 101 USD and a limit of 100
 must return a denial. This tool never sends the payment.
 
-The installer preserves other JSON settings and makes private backups.
+The installer preserves other JSON settings, appends to existing Codex TOML
+without reformatting and makes private backups.
 Conflicting entries, links and malformed JSON stop installation. Backups
 can contain sensitive settings. Do not copy them into this repository.
 No administrator access is needed.

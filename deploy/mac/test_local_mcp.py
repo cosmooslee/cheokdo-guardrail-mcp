@@ -1,9 +1,12 @@
 """Offline integration tests with isolated client configuration and a real stdio child."""
 import json
+import os
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -22,11 +25,14 @@ class LocalClient(unittest.TestCase):
         home = Path(folder.name)
         self.first = home / "Claude/config.json"
         self.second = home / "Cursor/mcp.json"
+        self.codex = home / ".codex/config.toml"
         self.other = {"mcpServers": {"another": {"command": "keep"}}, "setting": [42]}
         app.atomic(self.first, app.encode(self.other))
-        self.enterContext(patch.multiple(app, ROOT=home / "Nomos private",
+        self.home = home
+        self.enterContext(patch.multiple(app, ROOT=home / "Library/Application Support/Nomos Local MCP",
                                         PLIST=home / "Agents/agent.plist",
-                                        CONFIGS={"claude": self.first, "cursor": self.second}))
+                                        CONFIGS={"claude": self.first, "cursor": self.second,
+                                                 "codex": self.codex}))
         self.enterContext(patch.object(app, "agent"))
         self.sha = REV
         self.source = ORIGINAL
@@ -54,8 +60,38 @@ class LocalClient(unittest.TestCase):
         self.assertEqual(len(list((app.ROOT / "backups").iterdir())), 1)
         app.smoke(app.version(app.state()["current"]))
 
+    def test_all_clients_preserve_codex_toml_and_comments(self):
+        original = b'# Keep\nmodel = "existing"\n[mcp_servers.other]\ncommand = "keep"'
+        app.atomic(self.codex, original)
+        app.install("all")
+        after = self.codex.read_bytes()
+        self.assertTrue(after.startswith(original))
+        self.assertEqual(tomllib.loads(after.decode())["mcp_servers"]["nomos"], app.registration())
+        for path in [self.first, self.second]:
+            self.assertEqual(json.loads(path.read_bytes())["mcpServers"]["nomos"], app.registration())
+        app.install("codex")
+        app.install("all")
+        self.assertEqual(self.codex.read_bytes(), after)
+        self.assertEqual(len(list((app.ROOT / "backups").iterdir())), 2)
+
+    def test_codex_conflicts_and_invalid_toml_leave_all_apps_untouched(self):
+        for raw in [b'[mcp_servers.nomos]\ncommand = "other"', b'no =', b'mcp_servers = {}']:
+            app.atomic(self.codex, raw)
+            self.assertRaises((ValueError, RuntimeError), app.install, "all")
+            self.assertEqual(self.codex.read_bytes(), raw)
+            self.assertEqual(self.first.read_bytes(), app.encode(self.other))
+            self.assertFalse(self.second.exists())
+            self.assertFalse(app.state())
+
+    def test_all_clients_roll_back_together(self):
+        app.agent.side_effect = RuntimeError("bootstrap")
+        self.assertRaises(RuntimeError, app.install, "all")
+        self.assertFalse(self.codex.exists())
+        self.assertFalse(self.second.exists())
+        self.assertEqual(self.first.read_bytes(), app.encode(self.other))
+
     def test_reject_collision_bad_json_or_symlink_before_changes(self):
-        for body in (b'{"mcpServers":{"nomos":{}}}', b'{"x":2,"x":4}', b'{'):
+        for body in (b'{"mcpServers":{"nomos":{}}}', b'{"x":2,"x":4}', b'{', b'{"x":1e400}'):
             app.atomic(self.second, body)
             self.assertRaises((RuntimeError, ValueError), app.install, "both")
             self.assertEqual(json.loads(self.first.read_bytes()), self.other)
@@ -69,6 +105,18 @@ class LocalClient(unittest.TestCase):
         self.assertEqual(self.first.read_bytes(), app.encode(self.other))
         self.assertFalse(self.second.exists())
         self.assertFalse(app.state())
+        self.assertFalse((app.ROOT / "local_mcp.py").exists())
+
+    if sys.platform == "darwin":
+        def test_mac_registered_command_with_temporary_home(self):
+            app.install("all")
+            config = json.loads(self.second.read_bytes())["mcpServers"]["nomos"]
+            result = subprocess.run([config["command"], *config["args"]],
+                                    input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+                                    env=dict(os.environ, HOME=str(self.home)), text=True,
+                                    capture_output=True, timeout=10, check=True)
+            tools = json.loads(result.stdout)["result"]["tools"]
+            self.assertEqual([t["name"] for t in tools], ["nomos_verify_action"])
 
     def test_wrong_repo_branch_sha_or_unsuccessful_build_never_activates(self):
         app.install("cursor")
@@ -106,13 +154,44 @@ class LocalClient(unittest.TestCase):
 
 
 class AgentPlist(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(app, "PLIST", Path(tmp)/"x.plist"))
+        self.run = self.enterContext(patch.object(app.subprocess, "run"))
+        self.missing = subprocess.CompletedProcess([], 1)
+        self.ok = subprocess.CompletedProcess([], 0)
+
     def test_schedule_is_per_user_with_no_shell(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(app, "PLIST", Path(tmp)/"x.plist"), \
-                patch.object(app.subprocess, "run") as run:
-            run.return_value.returncode = 1
-            app.agent()
-            item = plistlib.loads(app.PLIST.read_bytes())
-            self.assertEqual(item["StartInterval"], 600)
-            self.assertEqual(item["ProgramArguments"], [sys.executable, "-I", "-B",
-                                                         str(app.ROOT/"local_mcp.py"), "update"])
-            self.assertEqual(run.call_args.args[0][1], "bootstrap")
+        self.run.side_effect = [self.missing, self.ok, self.ok, self.ok]
+        app.agent()
+        app.agent()
+        item = plistlib.loads(app.PLIST.read_bytes())
+        self.assertEqual(item["StartInterval"], 600)
+        self.assertEqual(item["ProgramArguments"], [sys.executable, "-I", "-B",
+                                                     str(app.ROOT/"local_mcp.py"), "update"])
+        self.assertEqual([c.args[0][1] for c in self.run.call_args_list],
+                         ["print", "bootstrap", "print", "print"])
+
+    def test_reject_unowned_loaded_job(self):
+        self.run.return_value = self.ok
+        self.assertRaises(RuntimeError, app.agent)
+        self.assertFalse(app.PLIST.exists())
+        self.run.assert_called_once()
+
+    def test_bootstrap_error_cleans_up_new_plist_only(self):
+        error = subprocess.CalledProcessError(1, "bootstrap")
+        self.run.side_effect = [self.missing, error]
+        self.assertRaises(subprocess.CalledProcessError, app.agent)
+        self.assertFalse(app.PLIST.exists())
+        self.run.side_effect = [self.missing, self.ok, self.ok]
+        app.agent()
+        original = app.PLIST.read_bytes()
+        self.run.side_effect = [self.missing, error]
+        self.assertRaises(subprocess.CalledProcessError, app.agent)
+        self.assertEqual(app.PLIST.read_bytes(), original)
+
+    def test_missing_postcheck_unloads_our_job(self):
+        self.run.side_effect = [self.missing, self.ok, self.missing, self.ok]
+        self.assertRaises(RuntimeError, app.agent)
+        self.assertFalse(app.PLIST.exists())
+        self.assertEqual(self.run.call_args.args[0][1], "bootout")
