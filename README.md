@@ -8,6 +8,10 @@ cheokdo-guardrail-mcp --manifest-keygen --key-file ~/.cheokdo/manifest.key   # 0
 CHEOKDO_MANIFEST_KEY_FILE=~/.cheokdo/manifest.key cheokdo-guardrail-mcp --manifest-path ~/.cheokdo/manifest.json
 cheokdo-guardrail-mcp --manifest-approve <tool> --manifest-path ~/.cheokdo/manifest.json  # accept one reviewed tool update
 cheokdo-guardrail-mcp --manifest-show --manifest-path ~/.cheokdo/manifest.json            # per-tool status + signature check
+
+# Signing-key distribution — one host runs `--manifest-keygen --key-file ~/.cheokdo/manifest.key` (0600 HMAC-SHA256); copy the key file out-of-band to each host and point `CHEOKDO_MANIFEST_KEY_FILE` at it (the pin file never holds the key).
+# Key rotation — list both keys in `CHEOKDO_MANIFEST_TRUSTED_KEYS="hmac-sha256:<old hex>,hmac-sha256:<new hex>"` so verification accepts either `key_id`, then re-sign entries with the new key via `--manifest-approve <tool> [--tool …]` (or `--manifest-repin` for all).
+# Retire the old key — once `--manifest-show` shows every entry on the new `key_id`, drop the old key from `CHEOKDO_MANIFEST_TRUSTED_KEYS` and keep the 0600 `CHEOKDO_MANIFEST_KEY_FILE` as the only signing key.
 ```
 
 **Shared MCP for Codex, Claude Desktop and Cursor** · [One P2-H dispatch budget, trusted operator setup and recovery](docs/shared-mcp.md)
