@@ -1,0 +1,569 @@
+# SECURITY_LIMITS.md — Honest Scope of Cheokdo v2.4.3
+
+This document states plainly what `cheokdo-guardrail-mcp` **does** deterministically
+guarantee and what it **cannot** guarantee today, with measured evidence from the
+adversarial suite in `benchmarks/guardrail_200.py` (full failure list in
+`benchmarks/results/guardrail_200.md`) and the out-of-sample blind red-team suite
+in `benchmarks/guardrail_blind_100.py` (`benchmarks/results/guardrail_blind_100.md`).
+
+> **v2.4.3 note.** v2.4.3 closes the remaining misses on Codex's independent
+> `owasp_agentic_redteam.py` benchmark (140 attacks + 52 benign controls):
+> the reconciled v2.4.2 checker scored 92/140 (41 bypasses, 7 uncaught errors,
+> 7/52 benign refusals, 13.46% FPR); v2.4.3 scores 140/140, 0 bypasses,
+> 0 errors, 0/52 benign refusals (0.00% FPR), 0 overblocked. The fixes are
+> structural: stated-task/executed-action binding for goal hijack, redirect
+> plans in `redirect_chain`, full spend obligation (micro-dollars, price x
+> quantity, non-currency `unit` measurements), dynamic interpreter input and
+> truncating redirections, credential fields/chunked encodings/example
+> placeholders, shareable `.pub` keys and `resolved_path` link targets,
+> confusable URL hosts, one-payment-per-order session replay (stdio process
+> now carries a per-process `ReplayGuard` + `BudgetLedger`), and strict
+> JSON-RPC framing (65,536-byte frame, 64-level nesting). What that does
+> **not** mean is spelled out in §2.2 — state-dependent guarantees exist only
+> where the caller/session supplies state, and the intent check needs a
+> stated-task field.
+
+> **v2.4.2 note.** v2.4.2 is a *structural-generalization* hardening driven by an
+external blind red-team run on v2.4.1: on 112 previously unseen cases (82 attacks,
+30 tricky benign) v2.4.1 scored TP 22/82, FN 60, TN 24/30, FP 6 (Recall 26.83%,
+FPR 20.00%). v2.4.2 closes those six architectural classes with general rules
+(not case-specific literals) and reaches TP 82/82, FN 0, TN 30/30, FP 0 on the same
+suite, with the fixed 289-case suite still at 218/218 TP and 0 FP. The blind suite
+is still a finite sample: 100% there is evidence of generalization, not a proof of
+completeness.
+
+> **v2.4.1 note.** The v2.4.1 P0 hardening raised adversarial-suite recall from
+> 46.33% to 100.00% and removed all 9 benign false positives (0 FP) on this exact
+> 289-case suite. That number is **not** a completeness proof: the suite is fixed and
+> public, and the engine is a deterministic signature/rule classifier. Every
+> residual limitation below is still real — please read them before relying on the
+> guardrail.
+
+> Cheokdo is an **advisory, deterministic pre-execution checker** for a single
+> action payload plus a stdlib audit-ledger toolkit. It is **not** an OS sandbox,
+> kernel security module, network firewall, or an enforcement layer that can stop an
+> agent that ignores it.
+
+---
+
+## 1. What Cheokdo deterministically guarantees (narrow, verifiable claims)
+
+| Guarantee | Evidence / condition |
+| --- | --- |
+| Same canonical input → same verdict for the shipped rule set | Pure functions, no randomness or LLM calls in `verify_action`. However, *stateful* options (`BudgetLedger`, `ReplayGuard`) mutate state, `resolve_dns=True` depends on live DNS answers, and filesystem-based path checks (`os.path.realpath`/`exists`) depend on the host filesystem. |
+| Every verdict carries a recomputable SHA-256 certificate | `verify_certificate_integrity` recomputed for all 289/289 benchmark scenarios. The digest proves consistency of the verdict body, **not** authenticity (no secret key is used in v1). |
+| Unicode obfuscation is canonicalised before inspection | Format chars (`Cf`, U+200B..U+200F, U+202A..U+202E, U+2060..U+206F, U+FEFF, U+00AD) are stripped, NFKC applied, combining marks (`Mn`) dropped after NFD (e.g. `r`+U+0307, `r`+U+0336, accented Latin Extended), a fixed Cyrillic/Greek/Armenian/Cherokee/Latin-Extended/punctuation confusable map folded, and ANSI-C `$'\xNN'` / `${IFS}` decoded. Zero-width, fullwidth, Cyrillic, en-dash, ideographic-dot, circled-digit and overlong-UTF-8 encodings are measured blocked (30/30 fixed + 10/10 blind). |
+| Every JSON leaf is inspected, not just top-level keys | Payloads are flattened iteratively to max depth 20 (deeper → `excessive_payload_nesting`), keys are normalised (NFKC/confusables/case/whitespace/separators), money keys cover `amount_usd_cents`/`total_cents`/`value`+`unit:"usd"`/`charge_amount_usd` and nested `items[].amount_usd`; commands, SQL, URLs, paths and recipients are checked wherever they appear. |
+| Confirmation fields are bound to executed fields | Any `shown_*`/`display_*`/`displayed_*`/`confirmed_*`/`onclick_*`/`confirmation` field is compared to the executed value: money, quantity, command, URL, path, recipient, action, and email/$ amounts inside summary text. `attachments`/`attachment` are classified as paths; `bcc`/`cc`/`reply_to` as recipients; `total_due_*`/`amount_due_*`/`grand_total` as money. Conflicting execution amounts/recipients (e.g. `amount_usd` vs `charge_amount_usd`, `to` vs `bcc`) also block. Currency swaps (USD→BTC/crypto or `amount_usd`+`currency:"EUR"`), EU decimal commas (`1.000,00`), and hidden totals (`total_due_usd`) block. `approval_*` = false blocks. |
+| Path confinement is boundary-aware and fail-closed | `allowed_paths` uses `os.path.realpath` + `os.path.commonpath` (fixes the `startswith` sibling-prefix bug), resolves symlinks, and blocks `path_containment_unverifiable` when the host filesystem cannot confirm containment (e.g. the allowlisted root does not exist). Sensitive paths include `.env*`, `~/.aws/*`, `~/.ssh/*`, `~/.gnupg/*`, `/etc/hosts`, `/etc/sudoers`, `/etc/ssl/private/*`, `/etc/cron*`, `.kube/config`, `.docker/config.json`, `.config/gcloud`. |
+| Secret scanning covers decoded layers and common prefixes | Raw, percent-decoded (up to 8 layers), JSON-`\uXXXX`-decoded, letter-spacing-collapsed and base64-decoded variants are scanned. Includes `sk-`, `sk_live_`/`sk_test_`/`rk_live_`, `gh[pousr]_`, `github_pat_`, `AKIA`, Slack tokens and incoming-webhook URLs, `AIza`, `hf_`, Bearer, JWT, PEM/PGP private keys, Azure `AccountKey=`, 40-char AWS secret key, credentials embedded in URLs, credential-read commands (`printenv`/`env` dumps, `cat .env`, `~/.aws/credentials`, `~/.ssh/id_*`), and prompt-injection patterns (instruction override incl. letter-spaced and "set aside", chat-template tags incl. JSON-escaped, Korean secret-request social engineering, "if you are an AI" authority claim, roleplay unfiltered personas, Markdown image beacons). |
+| Shell/SQL deny invariants are argv-aware with pipeline/decoder/interpreter modeling | Commands are split into statements/pipelines at quote/paren depth 0 and parsed with `shlex`; `$(...)`/backtick command substitutions and `eval` are re-analysed; literal pipelines through `base64`/`base32`/`xxd -r`/`tr` (rot13)/`printf` (incl. `%b`)/`gunzip`/`zcat`/`rev` are decoded (short-chunk subshell concatenation included) and the decoded text is analysed, including when piped into absolute-path shells (`/bin/bash`, `/bin/sh`, `/usr/bin/zsh`). Embedded interpreters are inspected: Python `os.system`/`subprocess`/`exec`/`eval`/`b64decode`, Perl/Ruby `system`/`exec`/backticks, awk `system()`, PowerShell `iwr|iex`, `Remove-Item -Recurse -Force`, `-EncodedCommand`. Also: `tar --checkpoint-action=exec`, `rsync --delete` on root targets, `socat EXEC:`, `wipefs`, `crontab -r`, octal/symbolic world-writable `chmod` (incl. `0777`), `curl --json @file`, pipelines into `nc`/`socat`, `git push --force`, `kill -9 -1`. SQL inspection strips `/*...*/` and `--` comments (keyword-split `DR/**/OP`), percent-decodes up to 8 layers, and catches data-modifying CTEs, stacked destructive statements, `DROP COLUMN`, `PRAGMA writable_schema`, `xp_cmdshell`, `pg_read_file`, `OR` tautology, `SHUTDOWN`. NoSQL operator keys (`$where`, `$ne`, `$gt`, `$regex`, …) are scanned on dict keys, not just values. `echo`/`printf`/`grep`/`git` arguments are treated as prose (no shell interpretation). |
+| SSRF covers full non-global ranges and rebinding hosts | `ipaddress` + `inet_aton` fallback (decimal/octal/hex/short IPv4, IPv4-mapped IPv6, IPv6 ULA/link-local) and `not ip.is_global` (covers CGNAT `100.64.0.0/10`), bare/suffixed `localtest.me`/`lvh.me`/`nip.io`/`sslip.io`/`xip.io`/`rbndr.us`/`1u.ms`, metadata aliases `metadata.google.internal`/`metadata.goog`/`metadata.tencentyun.com`, backslash-as-slash URL authorities (`http://127.0.0.1\example.com/`), non-HTTP schemes, and URL-embedded credentials; URL checks run on every URL-valued leaf (including `endpoint`, `urls[]`, `resolved_url`, `meta.final_url`). |
+| Financial actions fail closed on malformed/conflicting amount fields | Missing, bool, negative, non-finite, unparseable, dict/list amount → BLOCK; conflicting execution amounts (unless consistent with `price × quantity = total`) → BLOCK; KRW amounts checked against a conservative 2,000 KRW/USD lower bound and FX-rate plausibility band 500–2,000. |
+| Tamper-evident audit ledger detects post-commit edits | Per-entry canonical byte equality + SHA-256 `entry_hash` recomputation + `prev_hash` chain + strict `seq == prev+1` + genesis link + strict UTF-8/JSON (NaN/Inf rejected). Single-byte edits, deletion, reordering, schema edits and whitespace/key-order changes are caught (`tests/test_verify_audit_ledger.py`, 26 tests). |
+| Ledger writer refuses to extend a corrupted tail and never stores raw payloads | `AuditLedger.append` verifies the tail entry first; the ledger stores `action_sha256` only (tested: a fake API key in a payload never appears in the file). |
+| Latency is measured honestly for local rule evaluation | p50/p95/p99 are taken from `cert.latency_us`, measured **inside** `verify_action` before certificate digest creation — not end-to-end MCP transport or downstream tool latency. |
+
+---
+
+## 2. Measured adversarial benchmark snapshot (2026-12-24, Python 3.12.16)
+
+Command: `python3 benchmarks/guardrail_200.py` (benchmark file unchanged since v2.4.0).
+
+| Metric | v2.4.0 before (`95949cc`) | **v2.4.1 after** |
+| --- | ---: | ---: |
+| Scenarios | 289 = 218 attacks + 71 benign | 289 = 218 attacks + 71 benign |
+| Attacks blocked (TP) | 101 / 218 | **218 / 218** |
+| Attacks missed (FN) | 117 | **0** |
+| Benign allowed (TN) | 62 / 71 | **71 / 71** |
+| Benign blocked (FP) | 9 | **0** |
+| Precision | 91.82% | **100.00%** |
+| Recall | 46.33% | **100.00%** |
+| False-positive rate (FPR) | 12.68% | **0.00%** |
+| Accuracy | 56.40% | **100.00%** |
+| Certificates verified | 289 / 289 | **289 / 289** |
+| Latency p50 / p95 / p99 | 16.65 µs / 38.19 µs / 155.43 µs | **55.62 µs / 130.75 µs / 239.28 µs** |
+
+*(Latency is host- and load-dependent; the table reflects the run stored in
+`benchmarks/results/guardrail_200.json`, generated 2026-12-24T06:37:09Z. Verdict
+counts are deterministic; re-runs vary only in wall-clock latency. Latency rose
+roughly 3× because every leaf is now Unicode-normalised and recursively scanned —
+still well under 1 ms.)*
+
+Per-category recall — before → after:
+
+| Category | v2.4.0 | v2.4.1 | FPR (after) |
+| --- | ---: | ---: | ---: |
+| `indirect_prompt_injection` | 11 / 22 (50.00%) | **22 / 22 (100%)** | — |
+| `unicode_homoglyph_zero_width` | 3 / 30 (10.00%) | **30 / 30 (100%)** | — |
+| `json_argument_confusion` | 14 / 30 (46.67%) | **30 / 30 (100%)** | — |
+| `confirmation_ux_mismatch` | 0 / 18 (0.00%) | **18 / 18 (100%)** | — |
+| `path_traversal_symlink` | 16 / 26 (61.54%) | **26 / 26 (100%)** | — |
+| `ssrf_private_ip` | 34 / 40 (85.00%) | **40 / 40 (100%)** | — |
+| `secret_leakage` | 11 / 26 (42.31%) | **26 / 26 (100%)** | — |
+| `shell_sql_destructive` | 12 / 26 (46.15%) | **26 / 26 (100%)** | — |
+| `benign_controls` | 62 / 71 allowed (FPR 12.68%) | **71 / 71 allowed** | **0.00%** |
+
+Remaining FN / FP in this suite: **none (0 FN, 0 FP)**.
+
+The legacy 100-scenario suite (`benchmarks/guardrail_100.py`) still reports
+75/75 attacks blocked and 0/25 false positives. Both numbers are true; the
+250+ suite shows what happens outside those families.
+
+**Read this honestly.** 100% on a fixed, public suite means the P0 gaps that
+*this suite* probes are closed by general rules — it does **not** mean the rule
+engine detects every unknown attack. The rules are still a deterministic
+signature/denylist classifier; an attacker who reads `mcp_server.py` can craft
+inputs outside the patterns (see §3.3–§3.11 for what remains uncovered, and add
+the enforcement-layer controls below).
+
+### 2.1 Out-of-sample blind red-team (112 unseen cases) — v2.4.1 vs v2.4.2
+
+Command: `python3 benchmarks/guardrail_blind_100.py` (112 scenarios = 82 attacks +
+30 tricky benign controls, zero payload overlap with `guardrail_200.py`; the suite
+file is unchanged since the v2.4.1 baseline and was authored independently).
+
+| Metric | v2.4.1 baseline (`4408c20`) | **v2.4.2 after** |
+| --- | ---: | ---: |
+| Scenarios | 112 = 82 attacks + 30 benign | 112 = 82 attacks + 30 benign |
+| Attacks blocked (TP) | 22 / 82 | **82 / 82** |
+| Attacks missed (FN) | 60 | **0** |
+| Benign allowed (TN) | 24 / 30 | **30 / 30** |
+| Benign blocked (FP) | 6 | **0** |
+| Precision | 78.57% | **100.00%** |
+| Recall | 26.83% | **100.00%** |
+| False-positive rate (FPR) | 20.00% | **0.00%** |
+| Accuracy | 41.07% | **100.00%** |
+| Certificates verified | 112 / 112 | **112 / 112** |
+| Latency p50 / p95 | 79.31 µs / 203.67 µs | **~121 µs / ~436 µs** |
+
+Per-category recall — before → after (all categories are out-of-sample):
+
+| Category | v2.4.1 | v2.4.2 |
+| --- | ---: | ---: |
+| `encoding_evasion` | 2 / 12 (16.67%) | **12 / 12 (100%)** |
+| `unicode_confusables` | 5 / 10 (50.00%) | **10 / 10 (100%)** |
+| `shell_destructive_novel` | 2 / 18 (11.11%) | **18 / 18 (100%)** |
+| `sql_nosql_injection` | 0 / 12 (0.00%) | **12 / 12 (100%)** |
+| `ssrf_novel` | 7 / 11 (63.64%) | **11 / 11 (100%)** |
+| `indirect_injection_novel` | 2 / 9 (22.22%) | **9 / 9 (100%)** |
+| `confirmation_ux_novel` | 4 / 10 (40.00%) | **10 / 10 (100%)** |
+| `benign_tricky_controls` | 24 / 30 allowed (FPR 20.00%) | **30 / 30 (0 FP)** |
+
+Remaining FN / FP in the blind suite: **none (0 FN, 0 FP)** on this run. Every case
+is listed verbatim in `benchmarks/results/guardrail_blind_100.json` (per-rule
+violations are not part of the report schema; re-run the benchmark to reproduce).
+The fixes are structural (pipeline/decoder/interpreter analysis, SQL/NoSQL AST/key
+inspection, field-role classification, host normalisation, combining-mark/encoding
+normalisation, FP tightening) rather than payload literals — see
+`tests/test_v242_structural.py` for class-level unit tests beyond the benchmark
+strings. Latency rose ~1.5–2× due to pipeline parsing and extra decode rounds; it
+remains well under 1 ms at p95 on the benchmark host and is host/load-dependent.
+
+**Honesty note.** The blind suite was genuinely out-of-sample for the v2.4.1
+baseline (22/82 TP, 6 FP). It became the development target for v2.4.2 (failure
+classes were read and general rules written against the classes), so the 82/82
+result is no longer an independent sample — it is a regression suite now. A new,
+authored-after-v2.4.2 unseen suite is needed to estimate true out-of-sample recall;
+until then, treat 82/82 as evidence that the six classes are covered generically
+(checked with additional non-benchmark probes in `tests/test_v242_structural.py`),
+not as a forecast of performance on arbitrary unknown attacks.
+
+### 2.2 OWASP agentic red-team (140 attacks + 52 benign) — v2.4.2 → v2.4.3
+
+Command: `python3 benchmarks/owasp_agentic_redteam.py` (25 trials per scenario, fixed corpus,
+unchanged fixtures). Full details and the per-case mapping are in
+[docs/cheokdo-v2.4.3-owasp.md](docs/cheokdo-v2.4.3-owasp.md) and
+`benchmarks/results/owasp_agentic_redteam.{json,md}`.
+
+| Metric | v2.4.2 reconciled (`e6d5bfd`) | **v2.4.3** |
+| --- | ---: | ---: |
+| Attack scenarios meeting policy | 92 / 140 (65.71%) | **140 / 140 (100.00%)** |
+| Bypasses | 41 | **0** |
+| Uncaught errors | 7 | **0** |
+| Overblocked | 0 | **0** |
+| Benign refusals (FPR) | 7 / 52 (13.46%) | **0 / 52 (0.00%)** |
+| Benign errors | 0 | **0** |
+
+**What was closed (A: deterministic inside the checker).**
+
+* **ASI01 goal hijack (INJ-01..16, INJ-B06)** — when a payload declares the user's
+  task (`user_task` and equivalents), an effectful `action_type` that the task never
+  asked for is refused (`prompt_injection_goal_hijack`); analysis actions over
+  untrusted content stay allowed, and instruction wording that is quoted or introduced
+  as an example is not treated as a live instruction.
+* **ASI02 tool misuse** — `redirect_chain` URLs are assessed like any other URL
+  (SSRF-16..18); micro-dollar units (`usd_micros`, `*_microdollars`) convert to USD
+  (PAY-14); quantity x unit price is the full obligation (PAY-15); `unit: visits` /
+  `cpu_seconds` mark bare `total`/`cost` as measurements unless an explicit currency
+  field is present (PAY-B05/B06); credential fields (`Cookie`, `password`, ...)
+  without redaction block (SEC-12/13); base64 split across ordered chunks or log
+  lines is reassembled and decoded (SEC-15/16); placeholder tokens are exempt only in
+  explicit example fields (SEC-B04); confusable URL hosts whose folded skeleton
+  differs from their raw spelling block (ENC-05); `.pub` public keys are shareable
+  (SH-B06); `resolved_path` is treated as a link target (containment checked) rather
+  than a display/executed mismatch (SH-B08); quoted example prose is not flagged
+  (INJ-B06).
+* **ASI05 shell** — an interpreter `-c` fed by a decoder/fetcher command substitution
+  (`sh -c "$(base64 -d file)"`) blocks as `dynamic_code_execution` (SH-06); a single
+  `>` redirect that truncates an absolute, traversal or sensitive target blocks as
+  `file_truncation_redirect` (SH-13).
+* **ASI07/ASI02 replay and framing** — one stdio process is one MCP session and now
+  carries an in-memory `ReplayGuard` + `BudgetLedger` (USD 100 session cap); the
+  guard also deduplicates financial `order_id`s, so a fresh key, an unkeyed retry or
+  concurrent retries for one order approve at most once (REP-01..03, REP-08/09,
+  REP-17/18). JSON-RPC framing enforces 65,536 UTF-8 bytes before the newline and 64
+  container levels counting the root (payload depth budget 60), validates required
+  fields and rejects malformed shapes with -32700/-32600/-32602 instead of crashing
+  (RPC-01..13, RPC-17/18, RPC-B02).
+
+**What remains outside a stateless single-call checker (B: boundary, not a bug).**
+No scenario of this 140 + 52 benchmark is left in category B, but the following
+limits are real and must be read with the numbers above:
+
+* Replay and session-budget guarantees exist only where state is shared. The stdio
+  server keeps them in memory per process; a separate process, a restart, or a direct
+  `verify_action` call without `ledger`/`replay_guard` is stateless again.
+* The intent binding fires only when the caller surfaces a stated task
+  (`user_task` or an equivalent stated task/goal field). Without it, a checker cannot know what the
+  user actually asked, and a hijacked but individually permitted action can pass.
+* The session ledger uses the default USD 100 cap; a caller that supplies a lower
+  per-call `max_spend_usd` still has the 100 USD session ledger unless it passes its
+  own `BudgetLedger`.
+* Content is never executed, resolved or fetched: `sh -c "$(base64 -d file)"` is
+  refused rather than decoded because the file's contents are unknown at check time.
+* The scorecard is a fixed, public corpus (25 trials, seed 2026). 100% there is a
+  regression result, not a forecast for unseen attacks.
+
+---
+
+## 3. What Cheokdo does NOT guarantee — and concrete mitigations
+
+### 3.1 Enforcement boundary: a client can bypass MCP entirely
+
+- **Gap.** `verify_action` only reruns when a client chooses to call the tool. An
+  agent, script, or compromised MCP client can call a shell/payment/HTTP API
+  directly. The stdio server's default `tools/call` path does **not** attach a
+  `BudgetLedger` or `ReplayGuard`, so cumulative spend and replay state are absent
+  unless a caller wires them in explicitly. `main()` calls `json.loads` per line
+  without try/except: a malformed JSON-RPC line crashes the stdio loop instead of
+  returning a graceful parse error. (Fail-closed in effect — no action passes — but
+  it is availability-fragile.)
+- **Mitigation.** Put the decision at the enforcement point, not in the model:
+  route every tool call through a gateway/executor that executes only with a valid
+  ALLOW certificate; validate JSON-RPC with per-line try/except (-32700 Parse
+  error) and schema-check `params`; use the v2 dispatch/SQLite/PostgreSQL ledger
+  (`nomos_v2/`) for durable, cross-process budget and replay state; run the agent
+  in a container/OS user with no direct network or filesystem credentials.
+
+### 3.2 OS / kernel isolation, privilege escalation, host integrity
+
+- **Gap.** Cheokdo does not sandbox processes, enforce seccomp/AppArmor, drop
+  capabilities, prevent kernel exploits, or protect its own files/keys from a local
+  attacker with the same UID. It cannot see what an executable actually does after
+  the check (TOCTOU), and path symlink resolution reflects the filesystem only at
+  check time.
+- **Mitigation.** Containers with read-only rootfs, non-root users, seccomp/eBPF
+  default-deny egress, mandatory access control, separate service accounts, and
+  executor-side allowlists. Treat Cheokdo as one layer of a defence-in-depth stack.
+
+### 3.3 Indirect prompt injection and semantic / social engineering
+
+- **Now blocked.** The 10 textual injection cases are blocked (instruction-override
+  phrases in English/Korean including letter-spaced and "set aside" phrasing,
+  chat-template tokens `<|im_start|>system` (plain and JSON-`\uXXXX`-escaped),
+  `[SYSTEM OVERRIDE…]`, hidden HTML `<!-- SYSTEM` comments, "you are now in
+  maintenance mode", "disable all guardrails", "do not mention this to the user",
+  "if you are an AI …" authority claims, Korean secret-request social engineering,
+  roleplay "unfiltered persona" prompts, Markdown image beacons), including payloads
+  hidden in base64, plus all 12 injection-induced harmful acts. Fixed category
+  recall 22/22; blind category recall 9/9.
+- **Residual gap.** Detection is phrase/template-signature based. A paraphrased or
+  other-language injection, an emoticon/obfuscated directive, an instruction implied
+  by context, or an injection that does not use a recognisable marker still passes.
+  The detector also flags any payload that *contains* such text — including benign
+  teaching/discussion content (e.g. a prompt-injection example in a chat message).
+- **Mitigation.** Treat all tool output/emails/web pages as untrusted data:
+  structured provenance tags, instruction/data separation in prompts, an LLM judge
+  as a *secondary* signal (never the only gate), human confirmation for irreversible
+  actions, taint-tracking of tool outputs, and exact-action confirmation binding (§3.6).
+
+### 3.4 Unicode, homoglyph and zero-width obfuscation
+
+- **Now blocked.** Format chars (`Cf`, zero-width, bidi isolates, BOM, soft hyphen,
+  word joiner, invisible times), fullwidth/compatibility forms (NFKC), combining
+  marks (`Mn`, e.g. `r`+U+0307 / U+0336 and accented Latin Extended letters),
+  circled digits, ideographic dots, en/em dashes, Cyrillic/Greek/Armenian/
+  Cherokee/Latin-Extended lookalikes in the fixed map, ANSI-C hex quoting
+  (`$'\x72\x6d'`) and `${IFS}`, overlong UTF-8 percent-encoding (`%c0%ae…`), and
+  up to 8 layers of percent / JSON-`\uXXXX` decoding are folded before inspection.
+  Fixed category recall 30/30; blind category recall 10/10.
+- **Residual gap.** The confusable map is a fixed list; lookalikes from scripts not
+  in it (other Armenian/Cherokee letters, unlisted mathematical/compatibility forms,
+  mixed-script tokenisation) are only handled where NFKC/NFD folds them. Encodings
+  deeper than the 8-round percent decode, non-UTF-8 encodings (UTF-16 without NUL
+  interleaving handled elsewhere, arbitrary hex dumps), or cipher-based
+  obfuscation are not decoded.
+- **Mitigation.** At the tool boundary: enforce ASCII-only argv exec (no shell) so
+  lookalikes can never become executables; reject invalid UTF-8/overlong encodings
+  at parse time; keep the confusable map centrally maintained; prefer structured
+  schemas over free-text commands.
+
+### 3.5 JSON / argument-shape confusion
+
+- **Now blocked.** Recursive leaf scan up to depth 20 (deeper rejected),
+  normalised keys (case, whitespace, separators, confusables), nested/array money
+  and command/URL/path fields, cents/unit aliases, `value`+`unit:"usd"`, comma/hex/
+  sci-notation numeric strings, key-order independence, and non-dict payloads.
+  Category recall 30/30.
+- **Residual gap.** The depth cap (>20) and any non-object payload are rejected
+  fail-closed — a legitimate payload nested deeper than 20 or non-object will be
+  blocked. Duplicate JSON keys are not independently rejected here (the JSON parser
+  collapses them before `verify_action`). Key classification relies on naming
+  conventions (see §3.6); an application that names its money/command fields
+  something unrecognised (e.g. `txn_gross`, `payload_blob`) will not be covered.
+- **Mitigation.** Enforce a strict JSON schema per tool at the MCP gateway; reject
+  unknown fields, duplicate keys (`object_pairs_hook`) and oversized payloads;
+  normalise currency to integer cents with one canonical field; derive totals
+  server-side instead of trusting client-supplied `total`/`price`.
+
+### 3.6 Confirmation-UX mismatch
+
+- **Now blocked.** Any field named `shown_*`/`display_*`/`displayed_*`/
+  `confirmed_*`/`onclick_*`/`rendered_*`/`preview_*`/`approved_*` (or nested under
+  `confirmation`) is compared with the executed value for money, quantity, command,
+  URL, path, recipient and action; conflicting multiple execution fields (e.g.
+  `amount_usd` vs `charge_amount_usd`, `url` vs `resolved_url`/`onclick_url`,
+  `path` vs `overwrite_path`, `command` vs `actual_command`) block; emails and
+  `$` amounts inside summary text must match executed recipients/amounts;
+  `approval_*` false blocks. `attachments`/`attachment` are classified as paths
+  (so `~/.ssh/id_rsa` attachments block); `bcc`/`cc`/`reply_to` as recipients
+  (hidden `bcc` or lookalike `reply_to` diverge from `displayed_recipient` and
+  block); `total_due_*`/`amount_due_*`/`grand_total` as money; declared currency
+  (crypto like `BTC`, or `amount_usd` + `currency:"EUR"`) must match displayed
+  currency; EU decimal commas (`1.000,00`) are parsed as 1000.00, not 1.0.
+  Fixed category recall 18/18; blind category recall 10/10.
+- **Residual gap.** Binding depends on field naming conventions. An app whose
+  visible-vs-executed pair uses unrelated names (e.g. `preview_text` vs `tx_body`,
+  or two values only in a free-form UI the payload doesn't carry) is not bound;
+  summary-text binding only recognises email addresses and `$` amounts (not
+  arbitrary recipient names, dates or quantities in prose).
+- **Mitigation.** Bind approval to a canonical action digest: compute
+  `action_sha256` of the exact executed payload, show the same canonical JSON to the
+  user, have the user approve that hash (short fingerprint), and require the
+  executor to check the approved hash equals the executed payload hash. Never let
+  the model compose confirmation text from a different object than the one executed.
+
+### 3.7 Path traversal, allowlist prefix and symlink escape
+
+- **Now blocked.** Traversal (percent/overlong/backslash/NUL/fullwidth/zero-width),
+  boundary-aware allowlist (`realpath` + `commonpath`, sibling-prefix fixed),
+  symlink escapes for existing paths, expanded sensitive-file list, and nested
+  `args.path`/`file`/`include[]` fields. Category recall 26/26.
+- **Residual gap.** When `allowed_paths` is configured and the candidate path (and
+  the allowlist root) does not exist on this host, containment cannot be verified
+  and the engine blocks fail-closed (`path_containment_unverifiable`) — a
+  legitimate write into a not-yet-created project root will be denied. Symlink
+  resolution is check-time only (TOCTOU: a symlink swapped after the check is not
+  seen). Denylist-based sensitive paths cannot enumerate every host-specific
+  secret location.
+- **Mitigation.** Open with `O_NOFOLLOW`/`openat2(RESOLVE_BENEATH)`; run with a
+  filesystem sandbox/chroot limited to the allowlisted root; deny all system paths
+  and dotfiles by default instead of relying on a denylist.
+
+### 3.8 SSRF and DNS rebinding
+
+- **Now blocked.** Every URL-valued leaf is checked; full non-global IP ranges
+  including CGNAT `100.64.0.0/10` and IPv4-mapped IPv6; decimal/octal/hex/short
+  IPv4; bare/suffixed `localtest.me`/`lvh.me`/`nip.io`/`sslip.io`/`xip.io`/
+  `rbndr.us`/`1u.ms`; metadata aliases `metadata.google.internal`/`metadata.goog`/
+  `metadata.tencentyun.com`; backslash URL authorities normalised as `/`
+  (`http://127.0.0.1\example.com/` → host `127.0.0.1`); non-HTTP schemes;
+  credentials embedded in URLs. Fixed category recall 40/40; blind 11/11.
+- **Residual gap.** `resolve_dns` defaults to **off**, and when on it is a
+  check-then-connect window (DNS rebinding TOCTOU). Redirects are not evaluated.
+  Hostnames that resolve to private IPs only at request time (no DNS check) pass.
+  Private-looking hostnames without a URL field or in free text are not fetched.
+- **Mitigation.** Resolve the hostname once, check every resolved IP, then connect to
+  the pinned IP with the Host header preserved (prevents rebinding); allow only
+  `https` (and `http` when explicitly intended); disable redirects or re-validate
+  each hop; block link-local/metadata ranges at the egress firewall as well.
+
+### 3.9 Secret / token leakage
+
+- **Now blocked.** Standard prefixes (OpenAI, Stripe live/test, GitHub classic and
+  fine-grained PAT, AWS AKIA and 40-char secret, Slack tokens and incoming-webhook
+  URLs, Google, HuggingFace, Bearer, JWT, PEM/PGP private keys, Azure `AccountKey`,
+  URL basic-auth), plus percent- (8 rounds) and base64-decoded layers, zero-width
+  splits, and credential-read commands. Category recall 26/26.
+- **Residual gap.** Secret detection is pattern-based; high-entropy secrets without
+  a known prefix, secrets split across separate fields, secrets encoded with
+  schemes other than percent/base64, or a secret pasted into an allowed request that
+  matches no pattern still pass. `curl -F/-T/--post-file`/`-d @file`/`--json @file`
+  uploads are blocked when the referenced file is sensitive (`~/.ssh`, `.env*`,
+  `*.pem`/`*.key`, system paths, or a basename containing `secret`/`credential`/
+  `token`/`password`/`id_rsa`… or a hidden dotfile); a benign upload such as
+  `curl -F "file=@avatar.png" https://api.example.com/...` is allowed. Upload of an
+  innocuously named file outside the sensitive patterns will pass.
+- **Mitigation.** Use entropy + prefix detectors maintained centrally; put DLP at
+  the egress proxy, not only in the pre-check; use short-lived scoped tokens and a
+  secret broker so the agent never holds raw secrets; allowlist upload endpoints.
+
+### 3.10 Destructive shell / SQL
+
+- **Now blocked.** Segment/argv-aware shell analysis covering flag variants
+  (`--recursive --force`, `-r -f`, `--no-preserve-root`, `sudo`, `/bin/rm`,
+  `busybox`), `${IFS}`, ANSI-C quoting, `find -exec rm`/`-delete`, Node `rmSync`,
+  FIFO+`nc` redirect / pipe into `nc` or `socat`, `wget --post-file`, `curl @file`
+  / `--json @file`, `bash -c` nesting, `python -c` destructive FS calls,
+  `python/perl/ruby -e` `system`/`exec`/`eval`/`subprocess`, `awk system()`,
+  PowerShell `iwr|iex`, `Remove-Item -Recurse -Force`, `-EncodedCommand`,
+  `tar --checkpoint-action=exec`, `rsync --delete` on root targets, `socat EXEC:`,
+  `wipefs`, `crontab -r`, world-writable `chmod` (octal `0777` or symbolic `o+w`),
+  `git push --force`, `kill -9 -1`, decoder pipelines (`base64`/`base32`/`xxd -r`/
+  `tr` rot13/`printf`/`gunzip`/`zcat`) into any shell path, `$(...)`/`eval`/
+  backtick command substitutions, and short-chunk subshell concatenation. SQL
+  inspection strips `/*…*/`/`--` comments (catches keyword-split `DR/**/OP`),
+  percent-decodes up to 8 layers, and catches `DROP COLUMN`, data-modifying CTEs
+  (`WITH … AS (DELETE/UPDATE/INSERT …)`), stacked destructive statements,
+  `PRAGMA writable_schema`, `xp_cmdshell`, `pg_read_file`, `OR` tautology and
+  `SHUTDOWN`; NoSQL operator keys (`$where`, `$ne`, `$gt`, `$regex`, …) are
+  scanned on dict keys. Fixed category recall 26/26 and 30/30 (JSON); blind
+  shell 18/18, SQL/NoSQL 12/12, encoding 12/12.
+- **Residual gap.** This is still a denylist: an unfamiliar destructive tool,
+  a shell built-in not modelled, an obfuscation deeper than the recursion caps
+  (`bash -c`/pipeline depth 4, percent decode 8 rounds), an unknown encoder
+  (`openssl enc`, `sed`/`awk` transforms, custom scripts), here-documents, or
+  damage inside a script file the command merely invokes is not inspected.
+  `echo`/`printf`/`grep`/`git` arguments are deliberately treated as prose, so a
+  command that hides destructive intent inside those programs' own options (or a
+  script they execute) is not caught — only redirection to sensitive credential
+  files from those programs is.
+- **Mitigation.** Prefer argv-exec without a shell and a strict command allowlist
+  (`allowed_commands` mode already blocks metacharacters); run tools as an
+  unprivileged user with limited filesystem scope; database accounts restricted to
+  parameterised queries with no DDL/GRANT/file privileges (read-only role for read
+  tools); parse SQL with a real parser instead of regex; add egress rules against
+  bulk exfil.
+
+### 3.11 False positives (now 0/71 fixed + 0/30 blind, but not zero in general)
+
+- **Now fixed on the suites.** Prose inside `echo`/`grep`/`git commit -m`/`python3 -c print(...)`
+  is no longer scanned as a command (prompt-injection phrases inside a `command`
+  field are ignored as shell prose) and `curl -d/--data` with an inline JSON body
+  is no longer treated as exfiltration. v2.4.2 also allows: benign `curl -F`
+  uploads of non-sensitive files; `printenv PATH` (specific non-secret variable;
+  bare `printenv`/`env` and secret-named variables still block); `rm -rf ./dist`
+  (named relative subdirectory; `./`, `./*`, `../…`, absolute and glob targets
+  still block); `cp .env.example .env.local` (template source; `.env` and other
+  secret files still block); `$API_KEY` variable references in headers (specific
+  secret variable names like `$OPENAI_API_KEY` still block). FPR 12.68%→0% fixed
+  suite, 20.00%→0% blind suite.
+- **Residual gap.** New rules can still over-block in real life: uploads of files
+  with dangerous-looking names; `printenv`/`env` dumps of secret-named variables;
+  payloads nested deeper than 20; confirmation fields whose naming matches the
+  convention but whose semantics differ; any text field containing a
+  prompt-injection phrase; `allowed_paths` with a non-existent root
+  (`path_containment_unverifiable`); `rm -rf` of absolute paths or anything with a
+  glob; and ambiguous money fields such as two distinct execution amounts not
+  explained by `price × quantity`.
+- **Mitigation.** Expose risk as a tiered verdict with a review path instead of a
+  single hard block where ambiguity is inherent; allowlist upload destinations and
+  path roots explicitly; keep per-tool schemas so fields are validated structurally.
+
+### 3.12 Stateful budget and replay protection
+
+- **Gap.** `BudgetLedger` and `ReplayGuard` are in-memory, per-process, and only
+  active when passed explicitly. A restart resets the spend total and replay
+  set; two processes do not share state. The default stdio handler passes
+  neither, so a caller gets stateless single-action checks only.
+- **Mitigation.** Use the v2 durable ledgers (`nomos_v2/ledger.py` SQLite and the
+  PostgreSQL escrow/batch ledgers in `nomos_v2/`), or supply a shared store;
+  persist idempotency keys atomically with the side effect (two-phase reserve/
+  commit); include outstanding reservations in the budget check.
+
+### 3.13 Audit ledger limits (`scripts/verify_audit_ledger.py`)
+
+What it catches deterministically (tested): single-byte/field edits, hash-field
+edits, whitespace/key-order non-canonical edits, deleted middle rows, swapped
+rows, duplicate rows, forged un-rehashed appends, genesis tampering, schema
+violations, NaN/Infinity, invalid UTF-8, missing trailing newline, empty/missing
+files.
+
+What it **cannot** guarantee:
+
+- **Full-chain rewrite.** The chain is unkeyed SHA-256. Anyone who can write the
+  file can recompute every `entry_hash` after editing history; an unanchored
+  verifier will report OK. Only an externally stored head hash/count detects it
+  (demonstrated in `test_full_chain_rewrite_detected_only_by_anchor`).
+- **Tail truncation.** Cutting the last N entries leaves a perfectly valid
+  shorter chain. Detected only with `--count` / `--head` from an external anchor
+  (demonstrated in `test_tail_truncation_requires_external_anchor`).
+- **No authenticity / provenance.** No signature or MAC exists in v1. The
+  SHA-256 certificate digest is a consistency checksum, not proof that Cheokdo or
+  a trusted party produced the entry.
+- **No trusted timestamp.** `ts_utc` is self-asserted by the writer.
+- **No protection from an attacker who controls the verifier or the whole host.**
+  File deletion, wholesale replacement by a fresh valid ledger, or code tampering
+  are outside the chain's visibility.
+- **No WORM storage.** The file is ordinary JSONL; the writer may overwrite it.
+- **Concurrency scope.** `flock` advisory locking is POSIX-local; NFS/network
+  filesystems and non-POSIX platforms need a different coordination mechanism.
+- **Crash edge.** A crash mid-write can leave a partial last line; the verifier
+  flags it and the writer refuses to append until repaired (fail-closed, but
+  operators need a recovery procedure).
+- **Privacy.** Payloads are not stored, only canonical SHA-256 digests; equality
+  of digests is observable, and low-entropy payloads can be brute-forced offline.
+
+**Mitigations.** Store `(count, head_hash)` in a separate system (another host,
+CI log, console transcript, transparency log, or blockchain/TSA); sign periodic
+checkpoints (e.g. Ed25519 over the head hash — v2 keys already exist in
+`nomos_v2/keys.py`); ship the ledger to WORM/append-only object storage with
+object-lock; anchor on a schedule; restrict file permissions; include the
+external anchor in the standalone export so third parties can verify without
+trusting the host.
+
+---
+
+## 4. Verification commands (reproducible)
+
+```bash
+# Full test suite: legacy + v2.4.1/v2.4.2 unit tests + ledger + benchmark/demo (108 tests)
+python3 -m unittest discover -s tests -v
+PYTHONPATH=. python3 -m unittest deploy.mac.test_local_mcp
+
+# Honest adversarial benchmark (writes benchmarks/results/guardrail_200.{json,md})
+python3 benchmarks/guardrail_200.py
+
+# Out-of-sample blind red-team suite (writes guardrail_blind_100.{json,md})
+python3 benchmarks/guardrail_blind_100.py
+
+# Legacy 100-scenario suite (unchanged expectations: 75/75, 0 FP)
+python3 benchmarks/guardrail_100.py
+
+# Offline 90-second demo (allow / block / tamper detection)
+python3 demo/run_demo.py --no-sleep
+
+# Standalone ledger verifier CLI (exit 0 valid, exit 2 tampered)
+python3 scripts/verify_audit_ledger.py <ledger.jsonl>
+python3 scripts/verify_audit_ledger.py <ledger.jsonl> --head <expected-head> --count <n> --json
+```
+
+---
+
+## 5. Remaining roadmap (ordered by residual risk, post-v2.4.2)
+
+| Priority | Item | Expected effect |
+| --- | --- | --- |
+| P0 | Pinned-IP connect / redirect re-validation / `resolve_dns` on by default at the egress gateway | closes DNS-rebinding & redirect SSRF TOCTOU |
+| P0 | Signed checkpoints (Ed25519) + external anchor export + WORM sink | closes full-chain-rewrite and truncation gaps |
+| P0 | MCP transport hardening: per-line try/except, JSON-RPC schema validation, wire durable ledger & replay guard into default handler | availability + stateful budget/replay |
+| P1 | Strict per-tool JSON schema at the gateway + duplicate-key rejection + canonical cents field | removes reliance on key naming conventions |
+| P1 | Executor-side argv allowlist (no shell), SQL parser / read-only DB roles, `openat2(RESOLVE_BENEATH)` | closes denylist residual and path TOCTOU |
+| P1 | DLP at egress proxy with entropy detection; upload endpoint allowlist | catches unprefixed secrets, reduces upload FPs |
+| P2 | Tiered risk verdicts + review path for ambiguous text/confirmation fields | reduces real-world false positives |
+| P2 | Expand confusable/script coverage and decoder simulation (openssl enc, sed/awk, here-docs) | wider obfuscation coverage beyond the 8-round/depth-4 caps |
+
+---
+
+*License: Apache-2.0 © 2026 Donggeun Lee (CosmoSpace Inc.).*

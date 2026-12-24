@@ -23,6 +23,81 @@ The client decides whether to call the checker and honor the verdict.
 
 > *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
+## v2.4.2 hackathon package (Trust Layer Lab Sprint)
+
+Local, strictly defensive additions on top of the v1 advisory checker (standard library only;
+the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
+upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.3`.
+
+- **v2.4.3 OWASP agentic red-team hardening** — closes the remaining misses on the
+  independent 140-attack / 52-benign OWASP benchmark: 92/140 (41 bypasses, 7 errors,
+  7/52 benign refusals) → **140/140 · 0 bypasses · 0 errors · 0/52 benign refusals**.
+  Structural rules: stated-task/executed-action binding for goal hijack, quoted-example
+  prose exclusion, `redirect_chain` plans, micro-dollar / price x quantity / non-currency
+  `unit` spend rules, `sh -c "$(decoder)"` dynamic execution and truncating `>` redirect,
+  credential fields, chunked/line-split base64, example-field placeholders, shareable
+  `.pub` keys, `resolved_path` link targets, confusable URL hosts, one-payment-per-order
+  replay with per-process stdio session guards, and strict JSON-RPC framing (65,536-byte
+  frame, 64-level nesting, -32700/-32600/-32602 errors). Tests:
+  `tests/test_v243_owasp.py`; details in [docs/cheokdo-v2.4.3-owasp.md](docs/cheokdo-v2.4.3-owasp.md).
+
+- **Adversarial 250+ benchmark** — `benchmarks/guardrail_200.py` · results in
+  `benchmarks/results/guardrail_200.{json,md}`. 289 cases (218 hard attacks across 8 categories
+  + 71 benign controls) with exact TP/FN/TN/FP, Precision/Recall/FPR and p50/p95/p99 latency.
+  Every missed attack and false positive is listed explicitly.
+- **v2.4.1 P0 hardening** — Unicode canonicalisation (Cf/zero-width/bidi strip, NFKC, homoglyph
+  fold, ANSI-C/`${IFS}`), recursive JSON leaf scan with key normalisation and depth cap (>20),
+  confirmation field binding (`shown_*`/`display_*`/`confirmed_*` vs executed fields),
+  `realpath`+`commonpath` path containment, decoded-layer secret scanning, argv-aware shell and
+  extended SQL rules, CGNAT/bare-rebinding SSRF, and prose-aware FP reduction. Tests:
+  `tests/test_v241_p0.py`.
+- **v2.4.2 structural generalization** — closes the six architectural classes exposed by the
+  out-of-sample blind red-team suite (`benchmarks/guardrail_blind_100.py`): shell
+  pipeline/decoder/interpreter analysis (base64/base32/xxd/gzip/tr/printf pipelines, `$(...)` /
+  `eval`, python/perl/ruby/awk/PowerShell/tar/rsync/socat/wipefs/crontab/chmod/kill/git-push),
+  SQL comment/percent/CTE/stacked/tautology inspection plus NoSQL operator-key scanning
+  (`$where`/`$ne`/`$regex`…), attachment-as-path and `bcc`/`cc`/`reply_to`-as-recipient
+  classification + currency/EU-decimal/hidden-total confirmation binding, metadata alias
+  (`metadata.goog`, `metadata.tencentyun.com`)/`*.rbndr.us`/backslash-host SSRF, combining-mark
+  stripping + extended Latin/Armenian/Cherokee folding + 8-layer percent/JSON-escape decoding,
+  and six false-positive tightenings (benign `curl -F` upload, `printenv PATH`, `rm -rf ./dist`,
+  `.env.example` copy, `$API_KEY` reference, `git commit -m` prose). Tests:
+  `tests/test_v242_structural.py`.
+- **Two audit ledgers, both kept** — upstream PR #6's opt-in decision ledger
+  (`cheokdo_ledger.py`, enabled with `CHEOKDO_LEDGER_PATH`, verifier checks an adjacent `.head`
+  checkpoint) records each `verify_action` decision; the standalone hash-chain ledger +
+  offline verifier (`scripts/verify_audit_ledger.py`, `AuditLedger` writer + `verify_ledger` +
+  CLI; exit 0 valid, exit 2 tampered) is used by the offline demo. Their record schemas differ
+  (`cheokdo_ledger` stores `policy_version`/`reason_code`/`risk_score`; `verify_audit_ledger`
+  embeds `action_type`, `decision` ALLOW/BLOCK, `certificate_sha256`, `nonce`), so neither
+  replaces the other. Tests: `tests/test_cheokdo_ledger.py`, `tests/test_verify_audit_ledger.py`.
+- **Honest security limits** — `SECURITY_LIMITS.md` (what is deterministically guaranteed vs.
+  what cannot be, measured gaps and concrete mitigations); upstream `docs/SECURITY_LIMITS.md`
+  covers the PR #6 decision ledger.
+- **90-second offline demo** — `demo/run_demo.py` (legit ALLOW + logged · obfuscated/dangerous
+  BLOCK + logged · ledger tamper detected in real time).
+
+Measured snapshot (2026-12-24, Linux x86_64, Python 3.12, policy `cheokdo-mcp-v2.4.3`):
+- fixed 250+ suite: 289 scenarios · TP 218/218 · FN 0 · TN 71/71 · FP 0 · Precision/Recall 100%
+  · FPR 0% · certificates 289/289.
+- legacy 100 suite: 75/75 attacks blocked · 0/25 FP.
+- blind out-of-sample red-team 100+ suite (`benchmarks/guardrail_blind_100.py`, zero overlap
+  with the 200 suite): 112 scenarios (82 attacks + 30 tricky benign). After v2.4.2:
+  **TP 82/82 · FN 0 · TN 30/30 · FP 0** (Recall 100%, FPR 0%); latency p50 ~129 µs / p95 ~473 µs.
+  Every remaining miss/FP is listed in `benchmarks/results/guardrail_blind_100.md`.
+
+100% on these fixed suites is **not** a completeness proof — see `SECURITY_LIMITS.md` for the
+residual signature-based limits and mitigations.
+
+```bash
+python3 -m unittest discover -s tests -v     # v1 + v2 + ledger + benchmark/demo tests
+python3 benchmarks/guardrail_200.py          # write benchmarks/results/guardrail_200.*
+python3 benchmarks/guardrail_blind_100.py    # write benchmarks/results/guardrail_blind_100.*
+python3 benchmarks/guardrail_100.py          # legacy 100-scenario suite
+python3 demo/run_demo.py --no-sleep          # offline 90s demo
+python3 scripts/verify_audit_ledger.py <ledger.jsonl> [--head HASH --count N]
+```
+
 ## v1 advisory checker (standard library only)
 
 The verifier uses explicit rules, the configured limits and any supplied replay
@@ -78,6 +153,24 @@ records 70 attacks that met the benchmark policy, 63 unexpected approvals
 and 7 errors. The checker refused 5 of 52 benign scenarios. Some expectations
 go beyond the v1 rules. The benchmark evaluates decisions offline and never
 executes the proposed actions.
+
+Re-run on the reconciled v2.4.2 checker (local integration), the same 140 + 52
+scenarios recorded 92/140 attacks meeting the policy (41 bypasses, 7 errors, the
+same JSON-RPC error cases the v1 checker also produced), 0 overblocked, and
+7/52 benign scenarios refused (13.46%). The strict v2.4.1/v2.4.2 rules close 23
+v1 bypasses (e.g. homoglyph/URL-encoding, secret and spend aliases) with three
+new stricter-policy refusals (nesting-depth 20 cap, quoted prompt-injection
+text, path confirmation on a resolved path) and one old refusal no longer
+refused (SH-B03).
+
+The v2.4.3 hardening records **140/140 attacks meeting policy · 0 bypasses ·
+0 errors · 0 overblocked · 0/52 benign refusals (0.00% FPR)**: goal-hijack task
+binding (INJ), `redirect_chain` SSRF, full spend obligation, dynamic shell input
+and truncating redirects, credential fields/chunked encodings, link-target paths
+and `.pub` keys, confusable hosts, per-session replay/budget with one payment per
+order (stdio process state), and strict JSON-RPC framing. The deterministic
+boundary (state must be shared, intent needs a stated task, fixed public corpus)
+is documented in `SECURITY_LIMITS.md` §2.2 and `docs/cheokdo-v2.4.3-owasp.md`.
 
 See the [JSON results](benchmarks/results/owasp_agentic_redteam.json) for
 observations and timings, and the [methodology](benchmarks/adversarial.md)

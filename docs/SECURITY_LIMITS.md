@@ -12,7 +12,9 @@ over what the client executes afterward.
 | Intent and composition | Prompt injection can influence which actions the agent proposes. Several individually allowed operations can have a harmful combined effect. The checker cannot infer authorization or business intent. |
 | Shell, SQL and secrets | Pattern checks cover selected fields and known representations. A permitted program can have unsafe arguments or side effects. Unrecognized formats and secrets can pass, and matching legitimate data can trigger a denial. |
 | Files and networks | A path prefix check cannot resolve filesystem aliases or prevent changes between checking and opening. URL checks cannot pin the eventual connection, follow every redirect or enforce network policy. DNS resolution is off by default. |
-| Spending and replay | The v1 stdio caller supplies the per-action limit. It can choose another limit. The optional Python budget and replay guards are in memory, apply only when supplied and shared, and reset on restart. A missing or different key evades duplicate detection. Floating-point amounts have rounding limits. |
+| Spending and replay | The per-action limit is supplied by the caller. Since v2.4.3 the stdio server keeps one in-memory `BudgetLedger` (USD 100 session cap) and `ReplayGuard` (idempotency_key/nonce plus financial `order_id`) per process: one stdio process is one session, and these reset on restart or when a new process is started. Direct `verify_action` callers remain stateless unless they pass `ledger`/`replay_guard` themselves. A caller can still choose another per-call limit, and floating-point amounts have rounding limits. |
+| Transport framing | From v2.4.3 a frame over 65,536 UTF-8 bytes before the newline or deeper than 64 container levels (counting the request as level 1) is rejected with a JSON-RPC error instead of being processed. Malformed JSON (-32700), invalid request shapes (-32600) and missing or wrongly typed tool arguments (-32602) are rejected before verification. Oversized input is not parsed. |
+| Confusable hosts and stated intent | A URL whose hostname changes under Unicode/confusable folding (e.g. Cyrillic lookalikes) is refused. When a payload declares the user's task (`user_task` and equivalents), an effectful action the task never asked for is refused; without such a field the checker cannot know the user's intent. |
 | Availability | The checker cannot prevent process termination, storage exhaustion, lock contention or loss of a response. A caller must treat errors, timeouts and missing responses as failures to authorize. |
 
 Enforce permissions and limits at the actual execution boundary. Use a trusted
@@ -22,9 +24,9 @@ has its own state and threat model. Enabling this log does not activate v2.
 
 The [offline scorecard](../benchmarks/results/owasp_agentic_redteam.md) records
 unexpected approvals, errors and false positives on the fixed benchmark.
-Some malformed frames can terminate the stdio process before it issues a
-decision. Reject the pending action on EOF or timeout. An absent log entry
-cannot establish that a request was never sent.
+Since v2.4.3 the stdio loop answers malformed frames with JSON-RPC errors
+instead of terminating; a caller must still reject the pending action on EOF
+or timeout. An absent log entry cannot establish that a request was never sent.
 
 ## What gets recorded
 

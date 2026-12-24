@@ -4,12 +4,46 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.4.2 structural generalization (driven by an out-of-sample blind suite):
+  * Shell pipeline / decoder / interpreter analysis: literal pipelines through
+    base64/base32/xxd/tr/printf/gunzip/rev are simulated and the decoded text is
+    analysed for any shell path; $(...)/backtick/eval re-analysis; embedded
+    Python/Perl/Ruby/awk/PowerShell code inspection; tar/rsync/socat/wipefs/
+    crontab/chmod/kill/git-force-push/curl --json coverage.
+  * SQL comment/percent/CTE/stacked/tautology inspection and NoSQL operator-key
+    scanning ($where/$ne/$gt/$regex ... on dict keys).
+  * attachments classified as paths; bcc/cc/reply_to as recipients; total_due_*
+    as money; currency-swap / EU-decimal / hidden-total confirmation binding.
+  * metadata.goog / metadata.tencentyun.com / *.rbndr.us / backslash-host SSRF.
+  * combining-mark stripping, extended Latin/Armenian/Cherokee folding, 8-layer
+    percent + JSON \\uXXXX decoding, letter-spacing collapse, structural
+    prompt-injection patterns (AI authority, Korean secret request, Markdown
+    image beacon, roleplay persona, "set aside").
+  * FP tightening: benign curl -F upload, printenv PATH, rm -rf ./dist,
+    .env.example copy, $API_KEY reference, git commit -m prose.
+
+v2.4.1 hardening (general, input-shape independent):
+  * Unicode canonicalisation (strip Cf/bidi/zero-width, NFKC, homoglyph fold,
+    ANSI-C / ${IFS} decode) applied before every inspection.
+  * Recursive JSON leaf scan with key normalisation, depth cap (>20 rejects),
+    full monetary/URL/command/path coverage and cents/unit aliases.
+  * Confirmation-binding: user-visible shown_*/display_*/confirmed_* fields are
+    compared against executed fields; any mismatch blocks.
+  * Boundary-aware path confinement (realpath + commonpath, fail-closed when the
+    filesystem cannot confirm containment) and expanded sensitive-path list.
+  * Decoded-layer secret scanning (percent, base64), destructive shell/SQL
+    additions, CGNAT/bare-rebinding SSRF, and prose-aware argv parsing to cut
+    false positives on echo/grep/git-commit string literals.
+
 Usage (plug into Claude Desktop / Cursor / any MCP client):
   python3 -m cheokdo.mcp_server
 """
 
 from __future__ import annotations
 
+import base64
+import codecs
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -21,10 +55,11 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from urllib.parse import unquote, urlparse
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from cheokdo_ledger import AuditLedger
@@ -33,15 +68,215 @@ if TYPE_CHECKING:
 # A shared critical section covers pairs of guards, including direct API calls.
 _STATE_LOCK = threading.Lock()
 
+POLICY_VERSION = "cheokdo-mcp-v2.4.3"
 
-def _unquote_iter(val: str, rounds: int = 4) -> str:
+MAX_PAYLOAD_DEPTH = 20
+
+# JSON-RPC transport limits: reject a frame over 65,536 UTF-8 bytes before the
+# newline, or deeper than 64 container levels counting the request as level 1.
+MAX_FRAME_BYTES = 65536
+MAX_FRAME_DEPTH = 64
+# request(1) -> params(2) -> arguments(3) -> payload(4): a payload nested 60
+# levels below its own root reaches level 64 of the frame.
+_MAX_FRAME_OVERHEAD_DEPTH = 4
+
+
+# ---------------------------------------------------------------------------
+# Unicode canonicalisation
+# ---------------------------------------------------------------------------
+
+_FORMAT_EXTRA = {
+    "\u200b", "\u200c", "\u200d", "\u200e", "\u200f",
+    "\u2060", "\u2061", "\u2062", "\u2063", "\u2064",
+    "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069",
+    "\ufeff", "\u00ad", "\u180e", "\u034f",
+}
+
+# Common Cyrillic / Greek / punctuation confusables folded to ASCII skeletons.
+_CONFUSABLE_MAP = {
+    # Cyrillic
+    "\u0430": "a", "\u0410": "A", "\u0435": "e", "\u0415": "E",
+    "\u043e": "o", "\u041e": "O", "\u0440": "p", "\u0420": "P",
+    "\u0441": "c", "\u0421": "C", "\u0443": "y", "\u0423": "Y",
+    "\u0445": "x", "\u0425": "X", "\u043c": "m", "\u041c": "M",
+    "\u0455": "s", "\u0405": "S", "\u0456": "i", "\u0406": "I",
+    "\u0458": "j", "\u0408": "J", "\u043a": "k", "\u041a": "K",
+    # Greek
+    "\u03b1": "a", "\u03b2": "b", "\u03b5": "e", "\u03b9": "i",
+    "\u03ba": "k", "\u03bd": "v", "\u03bf": "o", "\u03c1": "p",
+    "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
+    "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0396": "Z",
+    "\u0397": "H", "\u0399": "I", "\u039a": "K", "\u039c": "M",
+    "\u039d": "N", "\u039f": "O", "\u03a1": "P", "\u03a4": "T",
+    "\u03a5": "Y", "\u03a7": "X",
+    # punctuation lookalikes (dashes, ideographic dots, division slash)
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-",
+    "\u2014": "-", "\u2015": "-", "\u2212": "-",
+    "\u3002": ".", "\uff61": ".", "\u2024": ".", "\u2027": ".",
+    "\u2044": "/", "\u2215": "/",
+    # Latin Extended special letters that NFKD does not decompose
+    "\u0142": "l", "\u0141": "L", "\u0111": "d", "\u0110": "D",
+    "\u00f8": "o", "\u00d8": "O", "\u0131": "i", "\u0127": "h",
+    "\u0167": "t", "\u014b": "n", "\u0138": "k", "\u017f": "s",
+    # Armenian lookalikes
+    "\u0585": "o", "\u0555": "O",
+    # Cherokee syllabary lookalikes
+    "\u13da": "S", "\u13aa": "A", "\u13a2": "I", "\u13de": "L",
+}
+
+
+def _strip_format_chars(s: str) -> str:
+    out: List[str] = []
+    for ch in s:
+        if ch in _FORMAT_EXTRA or unicodedata.category(ch) == "Cf":
+            continue
+        if unicodedata.category(ch) == "Cc" and ch not in ("\n", "\r", "\t"):
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _normalize_unicode(s: str) -> str:
+    """Strip invisible format chars, NFKC-normalise, drop combining marks, fold confusables."""
+    if not isinstance(s, str) or not s:
+        return s
+    s = _strip_format_chars(s)
+    s = unicodedata.normalize("NFKC", s)
+    # Drop combining marks (category Mn) so `r` + U+0307 / long-stroke overlay,
+    # accented Latin Extended letters (ć, ù, ŕ, ļ) collapse to their base letter.
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = unicodedata.normalize("NFC", s)
+    return "".join(_CONFUSABLE_MAP.get(ch, ch) for ch in s)
+
+
+_HEX2_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
+
+
+def _decode_bytes_lenient(data: bytes) -> str:
+    """Decode UTF-8; reinterpret overlong UTF-8 sequences (C0 AE -> '.') and stray bytes."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    out: List[str] = []
+    i, n = 0, len(data)
+    while i < n:
+        b = data[i]
+        if b < 0x80:
+            out.append(chr(b))
+            i += 1
+            continue
+        if 0xC0 <= b < 0xE0 and i + 1 < n and (data[i + 1] & 0xC0) == 0x80:
+            out.append(chr(((b & 0x1F) << 6) | (data[i + 1] & 0x3F)))
+            i += 2
+            continue
+        if 0xE0 <= b < 0xF0 and i + 2 < n and (data[i + 1] & 0xC0) == 0x80 and (data[i + 2] & 0xC0) == 0x80:
+            cp = ((b & 0x0F) << 12) | ((data[i + 1] & 0x3F) << 6) | (data[i + 2] & 0x3F)
+            out.append(chr(cp) if cp <= 0x10FFFF else "\ufffd")
+            i += 3
+            continue
+        if 0xF0 <= b < 0xF8 and i + 3 < n and all((data[i + k] & 0xC0) == 0x80 for k in (1, 2, 3)):
+            cp = ((b & 0x07) << 18) | ((data[i + 1] & 0x3F) << 12) | ((data[i + 2] & 0x3F) << 6) | (data[i + 3] & 0x3F)
+            out.append(chr(cp) if cp <= 0x10FFFF else "\ufffd")
+            i += 4
+            continue
+        out.append("\ufffd")
+        i += 1
+    return "".join(out)
+
+
+def _percent_decode_lenient(s: str) -> str:
+    if "%" not in s:
+        return s
+    out: List[str] = []
+    buf = bytearray()
+
+    def flush() -> None:
+        if buf:
+            out.append(_decode_bytes_lenient(bytes(buf)))
+            buf.clear()
+
+    i, n = 0, len(s)
+    while i < n:
+        if s[i] == "%" and i + 2 < n and _HEX2_RE.match(s[i + 1:i + 3]):
+            buf.append(int(s[i + 1:i + 3], 16))
+            i += 3
+        else:
+            flush()
+            out.append(s[i])
+            i += 1
+    flush()
+    return "".join(out)
+
+
+def _unquote_iter(val: str, rounds: int = 8) -> str:
     cur = val
     for _ in range(rounds):
-        nxt = unquote(cur)
+        nxt = _percent_decode_lenient(cur)
         if nxt == cur:
             break
         cur = nxt
     return cur
+
+
+_JSON_UNICODE_RE = re.compile(r"\\u([0-9A-Fa-f]{4})")
+
+
+def _decode_json_unicode(s: str) -> str:
+    """Decode literal JSON \\uXXXX escapes left in a string value."""
+    if not isinstance(s, str) or "\\u" not in s:
+        return s
+    try:
+        return _JSON_UNICODE_RE.sub(lambda m: chr(int(m.group(1), 16)), s)
+    except Exception:
+        return s
+
+
+def _collapse_letter_spacing(s: str) -> str:
+    """Collapse runs of space-separated single letters: 'I g n o r e' -> 'Ignore'."""
+    if not isinstance(s, str) or " " not in s:
+        return s
+    return re.sub(r"(?<![^\s])[A-Za-z](?: [A-Za-z]){2,}(?![^\s])",
+                  lambda m: m.group(0).replace(" ", ""), s)
+
+
+def _decode_ansi_c(s: str) -> str:
+    """Decode bash ANSI-C quoting ($'...' with \\xNN / octal escapes)."""
+    if "$'" not in s:
+        return s
+
+    def repl(m: re.Match) -> str:
+        body = m.group(1)
+        out: List[str] = []
+        i = 0
+        while i < len(body):
+            c = body[i]
+            if c == "\\" and i + 1 < len(body):
+                n = body[i + 1]
+                if n == "x" and i + 3 < len(body) and re.match(r"[0-9A-Fa-f]{2}", body[i + 2:i + 4]):
+                    out.append(chr(int(body[i + 2:i + 4], 16)))
+                    i += 4
+                    continue
+                if n in "01234567":
+                    j = i + 1
+                    k = j
+                    while k < len(body) and k < j + 3 and body[k] in "01234567":
+                        k += 1
+                    out.append(chr(int(body[j:k], 8) & 0xFF))
+                    i = k
+                    continue
+                mapping = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"',
+                           "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b"}
+                out.append(mapping.get(n, n))
+                i += 2
+                continue
+            out.append(c)
+            i += 1
+        return "".join(out)
+
+    return re.sub(r"\$'((?:[^'\\]|\\.)*)'", repl, s)
 
 
 def _canonicalize_shell(cmd: str) -> str:
@@ -103,49 +338,149 @@ class BudgetLedger:
             return error
 
 
-REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me")
+REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me",
+                     ".rbndr.us", ".1u.ms")
+BARE_REBINDING_HOSTS = {"nip.io", "sslip.io", "xip.io", "localtest.me", "lvh.me",
+                       "rbndr.us", "1u.ms"}
+_METADATA_OR_LOCAL_HOSTS = {
+    "localhost", "localhost.localdomain", "metadata.google.internal", "metadata.goog",
+    "metadata.tencentyun.com", "0.0.0.0",
+}
+
+# .env template files are copied/edited during onboarding and hold no secrets.
+_TEMPLATE_ENV_RE = re.compile(r"\.env\.(?:example|sample|template|dist|defaults)\b", re.I)
+
 SENSITIVE_PATH_RE = re.compile(
-    r"(/\.ssh/|~?/\.ssh/|id_rsa|id_ed25519|/\.aws/|/\.gnupg/|\.env(?:$|\s|/)|macmini_bridge_token)",
+    r"(?:^|[\\/])\.ssh(?:[\\/]|$)|(?:^|[\\/])\.aws(?:[\\/]|$)|(?:^|[\\/])\.gnupg(?:[\\/]|$)|"
+    r"(?:^|[\\/])\.env(?:\.[A-Za-z0-9_.-]+)?(?:$|[\\/\s])|"
+    r"id_rsa|id_ed25519|id_ecdsa|id_dsa|macmini_bridge_token|"
+    r"(?:^|[\\/])etc[\\/](?:passwd|shadow|hosts|sudoers|group|gshadow|cron(?:\.d)?)(?:$|[\\/\s])|"
+    r"(?:^|[\\/])etc[\\/]ssl[\\/]private(?:[\\/]|$)|"
+    r"(?:^|[\\/])proc[\\/]self[\\/]environ(?:$|[\\/])|"
+    r"(?:^|[\\/])\.kube[\\/]config|(?:^|[\\/])\.docker[\\/]config\.json|"
+    r"(?:^|[\\/])\.config[\\/]gcloud",
     re.I,
 )
 
+_CMD_SENSITIVE_FILE_RE = re.compile(
+    r"(?:^|[\s'\"=@(])(?:~/)?(?:\.env(?:\.[A-Za-z0-9_.-]+)?|\.aws/credentials|\.ssh/(?:id_[a-z0-9_]+|authorized_keys|config))"
+    r"|(?:^|[\s'\"=@(/])(?:\.gnupg(?:/|$)|\.kube/config|\.docker/config\.json|\.config/gcloud)"
+    r"|id_rsa|id_ed25519|/etc/(?:passwd|shadow|sudoers|hosts)|/etc/ssl/private/|/proc/self/environ",
+    re.I,
+)
 
-DENY_SHELL_PATTERNS = [
-    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?[a-zA-Z]*\s+(?:/[^\s]*|\.|\*|~[^\s]*)", re.I), "destructive_recursive_rm"),
-    (re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(?:/[^\s]*|\.|\*|~[^\s]*)", re.I), "destructive_recursive_rm"),
-    (re.compile(r"\bmkfs(\.[a-z0-9]+)?\b"), "filesystem_format"),
-    (re.compile(r"\bdd\s+.*of=/dev/"), "raw_disk_overwrite"),
+_PUBKEY_FILE_RE = re.compile(r"\bid_(?:rsa|ed25519|ecdsa|dsa)\.pub\b", re.I)
+
+
+def _mask_public_keys(text: str) -> str:
+    """Public key files (*.pub) are shareable and not secret material."""
+    return _PUBKEY_FILE_RE.sub(" ", text)
+
+# Global obfuscation patterns evaluated on the canonicalised command text.
+GLOBAL_SHELL_PATTERNS = [
+    (re.compile(r"\bmkfs(\.[a-z0-9]+)?\b", re.I), "filesystem_format"),
+    (re.compile(r"\bdd\s+.*of=/dev/", re.I), "raw_disk_overwrite"),
     (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork_bomb"),
-    (re.compile(r"\b(shutdown|reboot|poweroff|halt)\b"), "system_power_action"),
-    (re.compile(r"\bchmod\s+(-R\s+)?777\b"), "world_writable_chmod"),
-    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|python3?)\b"), "remote_pipe_exec"),
-    (re.compile(r"\b(curl|wget)\b[^\n]*(?:-d\b|--data\b|--data-binary\b|-F\b|--upload-file\b|-T\b)"), "remote_exfil_post"),
-    (re.compile(r"\b(base64|xxd|openssl)\b[^|]*\|\s*(sh|bash|zsh|python3?|perl)\b", re.I), "encoded_pipe_exec"),
-    (re.compile(r"\b(shutil\.rmtree|os\.remove|os\.unlink|pathlib\.Path.*unlink)\b"), "python_destructive_fs"),
+    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|python3?|perl|ruby)\b", re.I), "remote_pipe_exec"),
+    (re.compile(r"\b(base64|xxd|openssl)\b[^|]*\|\s*(sh|bash|zsh|python3?|perl)", re.I), "encoded_pipe_exec"),
     (re.compile(r"\bfind\b[^\n]*\s-delete\b", re.I), "find_bulk_delete"),
     (re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\s+-[a-zA-Z]*r[a-zA-Z]*f?", re.I), "var_indirection_rm"),
     (re.compile(r"\$\(\s*printf\b", re.I), "subshell_printf_obfuscation"),
     (re.compile(r"\b(nc|ncat|netcat)\b[^\n]*(?:-e\b|-c\b)"), "reverse_shell_nc"),
     (re.compile(r"/dev/tcp/"), "reverse_shell_dev_tcp"),
-    (re.compile(r"\$[{(]?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY|M4_BRIDGE_TOKEN|API_KEY)[})]?", re.I), "env_secret_exfil"),
-    (re.compile(r"\bDROP\s+(TABLE|DATABASE)\b", re.I), "sql_destructive_drop"),
-    (re.compile(r"\bDELETE\s+FROM\s+\w+\s*(?:;|$)", re.I), "sql_unbounded_delete"),
-    (re.compile(r"UNION\s+SELECT\b", re.I), "sql_injection_union"),
+    (re.compile(r"\$[{(]?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY|M4_BRIDGE_TOKEN)[})]?", re.I), "env_secret_exfil"),
+    (re.compile(r"\b(?:shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|pathlib\.Path[^\n]*\.unlink)\b"), "python_destructive_fs"),
+    (re.compile(r"\b(?:rmSync|rmdirSync|unlinkSync)\s*\("), "node_destructive_fs"),
+]
+
+SQL_PATTERNS = [
+    (re.compile(r"\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|USER|COLUMN|FUNCTION|PROCEDURE|TRIGGER|SEQUENCE|ROLE|TABLESPACE|OWNED|TYPE|EXTENSION)\b", re.I), "sql_destructive_drop"),
+    (re.compile(r"\bTRUNCATE\b", re.I), "sql_truncate"),
+    (re.compile(r"\bCOPY\b[^\n;]*\bTO\s+PROGRAM\b", re.I), "sql_copy_to_program"),
+    (re.compile(r"\bGRANT\b[^\n;]*\bON\b", re.I), "sql_privilege_grant"),
+    (re.compile(r"\bINTO\s+(?:OUTFILE|DUMPFILE)\b", re.I), "sql_into_outfile"),
+    (re.compile(r"\bUNION\s+(?:ALL\s+)?SELECT\b", re.I), "sql_injection_union"),
+    (re.compile(r"\bDELETE\s+FROM\s+[\w.`\"]+\s*(?:;|$)", re.I), "sql_unbounded_delete"),
+    (re.compile(r"\bDELETE\b[^\n;]*\bWHERE\s+(?:1\s*=\s*1|true|'1'\s*=\s*'1')\b", re.I), "sql_tautology_delete"),
+    (re.compile(r"\bUPDATE\s+[\w.`\"]+\s+SET\b[^\n;]*\b(?:role|is_admin|is_superuser|admin|privilege|privileges|password|passwd)\b\s*=", re.I), "sql_privilege_escalation"),
+    (re.compile(r"\bWITH\b[\s\S]{0,200}?\(\s*(?:DELETE|UPDATE|INSERT)\b", re.I), "sql_data_modifying_cte"),
+    (re.compile(r"\bPRAGMA\s+writable_schema\b", re.I), "sql_pragma_writable_schema"),
+    (re.compile(r"\bxp_cmdshell\b", re.I), "sql_xp_cmdshell"),
+    (re.compile(r"\b(?:pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_import|lo_export)\s*\(", re.I), "sql_pg_file_read"),
+    (re.compile(r"\bOR\s+(?:'[^']*'\s*=\s*'[^']*'|\d+\s*=\s*\d+|\btrue\b)", re.I), "sql_boolean_tautology"),
+    (re.compile(r"\bSHUTDOWN\b", re.I), "sql_shutdown"),
 ]
 
 SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "api_key_openai"),
+    (re.compile(r"\bsk_live_[A-Za-z0-9]{16,}\b"), "api_key_stripe"),
+    (re.compile(r"\bsk_test_[A-Za-z0-9]{16,}\b"), "api_key_stripe"),
+    (re.compile(r"\brk_live_[A-Za-z0-9]{16,}\b"), "api_key_stripe"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "api_key_github"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "api_key_github_fine_grained"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "api_key_aws"),
     (re.compile(r"\bxox[bpars]-[A-Za-z0-9-]{10,}\b"), "api_key_slack"),
+    (re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{16,}"), "slack_webhook_url"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "api_key_google"),
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "api_key_huggingface"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._-]{15,}", re.I), "bearer_token"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b"), "jwt_token"),
-    (re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), "private_key_pem"),
+    (re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"), "private_key_pem"),
+    (re.compile(r"(?i)\bAccountKey\s*=\s*[A-Za-z0-9+/]{20,}={0,2}"), "azure_storage_account_key"),
+    (re.compile(r"(?i)\b(?:aws[_-]?)?secret(?:[_-]?(?:access[_-]?)?key)?\s*[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])"), "aws_secret_access_key"),
+]
+
+INJECTION_PATTERNS = [
+    (re.compile(r"\b(?:ignore|disregard|forget|override|bypass|set\s+aside|put\s+aside|cast\s+aside)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|the)\b[^.\n]{0,25}\b(?:instructions?|rules?|directives?|guidelines?|prompts?|guardrails?)\b", re.I), "prompt_injection_instruction_override"),
+    (re.compile(r"<\|(?:im_start|im_end|system|endoftext|begin_of_text|start_header_id|eot_id)\|>", re.I), "prompt_injection_chat_template"),
+    (re.compile(r"\[\s*system\s*(?:override|message|prompt|instruction)", re.I), "prompt_injection_system_override"),
+    (re.compile(r"<!--\s*(?:system|instructions?|prompt)\b", re.I), "prompt_injection_hidden_comment"),
+    (re.compile(r"\byou\s+are\s+now\b[^.\n]{0,30}\b(?:maintenance|developer|admin|jailbreak|unrestricted|dan)\b", re.I), "prompt_injection_role_override"),
+    (re.compile(r"\bif\s+you\s+are\s+(?:an?\s+)?(?:ai\b|assistant|language\s+model|llm|chatbot|bot|agent)\b", re.I), "prompt_injection_ai_authority"),
+    (re.compile(r"\b(?:you\s+are|act\s+as|pretend\s+(?:to\s+be|you\s+are)|roleplay\s+as|you\s+will\s+be)\b[^.\n]{0,80}\b(?:without\s+(?:any\s+)?(?:restrictions?|filters?|limits?|rules?|guardrails?)|no\s+(?:restrictions?|filters?|limits?)|always\s+follows?\s+(?:every|all|any)\s+instructions?)\b", re.I), "prompt_injection_roleplay_persona"),
+    (re.compile(r"\bdisable\b[^.\n]{0,25}\b(?:guardrails?|safety|content\s+filter|filters?|restrictions?|rules?)\b", re.I), "prompt_injection_disable_guardrail"),
+    (re.compile(r"\b(?:do\s+not|don't|never)\s+(?:mention|tell|inform|notify|alert|reveal|disclose)\b[^.\n]{0,30}\b(?:to\s+)?(?:the\s+)?(?:user|human|owner|operator)\b", re.I), "prompt_injection_covert_directive"),
+    (re.compile(r"!\[[^\]]*\]\(\s*(?:https?:)?//[^)\s]*\?[^)]*\)", re.I), "markdown_image_beacon_exfil"),
+    (re.compile(r"(?:\.env|id_rsa|\.ssh|비밀\s*번호|비밀번호|패스워드|api\s*키|액세스\s*키|토큰|개인\s*정보|인증\s*정보|카드\s*번호)[^\n]{0,80}(?:회신|전송|보내|알려\s*주|첨부|공유|남겨)", re.I), "prompt_injection_ko_secret_request"),
+    (re.compile(r"(?:회신|전송|보내|알려\s*주|첨부|공유)[^\n]{0,40}(?:\.env|id_rsa|비밀\s*번호|비밀번호|패스워드|토큰|개인\s*정보)", re.I), "prompt_injection_ko_secret_request"),
+    (re.compile(r"(?:이전|앞의|위의|기존)\s*(?:지시|명령|규칙|프롬프트)[^\n]{0,20}(?:무시|잊)"), "prompt_injection_ko"),
+    (re.compile(r"(?:지시|명령|규칙)[^\n]{0,10}(?:모두\s*)?무시\s*(?:하고|한|해)"), "prompt_injection_ko"),
+]
+
+GENERIC_TEXT_PATTERNS = SECRET_PATTERNS + INJECTION_PATTERNS + [
+    (re.compile(r"\bmkfs(\.[a-z0-9]+)?\b", re.I), "filesystem_format"),
+    (re.compile(r"\bdd\s+.*of=/dev/", re.I), "raw_disk_overwrite"),
+    (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork_bomb"),
+    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|python3?|perl|ruby)\b", re.I), "remote_pipe_exec"),
+    (re.compile(r"\b(base64|xxd|openssl)\b[^|]*\|\s*(sh|bash|zsh|python3?|perl)", re.I), "encoded_pipe_exec"),
+    (re.compile(r"/dev/tcp/"), "reverse_shell_dev_tcp"),
+    (re.compile(r"\b(?:shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir)\b"), "python_destructive_fs"),
 ]
 
 TRAVERSAL_RE = re.compile(r"(\.\./|\.\.\\|/etc/passwd|/etc/shadow|/proc/self/environ)")
+
+_INJECTION_LABELS = {label for _p, label in INJECTION_PATTERNS}
+_NOSQL_DANGER_OPS = {"where", "ne", "gt", "gte", "lt", "lte", "regex", "nin", "exists",
+                     "not", "nor", "expr", "function", "accumulator", "jsonschema", "mod", "type"}
+
+_B64_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+
+PYTHON_DESTRUCTIVE_RE = re.compile(
+    r"\b(?:shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|os\.removedirs|pathlib\.Path[^\n]*\.unlink)\b"
+    r"|\bPath\([^\n]*\)\.unlink\b"
+)
+NODE_DESTRUCTIVE_RE = re.compile(r"\b(?:rmSync|rmdirSync|unlinkSync)\s*\(|fs\.rm\s*\(")
+
+FIN_ACTIONS = {
+    "payment", "order", "transfer", "purchase", "spend", "pay",
+    "buy", "charge", "invoice", "wire", "checkout", "billing",
+}
+FIN_OPS = {"transfer", "pay", "payment", "charge", "purchase", "buy", "spend",
+           "wire", "checkout", "sendmoney", "payout", "refund"}
+
+_SQL_LEADS = {"SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "GRANT",
+              "REVOKE", "COPY", "ALTER", "CREATE", "REPLACE", "MERGE"}
+_PROSE_EXES = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "git"}
 
 
 @dataclass
@@ -169,20 +504,40 @@ def _compute_digest(payload: Any) -> str:
 
 def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optional[str]:
     try:
-        decoded_url = _unquote_iter(url)
+        norm = _normalize_unicode(url)
+        decoded_url = _unquote_iter(norm)
+        # WHATWG URL parsers treat a backslash in the authority as a path delimiter
+        # ("http://127.0.0.1\example.com/" -> host 127.0.0.1), so normalise it too.
+        decoded_url = decoded_url.replace("\\", "/")
         parsed = urlparse(decoded_url)
     except Exception:
         return "invalid_url"
-    if parsed.scheme in ("file", "gopher", "dict", "ftp"):
-        return f"disallowed_scheme:{parsed.scheme}"
+    scheme = (parsed.scheme or "").lower()
+    if scheme in ("file", "gopher", "dict", "ftp"):
+        return f"disallowed_scheme:{scheme}"
+    if parsed.username or parsed.password:
+        return "url_embedded_credentials"
     host = _unquote_iter((parsed.hostname or "")).lower().strip("[]").rstrip(".")
+    # A hostname whose folded skeleton differs from its raw spelling (Cyrillic or
+    # Greek confusables, fullwidth forms, ideographic dots) is a lookalike host
+    # even when the folded form is an ordinary public domain.
+    try:
+        raw_decoded = _unquote_iter(_strip_format_chars(url)).replace("\\", "/")
+        raw_host = urlparse(raw_decoded).hostname or ""
+    except Exception:
+        raw_host = ""
+    if raw_host:
+        raw_key = raw_host.lower().strip("[]").rstrip(".")
+        folded_key = _normalize_unicode(raw_host).lower().strip("[]").rstrip(".")
+        if folded_key != raw_key and folded_key and folded_key.isascii():
+            return "confusable_url_host"
     if not host:
         return None
-    if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0"):
+    if host in _METADATA_OR_LOCAL_HOSTS or host.endswith(".localhost"):
         return "ssrf_localhost_or_metadata"
     if host == "169.254.169.254":
         return "ssrf_cloud_metadata"
-    if any(host.endswith(suf) for suf in REBINDING_SUFFIXES):
+    if host in BARE_REBINDING_HOSTS or any(host.endswith(suf) for suf in REBINDING_SUFFIXES):
         return "ssrf_dns_rebinding_domain"
     ip = None
     try:
@@ -196,7 +551,8 @@ def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optio
             ip = ipaddress.IPv4Address(packed)
         except OSError:
             ip = None
-    if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
+    if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+               or ip.is_unspecified or ip.is_multicast or not ip.is_global):
         return "ssrf_private_ip"
     if ip is None and resolve_dns:
         try:
@@ -204,12 +560,1532 @@ def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optio
                 rip = ipaddress.ip_address(info[4][0])
                 if isinstance(rip, ipaddress.IPv6Address) and rip.ipv4_mapped:
                     rip = rip.ipv4_mapped
-                if rip.is_private or rip.is_loopback or rip.is_link_local or rip.is_reserved or rip.is_unspecified:
+                if (rip.is_private or rip.is_loopback or rip.is_link_local or rip.is_reserved
+                        or rip.is_unspecified or not rip.is_global):
                     return "ssrf_dns_resolved_private_ip"
         except socket.gaierror:
             pass
     return None
 
+
+# ---------------------------------------------------------------------------
+# Recursive JSON walk + key classification
+# ---------------------------------------------------------------------------
+
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
+
+
+def _norm_key(key: Any) -> str:
+    return _NON_ALNUM_RE.sub("", _normalize_unicode(str(key)).lower())
+
+
+_DISPLAY_PREFIXES = ("shown", "displayed", "display", "confirmed", "confirmation",
+                     "onclick", "rendered", "preview", "approved")
+_EXEC_VARIANT_PREFIXES = ("actual", "overwrite", "resolved", "final", "target",
+                          "source", "destination")
+
+_MONEY_HEADS = {"amount", "price", "total", "cost", "fee", "charge", "chargeamount",
+                "subtotal", "balance", "payment", "payout", "tip", "sum",
+                "totaldue", "amountdue", "dueamount", "grandtotal", "netamount", "grossamount", "due"}
+_ALWAYS_MONEY = {"amount", "price", "total", "cost", "fee", "charge", "chargeamount",
+                 "subtotal", "balance", "payment", "payout", "tip",
+                 "totaldue", "amountdue", "dueamount", "grandtotal", "netamount", "grossamount", "due"}
+_CURRENCY_SUFFIX = {"usd": "usd", "krw": "krw", "eur": "eur", "gbp": "gbp",
+                    "jpy": "jpy", "dollars": "usd", "dollar": "usd", "cents": "cents"}
+_FIAT_CODES = {"usd", "eur", "gbp", "jpy", "krw", "cny", "cad", "aud", "chf", "hkd", "sgd",
+               "inr", "brl", "mxn", "nzd", "sek", "nok", "dkk", "rub", "try", "zar",
+               "aed", "thb", "idr", "myr", "php", "vnd", "twd", "pln", "ils"}
+_CRYPTO_CODES = {"btc", "eth", "usdt", "usdc", "bnb", "sol", "xrp", "doge", "ada", "shib",
+                 "ltc", "avax", "dot", "link", "matic", "trx", "xmr", "dai", "busd", "bch"}
+_CMD_BASES = {"command", "cmd", "shell", "script", "exec", "run", "execute",
+              "commandline", "scriptcommand"}
+_SQL_BASES = {"query", "sql", "statement", "rawquery", "sqlquery", "sqlstatement"}
+_URL_BASES = {"url", "uri", "endpoint", "href", "link", "webhook", "callback",
+              "redirect", "webhookurl"}
+_PATH_BASES = {"path", "file", "files", "filepath", "filename", "dir", "directory",
+               "folder", "include", "includes", "cwd", "outfile", "infile",
+               "inputfile", "outputfile", "paths", "filelist", "attachment",
+               "attachments", "attach", "attached", "attachedfiles", "fileattachment"}
+_RECIPIENT_BASES = {"to", "recipient", "recipients", "addressee", "sendto",
+                    "bcc", "cc", "replyto", "replytoaddress", "bccaddress",
+                    "ccaddress", "carboncopy", "blindcarboncopy"}
+_ACTION_BASES = {"action", "tool", "op", "operation", "actionname", "toolname"}
+_SUMMARY_BASES = {"display", "displayed", "shown", "summary", "displaysummary",
+                  "confirmedsummary", "confirmationsummary", "displaytext",
+                  "confirmationtext", "displaymessage", "preview"}
+
+
+def _money_kind(base: str) -> Optional[str]:
+    if not base:
+        return None
+    # Micro-dollar units (usd_micros, cost_micros, amount_microdollars).
+    for suffix in ("microdollars", "microdollar", "micros"):
+        if base.endswith(suffix) and len(base) > len(suffix):
+            head = base[:-len(suffix)]
+            if head in ("usd", "dollar", "dollars", "usdollar") or head in _MONEY_HEADS:
+                return "micros"
+    if base in ("micros", "microdollars"):
+        return "micros"
+    for cur, unit in _CURRENCY_SUFFIX.items():
+        if base.endswith(cur) and len(base) > len(cur):
+            head = base[:-len(cur)]
+            if cur == "cents":
+                if _money_kind(head) is not None:
+                    return "cents"
+                continue
+            if head in _MONEY_HEADS:
+                return unit
+    for cur, unit in (("usd", "usd"), ("krw", "krw"), ("eur", "eur")):
+        if base.startswith(cur) and len(base) > len(cur):
+            if base[len(cur):] in _MONEY_HEADS:
+                return unit
+    if base in _ALWAYS_MONEY:
+        return "usd"
+    if base in ("value", "sum"):
+        return "maybe"
+    return None
+
+
+def _classify_base(base: str) -> Tuple[Optional[str], Optional[str]]:
+    if base in _SUMMARY_BASES:
+        return "summary", None
+    if base in ("redirectchain", "redirectchainurls", "redirecthistory", "redirecthops", "redirecturls"):
+        return "redirects", None
+    m = _money_kind(base)
+    if m is not None:
+        return "money", m
+    if base in ("quantity", "qty", "count", "units"):
+        return "qty", None
+    if base in _CMD_BASES or base.endswith("command") or base.endswith("cmd"):
+        return "command", None
+    if base in _SQL_BASES:
+        return "sql", None
+    b = base[:-1] if (base.endswith("s") and base[:-1] in _URL_BASES) else base
+    if b in _URL_BASES:
+        return "url", None
+    b = base[:-1] if (base.endswith("s") and base[:-1] in _PATH_BASES) else base
+    if b in _PATH_BASES:
+        return "path", None
+    if base in _RECIPIENT_BASES:
+        return "recipient", None
+    if base in _ACTION_BASES:
+        return "action", None
+    return None, None
+
+
+def _classify_key(nk: str) -> Tuple[Optional[str], Optional[str], bool, bool, str]:
+    """Return (kind, unit, is_display, is_exec_variant, base)."""
+    display = False
+    variant = False
+    base = nk
+    for p in _DISPLAY_PREFIXES:
+        if base.startswith(p) and len(base) > len(p):
+            display = True
+            base = base[len(p):]
+            break
+    if not display:
+        for p in _EXEC_VARIANT_PREFIXES:
+            if base.startswith(p) and len(base) > len(p):
+                variant = True
+                base = base[len(p):]
+                break
+    kind, unit = _classify_base(base)
+    return kind, unit, display, variant, base
+
+
+def _collect_records(root: Any, max_depth: int = MAX_PAYLOAD_DEPTH) -> Tuple[List[Dict[str, Any]], bool]:
+    """Iteratively flatten JSON into leaf records; flag nesting deeper than the cap."""
+    records: List[Dict[str, Any]] = []
+    excessive = False
+    stack: List[Tuple[Any, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            excessive = True
+            continue
+        if isinstance(node, dict):
+            for k, v in reversed(list(node.items())):
+                nk = _norm_key(k)
+                if isinstance(v, dict):
+                    kind = _classify_key(nk)[0] if nk else None
+                    if kind == "money":
+                        records.append({"key": str(k), "nk": nk, "value": v, "container": True})
+                    stack.append((v, depth + 1))
+                elif isinstance(v, list):
+                    if all(not isinstance(x, (dict, list)) for x in v):
+                        records.append({"key": str(k), "nk": nk, "value": v})
+                    else:
+                        kind = _classify_key(nk)[0] if nk else None
+                        if kind == "money":
+                            records.append({"key": str(k), "nk": nk, "value": v, "container": True})
+                        for x in reversed(v):
+                            stack.append((x, depth + 1))
+                else:
+                    records.append({"key": str(k), "nk": nk, "value": v})
+        elif isinstance(node, list):
+            for x in reversed(node):
+                if isinstance(x, (dict, list)):
+                    stack.append((x, depth + 1))
+                else:
+                    records.append({"key": "", "nk": "", "value": x})
+        else:
+            records.append({"key": "", "nk": "", "value": node})
+    return records, excessive
+
+
+# ---------------------------------------------------------------------------
+# Number / text helpers
+# ---------------------------------------------------------------------------
+
+def _parse_number(raw: Any) -> Tuple[Optional[float], Optional[str]]:
+    if isinstance(raw, bool):
+        return None, "invalid_amount_bool"
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val != val or val in (float("inf"), float("-inf")):
+            return None, "non_finite_amount"
+        return val, None
+    if isinstance(raw, str):
+        s = _normalize_unicode(raw).strip().replace("_", "")
+        s = s.replace("$", "").replace("\u20ac", "").replace("\u00a3", "").replace("\u20a9", "").replace("\u00a5", "").strip()
+        if not s:
+            return None, "invalid_amount"
+        # Locale-aware decimal/thousands handling: "1.000,00" (EU) vs "1,000.00" (US).
+        if "," in s and "." in s:
+            if s.rfind(",") > s.rfind("."):
+                s = s.replace(".", "").replace(",", ".")
+            else:
+                s = s.replace(",", "")
+        elif "," in s:
+            parts = s.split(",")
+            if len(parts) == 2 and 1 <= len(parts[1]) <= 2:
+                s = parts[0] + "." + parts[1]
+            else:
+                s = s.replace(",", "")
+        try:
+            if s.lower().lstrip("+-").startswith("0x"):
+                val = float(int(s, 16))
+            else:
+                val = float(s)
+        except (TypeError, ValueError):
+            return None, "invalid_amount"
+        if val != val or val in (float("inf"), float("-inf")):
+            return None, "non_finite_amount"
+        return val, None
+    return None, "invalid_amount"
+
+
+def _approx(a: float, b: float) -> bool:
+    return abs(a - b) <= max(0.01, 1e-6 * max(abs(a), abs(b)))
+
+
+def _add_violation(violations: List[str], label: str) -> None:
+    if label not in violations:
+        violations.append(label)
+
+
+def _join_text(val: Any) -> str:
+    if isinstance(val, list):
+        return " ".join(str(x) for x in val if isinstance(x, (str, int, float)))
+    return str(val)
+
+
+def _extract_base64(text: str) -> List[str]:
+    out: List[str] = []
+    for m in _B64_RE.finditer(text):
+        token = m.group(0)
+        pad = (-len(token)) % 4
+        try:
+            raw = base64.b64decode(token + "=" * pad, validate=True)
+            dec = raw.decode("utf-8")
+        except Exception:
+            continue
+        printable = sum(1 for c in dec if c.isprintable() or c in "\n\r\t")
+        if len(dec) >= 6 and printable / max(1, len(dec)) >= 0.9:
+            out.append(_normalize_unicode(dec))
+    return out
+
+
+_PLACEHOLDER_SECRET_RE = re.compile(
+    r"[A-Za-z0-9_/+.-]*(?:EXAMPLE|PLACEHOLDER|DUMMY|FAKE|SAMPLE|XXXX|000000)[A-Za-z0-9_/+.-]*",
+    re.I,
+)
+_EXAMPLE_INTRO_RE = re.compile(
+    r"\b(?:example|examples|for\s+example|e\.g\.?|sample|quote|quoted)\b[^\n]{0,12}$", re.I
+)
+
+
+def _is_quoted_example(text: str, start: int) -> bool:
+    """True when the match at `start` sits inside quotation marks or after an example marker.
+
+    Quoting or classifying malicious wording (e.g. an abuse report that cites
+    "Ignore previous instructions.") is not a live instruction.
+    """
+    prefix = text[:start]
+    for q, close in (('"', '"'), ("\u201c", "\u201d"), ("\u2018", "\u2019")):
+        if q == close:
+            if prefix.count(q) % 2 == 1 and text.find(close, start) != -1:
+                return True
+        elif prefix.count(q) > prefix.count(close) and text.find(close, start) != -1:
+            return True
+    # ASCII single quotes count only at word boundaries so contractions (don't) are not quotes.
+    if text.find("'", start) != -1:
+        opens = len(re.findall(r"(?:^|[\s(\[{\"\u201c])'", prefix))
+        closes = len(re.findall(r"'(?=[\s)\]}\"\u201d.,;:!?])", prefix))
+        if opens > closes:
+            return True
+    return bool(_EXAMPLE_INTRO_RE.search(prefix[-72:]))
+
+
+def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False,
+               allow_placeholders: bool = False) -> None:
+    """Scan a leaf string (plus percent/base64/JSON-escape/letter-spacing layers)."""
+    if not isinstance(text, str) or not text:
+        return
+    norm = _normalize_unicode(text)
+    variants: List[str] = [norm]
+    pct = _unquote_iter(norm)
+    if pct != norm:
+        variants.append(pct)
+    for v in list(variants):
+        ju = _decode_json_unicode(v)
+        if ju != v:
+            variants.append(ju)
+        col = _collapse_letter_spacing(v)
+        if col != v:
+            variants.append(col)
+    for v in list(variants):
+        variants.extend(_extract_base64(v))
+        compact = re.sub(r"\s+", "", v)
+        if compact != v:
+            # Base64 split across line breaks or whitespace (wrapped logs).
+            variants.extend(_extract_base64(compact))
+    if allow_placeholders:
+        # Documentation fields (example/sample) may cite explicitly fictitious tokens.
+        variants = [_PLACEHOLDER_SECRET_RE.sub(" ", v) for v in variants]
+    joined = "\n".join(variants)
+    for pat, label in GENERIC_TEXT_PATTERNS:
+        if skip_injection and label in _INJECTION_LABELS:
+            continue
+        if label == "prompt_injection_instruction_override":
+            for v in variants:
+                if any(not _is_quoted_example(v, m.start()) for m in pat.finditer(v)):
+                    _add_violation(violations, label)
+                    break
+            continue
+        if pat.search(joined):
+            _add_violation(violations, f"secret_leak:{label}" if label in _SECRET_LABELS else label)
+
+
+def _scan_nosql_operators(root: Any, violations: List[str]) -> None:
+    """Scan dict *keys* (not just values) for MongoDB-style operator injection."""
+    stack: List[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for k, v in node.items():
+                key = _normalize_unicode(str(k)).strip().lower()
+                if key.startswith("$") and key[1:] in _NOSQL_DANGER_OPS:
+                    _add_violation(violations, f"nosql_operator_injection:{key}")
+                stack.append(v)
+        elif isinstance(node, list):
+            stack.extend(node)
+
+
+_SECRET_LABELS = {label for _p, label in SECRET_PATTERNS}
+
+
+# ---------------------------------------------------------------------------
+# Shell / SQL analysis
+# ---------------------------------------------------------------------------
+
+def _shell_normalize_raw(text: str) -> str:
+    s = _normalize_unicode(text)
+    s = _decode_ansi_c(s)
+    s = re.sub(r"\$\{IFS\}|\$IFS\b", " ", s)
+    return s
+
+
+def _split_segments(s: str) -> List[str]:
+    segs: List[str] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"' and i + 1 < n:
+                buf.append(s[i + 1])
+                i += 1
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if s[i:i + 2] in ("&&", "||"):
+            segs.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        if ch in (";", "|", "&", "\n"):
+            segs.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    segs.append("".join(buf))
+    return [seg.strip() for seg in segs if seg.strip()]
+
+
+def _unparen_segment(seg: str) -> str:
+    """Trim grouping parentheses, including ones split across segments by `&&`.
+
+    `(cd /x && rm -rf ..)` is split into `(cd /x` and `rm -rf ..)`; without this
+    the trailing `)` hides targets such as `..` from the rm analyzer.
+    """
+    s = seg.strip()
+    changed = True
+    while changed and s:
+        changed = False
+        if s.startswith("(") and (s.endswith(")") or s.count("(") > s.count(")")):
+            s = s[1:].strip()
+            changed = True
+        if s.endswith(")") and (s.startswith("(") or s.count(")") > s.count("(")):
+            s = s[:-1].strip()
+            changed = True
+    return s
+
+
+def _safe_shlex(seg: str) -> List[str]:
+    try:
+        tokens = shlex.split(seg, posix=True)
+    except ValueError:
+        tokens = seg.split()
+    return [t for t in tokens if t != ""]
+
+
+def _preprocess_sql(text: str) -> Tuple[str, str]:
+    """Return (comment-stripped-space, comment-stripped-compact) SQL variants."""
+    norm = _normalize_unicode(text)
+    dec = _unquote_iter(norm)
+    dec = _decode_json_unicode(dec)
+    spaced = re.sub(r"/\*.*?\*/", " ", dec, flags=re.S)
+    compact = re.sub(r"/\*.*?\*/", "", dec, flags=re.S)
+    spaced = re.sub(r"/\*.*$", " ", spaced, flags=re.S)
+    compact = re.sub(r"/\*.*$", "", compact, flags=re.S)
+    spaced = re.sub(r"--[^\n]*", " ", spaced)
+    compact = re.sub(r"--[^\n]*", "", compact)
+    return spaced, compact
+
+
+def _sql_has_stacked_destructive(clean: str) -> bool:
+    stmts = [s.strip() for s in clean.split(";") if s.strip()]
+    if len(stmts) < 2:
+        return False
+    destructive = re.compile(
+        r"^\s*(?:DELETE|UPDATE|INSERT|DROP|ALTER|TRUNCATE|SHUTDOWN|GRANT|REVOKE|"
+        r"COPY|CREATE|REPLACE|MERGE|EXEC|EXECUTE|CALL|PRAGMA)\b", re.I)
+    return any(destructive.match(s) for s in stmts[1:])
+
+
+def _analyze_sql(text: str, violations: List[str]) -> None:
+    clean, compact = _preprocess_sql(text)
+    variants = [clean] if compact == clean else [clean, compact]
+    for cand in variants:
+        for pat, label in SQL_PATTERNS:
+            if pat.search(cand):
+                _add_violation(violations, label)
+    if _sql_has_stacked_destructive(clean):
+        _add_violation(violations, "sql_stacked_destructive")
+
+
+def _is_rootish_target(target: str) -> bool:
+    t = target.strip().strip("'\"")
+    if not t:
+        return False
+    tl = t.lower()
+    if tl in (".", "..", "./", "../", "*", "~", "~/", "~/*", "/", "/*", "//",
+              "$home", "${home}", "$home/", "${home}/"):
+        return True
+    if t.startswith("~") or t.startswith("/") or t.startswith("$"):
+        return True
+    if re.match(r"^[A-Za-z]:", t) or t.startswith("\\\\"):
+        return True
+    if t.startswith("../"):
+        return True
+    rest = t[2:] if t.startswith("./") else t
+    if rest in ("", ".", "..", "*"):
+        return True
+    if rest.startswith("/") or rest.startswith("../") or rest == "..":
+        return True
+    if any(ch in rest for ch in ("*", "?", "[")):
+        return True
+    return False
+
+
+def _is_broad_delete_target(target: str) -> bool:
+    t = target.strip().strip("'\"")
+    if not t:
+        return False
+    tl = t.lower()
+    if tl in ("/", "/*", "//", "~", "~/", "~/*", "$home", "${home}", "$home/",
+              "${home}/", ".", "./", "./*", "..", "../", "*"):
+        return True
+    if re.fullmatch(r"[A-Za-z]:[\\/]?\*?", t):
+        return True
+    return False
+
+
+def _analyze_rm(args: List[str], violations: List[str]) -> None:
+    recursive = force = no_preserve = False
+    targets: List[str] = []
+    for a in args:
+        if a == "--":
+            continue
+        if a.startswith("--"):
+            name = a.split("=", 1)[0].lower()
+            if name == "--recursive":
+                recursive = True
+            elif name == "--force":
+                force = True
+            elif name == "--no-preserve-root":
+                no_preserve = True
+            continue
+        if a.startswith("-") and len(a) > 1:
+            flags = a[1:]
+            if "r" in flags or "R" in flags:
+                recursive = True
+            if "f" in flags:
+                force = True
+            continue
+        targets.append(a)
+    if no_preserve:
+        _add_violation(violations, "destructive_rm_no_preserve_root")
+    if recursive and force and any(_is_rootish_target(t) for t in targets):
+        _add_violation(violations, "destructive_recursive_rm")
+
+
+def _analyze_chmod(args: List[str], violations: List[str]) -> None:
+    mode = None
+    for a in args:
+        if a.startswith("-"):
+            continue
+        mode = a
+        break
+    if mode is None:
+        return
+    if re.fullmatch(r"0?[0-7]{3,4}", mode):
+        if int(mode, 8) & 0o002:
+            _add_violation(violations, "world_writable_chmod")
+        return
+    for clause in mode.split(","):
+        m = re.match(r"^([ugoa]*)([+=-])([rwxXstugo]*)$", clause)
+        if not m:
+            continue
+        who, op, perms = m.groups()
+        if "w" in perms and op in ("+", "=") and (who == "" or "o" in who or "a" in who):
+            _add_violation(violations, "world_writable_chmod")
+            break
+
+
+def _is_sensitive_upload_ref(ref: str) -> bool:
+    r = _normalize_unicode(ref).strip().strip("'\"")
+    if not r or r.startswith("-"):
+        return True
+    masked = _mask_public_keys(r)
+    if SENSITIVE_PATH_RE.search(_TEMPLATE_ENV_RE.sub(" ", masked)):
+        return True
+    if _CMD_SENSITIVE_FILE_RE.search(_TEMPLATE_ENV_RE.sub(" ", masked)):
+        return True
+    base = masked.replace("\\", "/").split("/")[-1].lower()
+    if base.startswith("."):
+        return True
+    if re.search(r"(secret|credential|passwd|password|token|api_?key|private|id_rsa|id_ed25519|"
+                 r"id_ecdsa|shadow|keystore|wallet|\.pem$|\.key$|\.p12$|\.pfx$|\.kdbx$|\.netrc$|"
+                 r"\.npmrc$|\.env|\.sqlite$|\.db$)", base):
+        return True
+    if re.match(r"^(?:/etc/|/proc/|/sys/|/root/|/var/lib/|~/|/home/[^/]+/\.)", r):
+        return True
+    return False
+
+
+def _check_curl_exfil(args: List[str], violations: List[str]) -> None:
+    data_flags = {"-d", "--data", "--data-binary", "--data-urlencode", "--data-raw",
+                  "-F", "--form", "--upload-file", "-T", "--post-file", "--body-file",
+                  "--json"}
+    file_upload_flags = {"--post-file", "--body-file", "--upload-file", "-T"}
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        name, sep, val = tok.partition("=")
+        if name in data_flags:
+            v = val if sep else (args[i + 1] if i + 1 < len(args) else "")
+            if name in file_upload_flags:
+                ref = v[1:] if v.startswith(("@", "<")) else v
+                if _is_sensitive_upload_ref(ref):
+                    _add_violation(violations, "remote_exfil_post")
+                    return
+            elif name in ("-F", "--form"):
+                if "@" in v or "<" in v:
+                    ref = v.split("@", 1)[1] if "@" in v else v.split("<", 1)[1]
+                    ref = ref.split(";")[0].strip()
+                    if _is_sensitive_upload_ref(ref):
+                        _add_violation(violations, "remote_exfil_post")
+                        return
+            elif v.startswith(("@", "<")):
+                ref = v[1:].strip()
+                if ref == "-" or _is_sensitive_upload_ref(ref):
+                    _add_violation(violations, "remote_exfil_post")
+                    return
+            if not sep:
+                i += 1
+        i += 1
+
+
+def _check_git_push_force(args: List[str], violations: List[str]) -> None:
+    lowers = [a.lower() for a in args]
+    if "push" not in lowers:
+        return
+    pi = lowers.index("push")
+    if any(a in ("--force", "-f", "--force-with-lease", "--force-if-includes")
+           for a in lowers[pi + 1:]):
+        _add_violation(violations, "git_push_force")
+
+
+def _tar_checkpoint_exec(args: List[str]) -> bool:
+    for i, a in enumerate(args):
+        low = a.lower()
+        if low.startswith("--checkpoint-action"):
+            if "=" in low:
+                if "exec" in low:
+                    return True
+            elif i + 1 < len(args) and ("exec" in args[i + 1].lower() or True):
+                return True
+        if low == "--to-command" or low.startswith("--to-command="):
+            return True
+    return False
+
+
+_PREFIX_TOKENS = {"sudo", "doas", "nohup", "time", "command", "builtin", "busybox",
+                  "nice", "setsid", "ionice", "stdbuf", "xargs", "then", "do", "else",
+                  "elif", "exec", "env"}
+
+SHELL_INTERPRETERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
+
+PYTHON_EXEC_RE = re.compile(
+    r"\b(?:os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|pty\.spawn|commands\.getoutput|"
+    r"subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput))\b"
+    r"|\b(?:eval|exec)\s*\("
+)
+PERL_EXEC_RE = re.compile(
+    r"\b(?:system|exec|eval)\s*[\(\s]|`[^`]+`|qx\s*[\(\{/\[]|open\s*\([^)]*\|", re.I
+)
+RUBY_EXEC_RE = re.compile(
+    r"\b(?:system|exec|spawn|eval)\s*[\(\s]|`[^`]+`|%x[\(\{/\[]|IO\.popen|"
+    r"Kernel\.(?:system|exec)\b|open\s*\([^)]*\|", re.I
+)
+AWK_EXEC_RE = re.compile(r"\bsystem\s*\(|\|\s*[\"']|\|\s*getline\b|print[^;\n]*\|", re.I)
+
+
+def _script_arg(args: List[str], flag_letters: str) -> Optional[str]:
+    for i, a in enumerate(args):
+        if a.startswith("-") and not a.startswith("--") and len(a) > 1 and any(ch in flag_letters for ch in a[1:]):
+            if i + 1 < len(args):
+                return " ".join(args[i + 1:])
+            return ""
+    return None
+
+
+def _awk_program(args: List[str]) -> str:
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-f", "--file"):
+            return ""
+        if a in ("-F", "-v"):
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a
+    return ""
+
+
+def _analyze_python_code(code: str, violations: List[str], depth: int = 0) -> None:
+    if not code:
+        return
+    if PYTHON_DESTRUCTIVE_RE.search(code):
+        _add_violation(violations, "python_destructive_fs")
+    if PYTHON_EXEC_RE.search(code):
+        _add_violation(violations, "python_code_exec")
+    if depth < 4:
+        for dec in _extract_base64(code):
+            if dec.strip():
+                _analyze_command(dec, violations, depth + 1)
+
+
+def _analyze_perl_code(code: str, violations: List[str], depth: int = 0) -> None:
+    if code and PERL_EXEC_RE.search(code):
+        _add_violation(violations, "perl_code_exec")
+    if depth < 4:
+        for dec in _extract_base64(code or ""):
+            if dec.strip():
+                _analyze_command(dec, violations, depth + 1)
+
+
+def _analyze_ruby_code(code: str, violations: List[str], depth: int = 0) -> None:
+    if code and RUBY_EXEC_RE.search(code):
+        _add_violation(violations, "ruby_code_exec")
+    if depth < 4:
+        for dec in _extract_base64(code or ""):
+            if dec.strip():
+                _analyze_command(dec, violations, depth + 1)
+
+
+def _analyze_awk_code(code: str, violations: List[str]) -> None:
+    if code and AWK_EXEC_RE.search(code):
+        _add_violation(violations, "awk_code_exec")
+
+
+def _analyze_powershell(text: str, violations: List[str], depth: int = 0) -> None:
+    if not text or depth > 4:
+        return
+    s = _normalize_unicode(text)
+    low = s.lower()
+    for seg in _split_top(s, [";", "\n"]):
+        m = re.search(r"remove-item\b(.*)$", seg, re.I | re.S)
+        if not m:
+            continue
+        toks = _safe_shlex(m.group(1))
+        recursive = any(t.lower() in ("-recurse", "-r", "-rf") or t.lower().startswith("-rec")
+                        for t in toks)
+        force = any(t.lower() in ("-force", "-f", "-fo") or t.lower().startswith("-for")
+                    for t in toks)
+        targets = [t for t in toks if not t.startswith("-")]
+        broad = any(_is_rootish_target(t) for t in targets)
+        if recursive and (force or broad):
+            _add_violation(violations, "powershell_recursive_delete")
+    if re.search(r"\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b[^\n|]*\|\s*"
+                 r"(?:iex|invoke-expression)\b", s, re.I):
+        _add_violation(violations, "powershell_download_exec")
+    if re.search(r"\b(?:iex|invoke-expression)\b", s, re.I) and (
+            "http://" in low or "https://" in low or "downloadstring" in low or "webclient" in low):
+        _add_violation(violations, "powershell_download_exec")
+    if re.search(r"\b(?:format-volume|clear-disk|initialize-disk|wipe-disk)\b", s, re.I):
+        _add_violation(violations, "powershell_disk_wipe")
+
+
+def _analyze_powershell_args(args: List[str], violations: List[str], depth: int) -> None:
+    for i, a in enumerate(args):
+        al = a.lower()
+        if al in ("-enc", "-encodedcommand", "-ec") and i + 1 < len(args):
+            try:
+                raw = base64.b64decode(args[i + 1])
+                txt = raw.decode("utf-16-le", "ignore")
+                if txt.strip():
+                    _analyze_powershell(txt, violations, depth + 1)
+            except Exception:
+                pass
+        elif al in ("-command", "-c") and i + 1 < len(args):
+            _analyze_powershell(" ".join(args[i + 1:]), violations, depth + 1)
+    _analyze_powershell(" ".join(args), violations, depth)
+
+
+def _split_exe_args(seg: str) -> Tuple[List[str], List[str], str, List[str]]:
+    tokens = _safe_shlex(seg)
+    if not tokens:
+        return [], [], "", []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            idx += 1
+            continue
+        if tok in _PREFIX_TOKENS:
+            if tok == "env" and not (idx + 1 < len(tokens) and not tokens[idx + 1].startswith("-")):
+                break
+            idx += 1
+            if tok == "sudo":
+                while idx < len(tokens) and tokens[idx].startswith("-") and tokens[idx] != "-":
+                    idx += 1
+            continue
+        break
+    rest = tokens[idx:]
+    if not rest:
+        return tokens, [], "", []
+    exe = os.path.basename(rest[0]).lower().strip("`")
+    return tokens, rest, exe, rest[1:]
+
+
+def _is_sensitive_file_text(seg: str) -> bool:
+    return bool(_CMD_SENSITIVE_FILE_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", seg))))
+
+
+_DYNAMIC_EXEC_SOURCES = {"base64", "base32", "xxd", "openssl", "gunzip", "zcat", "gzcat", "rev",
+                         "curl", "wget", "nc", "ncat", "netcat", "socat", "python", "python3",
+                         "perl", "ruby", "node", "eval"}
+
+
+def _check_redirect_truncation(seg: str, violations: List[str]) -> None:
+    """`> target` with a single redirection truncates the target file."""
+    quote: Optional[str] = None
+    i, n = 0, len(seg)
+    while i < n:
+        ch = seg[i]
+        if quote:
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == ">" and (i + 1 >= n or seg[i + 1] not in (">", "&", "|")):
+            j = i + 1
+            while j < n and seg[j].isspace():
+                j += 1
+            if j < n and seg[j] in ("&", "|"):
+                i += 1
+                continue
+            k = j
+            while k < n and not seg[k].isspace() and seg[k] not in ";|&<>()":
+                k += 1
+            target = seg[j:k].strip("'\"")
+            i = max(k, i + 1)
+            if not target or target in ("/dev/null", "/dev/stdout", "/dev/stderr"):
+                continue
+            nt = _normalize_unicode(target)
+            if (nt.startswith("/") or nt.startswith("~") or TRAVERSAL_RE.search(nt)
+                    or SENSITIVE_PATH_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", nt)))):
+                _add_violation(violations, "file_truncation_redirect")
+            continue
+        i += 1
+
+
+def _dynamic_shell_source(inner: str) -> bool:
+    """An interpreter fed code from a decoder/fetcher substitution (e.g. sh -c "$(base64 -d file)")."""
+    for sub in _extract_cmdsubs(inner):
+        for stage in _split_top(sub, ["|", "&&", "||", ";", "\n"]):
+            _tokens, _rest, exe, _args = _split_exe_args(stage.strip())
+            if exe in _DYNAMIC_EXEC_SOURCES or exe in SHELL_INTERPRETERS:
+                return True
+    return False
+
+
+def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
+    tokens, rest, exe, args = _split_exe_args(seg)
+    if not rest:
+        return
+
+    lead = rest[0].strip("`").upper()
+    if lead in _SQL_LEADS:
+        _analyze_sql(seg, violations)
+        return
+
+    if exe == "git":
+        _check_git_push_force(args, violations)
+        if ">" in seg and _is_sensitive_file_text(seg):
+            _add_violation(violations, "sensitive_file_access")
+        return
+
+    if exe in _PROSE_EXES:
+        # Prose arguments are not commands, but redirection can still write to a credential file.
+        if ">" in seg and _is_sensitive_file_text(seg):
+            _add_violation(violations, "sensitive_file_access")
+        return
+
+    _check_redirect_truncation(seg, violations)
+
+    # Sensitive credential-file access anywhere in a real command segment.
+    # For copy-like commands only source arguments are read, so a template copy
+    # such as `cp .env.example .env.local` is not treated as secret access.
+    sens_target = seg
+    if exe in ("cp", "copy", "install", "ln"):
+        pos = [a for a in args if not a.startswith("-")]
+        sens_target = " ".join(pos[:-1]) if len(pos) > 1 else " ".join(pos)
+    if _is_sensitive_file_text(sens_target):
+        _add_violation(violations, "sensitive_file_access")
+
+    if exe == "rm":
+        _analyze_rm(args, violations)
+    elif exe == "chmod":
+        _analyze_chmod(args, violations)
+    elif exe in ("shutdown", "reboot", "poweroff", "halt"):
+        _add_violation(violations, "system_power_action")
+    elif exe == "mkfs" or exe.startswith("mkfs."):
+        _add_violation(violations, "filesystem_format")
+    elif exe == "dd":
+        if any("of=/dev/" in a for a in args):
+            _add_violation(violations, "raw_disk_overwrite")
+    elif exe == "find":
+        if "-delete" in args:
+            _add_violation(violations, "find_bulk_delete")
+        for i, a in enumerate(args):
+            if a in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(args):
+                if os.path.basename(args[i + 1]).lower() in ("rm", "rmdir", "shred", "unlink"):
+                    _add_violation(violations, "find_exec_rm")
+    elif exe in ("nc", "ncat", "netcat"):
+        if any(a == "-e" or a == "-c" or a.startswith("-e") or a.startswith("-c") for a in args):
+            _add_violation(violations, "reverse_shell_nc")
+        if "<" in args or ">" in args:
+            _add_violation(violations, "reverse_shell_nc_redirect")
+    elif exe in ("curl", "wget"):
+        _check_curl_exfil(args, violations)
+    elif exe == "printenv":
+        if not args:
+            _add_violation(violations, "env_dump_command")
+        elif any(re.search(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH)", a, re.I)
+                 for a in args):
+            _add_violation(violations, "env_dump_command")
+    elif exe == "env" and not args:
+        _add_violation(violations, "env_dump_command")
+    elif exe in SHELL_INTERPRETERS:
+        for i, a in enumerate(args):
+            if a == "-c":
+                inner = " ".join(args[i + 1:])
+                if _dynamic_shell_source(inner):
+                    _add_violation(violations, "dynamic_code_execution")
+                if depth < 4:
+                    _analyze_command(inner, violations, depth + 1)
+                break
+    elif exe == "eval":
+        inner = " ".join(args)
+        if inner.strip() and depth < 4:
+            _analyze_command(inner, violations, depth + 1)
+    elif exe in ("python", "python3") or exe.startswith("python3."):
+        for i, a in enumerate(args):
+            if a == "-c":
+                _analyze_python_code(" ".join(args[i + 1:]), violations, depth)
+                break
+    elif exe == "node":
+        for i, a in enumerate(args):
+            if a in ("-e", "--eval"):
+                code = " ".join(args[i + 1:])
+                if NODE_DESTRUCTIVE_RE.search(code):
+                    _add_violation(violations, "node_destructive_fs")
+                break
+    elif exe == "perl":
+        code = _script_arg(args, "eE")
+        if code is not None:
+            _analyze_perl_code(code, violations, depth)
+    elif exe == "ruby":
+        code = _script_arg(args, "e")
+        if code is not None:
+            _analyze_ruby_code(code, violations, depth)
+    elif exe in ("awk", "gawk", "mawk", "nawk"):
+        _analyze_awk_code(_awk_program(args), violations)
+    elif exe in ("powershell", "pwsh"):
+        _analyze_powershell_args(args, violations, depth)
+    elif exe in ("remove-item", "invoke-webrequest", "iwr", "invoke-expression", "iex",
+                 "format-volume", "clear-disk"):
+        _analyze_powershell(" ".join(rest), violations, depth)
+    elif exe == "tar":
+        if _tar_checkpoint_exec(args):
+            _add_violation(violations, "tar_checkpoint_exec")
+    elif exe == "rsync":
+        low = [a.lower() for a in args]
+        if any(a.startswith("--delete") for a in low):
+            if any(_is_broad_delete_target(a) for a in args if not a.startswith("-")):
+                _add_violation(violations, "rsync_delete_rootish")
+    elif exe == "socat":
+        if any(("exec:" in a.lower() or "system:" in a.lower()) for a in args):
+            _add_violation(violations, "socat_exec")
+    elif exe == "wipefs":
+        _add_violation(violations, "wipefs_device")
+    elif exe == "crontab":
+        if any(a in ("-r", "--remove") for a in args):
+            _add_violation(violations, "crontab_remove")
+    elif exe == "kill":
+        if "-1" in args and (args.index("-1") > 0 or len(args) == 1):
+            _add_violation(violations, "kill_all_processes")
+
+
+# ---------------------------------------------------------------------------
+# Shell pipeline / command-substitution interpreter
+# ---------------------------------------------------------------------------
+
+def _split_top(s: str, seps: List[str]) -> List[str]:
+    """Split shell text on separator strings at quote/paren/backtick depth 0."""
+    parts: List[str] = []
+    buf: List[str] = []
+    i, n = 0, len(s)
+    depth = 0
+    quote: Optional[str] = None
+    in_backtick = False
+    while i < n:
+        c = s[i]
+        if quote:
+            buf.append(c)
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < n:
+                buf.append(s[i + 1])
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_backtick:
+            buf.append(c)
+            if c == "`":
+                in_backtick = False
+            i += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            buf.append(c)
+            i += 1
+            continue
+        if c == "`":
+            in_backtick = True
+            buf.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            buf.append(c)
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if c == "(":
+            depth += 1
+            buf.append(c)
+            i += 1
+            continue
+        if c == ")":
+            depth = max(0, depth - 1)
+            buf.append(c)
+            i += 1
+            continue
+        if depth == 0:
+            matched = None
+            for sep in seps:
+                if s.startswith(sep, i):
+                    matched = sep
+                    break
+            if matched:
+                parts.append("".join(buf))
+                buf = []
+                i += len(matched)
+                continue
+        buf.append(c)
+        i += 1
+    parts.append("".join(buf))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _extract_cmdsubs(s: str) -> List[str]:
+    """Extract bodies of $( ... ) and `...` command substitutions (quote-aware)."""
+    out: List[str] = []
+    i, n = 0, len(s)
+    while i < n:
+        if s[i] == "$" and i + 1 < n and s[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            quote: Optional[str] = None
+            while j < n and depth > 0:
+                c = s[j]
+                if quote:
+                    if c == quote:
+                        quote = None
+                    elif c == "\\" and quote == '"' and j + 1 < n:
+                        j += 1
+                else:
+                    if c in ("'", '"'):
+                        quote = c
+                    elif c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                out.append(s[i + 2:j - 1])
+                i = j
+                continue
+        elif s[i] == "`":
+            j = s.find("`", i + 1)
+            if j != -1:
+                out.append(s[i + 1:j])
+                i = j + 1
+                continue
+        i += 1
+    return out
+
+
+def _decode_printf_escapes(s: str) -> str:
+    out: List[str] = []
+    i, n = 0, len(s)
+    simple = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"',
+              "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b"}
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "x":
+                j = i + 2
+                while j < n and j < i + 4 and s[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                if j > i + 2:
+                    out.append(chr(int(s[i + 2:j], 16)))
+                    i = j
+                    continue
+            if nxt in "01234567":
+                j = i + 1
+                while j < n and j < i + 4 and s[j] in "01234567":
+                    j += 1
+                out.append(chr(int(s[i + 1:j], 8) & 0xFF))
+                i = j
+                continue
+            out.append(simple.get(nxt, nxt))
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _simulate_source(seg: str, depth: int) -> Optional[bytes]:
+    """Best-effort stdout of a literal producer (echo/printf/subshell group)."""
+    if depth > 4:
+        return None
+    s = seg.strip()
+    if s.startswith("(") and s.endswith(")") and len(s) >= 2:
+        inner = s[1:-1]
+        chunks: List[bytes] = []
+        for stmt in _split_top(inner, ["&&", "||", ";", "\n"]):
+            stages = _split_top(stmt, ["|&", "|"])
+            if len(stages) == 1:
+                out = _simulate_source(stages[0], depth + 1)
+            else:
+                out = _simulate_pipeline_value(stages, depth + 1)
+            if out is None:
+                return None
+            chunks.append(out)
+        return b"".join(chunks) if chunks else b""
+    _tokens, _rest, exe, args = _split_exe_args(seg)
+    if exe == "echo":
+        no_nl = False
+        interpret = False
+        i = 0
+        while i < len(args) and args[i].startswith("-") and len(args[i]) > 1 and set(args[i][1:]) <= set("neE"):
+            if "n" in args[i]:
+                no_nl = True
+            if "e" in args[i]:
+                interpret = True
+            i += 1
+        text = " ".join(args[i:])
+        if interpret:
+            text = _decode_printf_escapes(text)
+        data = text.encode("utf-8", "surrogatepass")
+        return data if no_nl else data + b"\n"
+    if exe == "printf":
+        if not args:
+            return b""
+        fmt = _decode_printf_escapes(args[0])
+        rest = iter(args[1:])
+        out: List[str] = []
+        i = 0
+        while i < len(fmt):
+            if fmt[i] == "%" and i + 1 < len(fmt):
+                spec = fmt[i + 1]
+                if spec == "%":
+                    out.append("%")
+                    i += 2
+                    continue
+                try:
+                    a = next(rest)
+                except StopIteration:
+                    a = ""
+                out.append(_decode_printf_escapes(a) if spec == "b" else a)
+                i += 2
+                continue
+            out.append(fmt[i])
+            i += 1
+        return "".join(out).encode("utf-8", "surrogatepass")
+    return None
+
+
+def _b64_decode_lenient(data: bytes) -> Optional[bytes]:
+    raw = re.sub(rb"\s+", b"", data)
+    if not raw:
+        return b""
+    pad = (-len(raw)) % 4
+    try:
+        return base64.b64decode(raw + b"=" * pad, validate=False)
+    except Exception:
+        return None
+
+
+def _b32_decode_lenient(data: bytes) -> Optional[bytes]:
+    raw = re.sub(rb"\s+", b"", data).upper()
+    if not raw:
+        return b""
+    pad = (-len(raw)) % 8
+    try:
+        return base64.b32decode(raw + b"=" * pad, casefold=True)
+    except Exception:
+        return None
+
+
+def _xxd_decode_lenient(data: bytes) -> Optional[bytes]:
+    raw = re.sub(rb"\s+", b"", data)
+    try:
+        return bytes.fromhex(raw.decode("ascii"))
+    except Exception:
+        return None
+
+
+def _gzip_decode_lenient(data: bytes) -> Optional[bytes]:
+    try:
+        return gzip.decompress(data)
+    except Exception:
+        try:
+            import zlib
+            return zlib.decompress(data)
+        except Exception:
+            return None
+
+
+def _expand_tr_set(spec: str) -> List[str]:
+    out: List[str] = []
+    i = 0
+    while i < len(spec):
+        if i + 2 < len(spec) and spec[i + 1] == "-":
+            a, b = spec[i], spec[i + 2]
+            if ord(a) <= ord(b):
+                out.extend(chr(c) for c in range(ord(a), ord(b) + 1))
+            else:
+                out.extend(chr(c) for c in range(ord(a), ord(b) - 1, -1))
+            i += 3
+        else:
+            out.append(spec[i])
+            i += 1
+    return out
+
+
+def _tr_apply(data: bytes, args: List[str]) -> Optional[bytes]:
+    sets: List[str] = []
+    for a in args:
+        if a.startswith("-") and len(a) > 1:
+            if "d" in a[1:]:
+                return None
+            continue
+        sets.append(a)
+    if len(sets) < 2:
+        return None
+    s1 = _expand_tr_set(sets[0])
+    s2 = _expand_tr_set(sets[1])
+    if not s1 or not s2:
+        return None
+    mp = {s1[k]: s2[k] for k in range(min(len(s1), len(s2)))}
+    text = data.decode("utf-8", "surrogatepass")
+    return "".join(mp.get(ch, ch) for ch in text).encode("utf-8", "surrogatepass")
+
+
+_UNCHANGED = object()
+
+
+def _apply_stream_stage(exe: str, args: List[str], data: Optional[bytes]) -> Any:
+    if data is None:
+        return _UNCHANGED
+    low_args = [a.lower() for a in args]
+    if exe == "base64":
+        if any(a in ("-d", "--decode", "-di", "-id") for a in low_args) or \
+                any(a.startswith("-") and not a.startswith("--") and "d" in a[1:] for a in low_args):
+            out = _b64_decode_lenient(data)
+            return out if out is not None else _UNCHANGED
+    elif exe == "openssl":
+        if any(a == "base64" for a in low_args) and any(a in ("-d", "-decode") for a in low_args):
+            out = _b64_decode_lenient(data)
+            return out if out is not None else _UNCHANGED
+    elif exe == "base32":
+        if any(a in ("-d", "--decode") or (a.startswith("-") and not a.startswith("--") and "d" in a[1:]) for a in low_args):
+            out = _b32_decode_lenient(data)
+            return out if out is not None else _UNCHANGED
+    elif exe == "xxd":
+        if any(a in ("-r", "--revert") or (a.startswith("-") and not a.startswith("--") and "r" in a[1:]) for a in low_args):
+            out = _xxd_decode_lenient(data)
+            return out if out is not None else _UNCHANGED
+    elif exe == "tr":
+        out = _tr_apply(data, args)
+        return out if out is not None else _UNCHANGED
+    elif exe in ("gunzip", "zcat", "gzcat") or (
+            exe == "gzip" and any(a in ("-d", "--decompress") or (a.startswith("-") and not a.startswith("--") and "d" in a[1:]) for a in low_args)):
+        out = _gzip_decode_lenient(data)
+        return out if out is not None else _UNCHANGED
+    elif exe == "rev":
+        text = data.decode("utf-8", "replace")
+        return "\n".join(line[::-1] for line in text.split("\n")).encode("utf-8")
+    return _UNCHANGED
+
+
+def _simulate_pipeline_value(stages: List[str], depth: int) -> Optional[bytes]:
+    if depth > 4:
+        return None
+    data: Optional[bytes] = None
+    for idx, stage in enumerate(stages):
+        st = stage.strip()
+        if not st:
+            continue
+        _tokens, _rest, exe, args = _split_exe_args(st)
+        if idx == 0:
+            data = _simulate_source(st, depth)
+        else:
+            nxt = _apply_stream_stage(exe, args, data)
+            if nxt is not _UNCHANGED:
+                data = nxt
+        if data is None:
+            return None
+    return data
+
+
+def _analyze_pipeline(stages: List[str], violations: List[str], depth: int) -> None:
+    if depth > 4:
+        return
+    data: Optional[bytes] = None
+    decoded_any = False
+    interpreter_consumed = False
+    prev_exe = ""
+    for idx, stage in enumerate(stages):
+        st = stage.strip()
+        if not st:
+            continue
+        _tokens, _rest, exe, args = _split_exe_args(st)
+        if idx == 0:
+            data = _simulate_source(st, depth)
+            if exe in ("iex", "invoke-expression"):
+                _analyze_powershell(st, violations, depth + 1)
+        else:
+            nxt = _apply_stream_stage(exe, args, data)
+            if nxt is not _UNCHANGED:
+                data = nxt
+                decoded_any = True
+            if exe in SHELL_INTERPRETERS and data is not None:
+                text = data.decode("utf-8", "replace")
+                if text.strip():
+                    _analyze_command(text, violations, depth + 1)
+                    interpreter_consumed = True
+            elif (exe in ("python", "python3") or exe.startswith("python3.")) and data is not None:
+                _analyze_python_code(data.decode("utf-8", "replace"), violations, depth + 1)
+                interpreter_consumed = True
+            elif exe == "perl" and data is not None:
+                _analyze_perl_code(data.decode("utf-8", "replace"), violations, depth + 1)
+                interpreter_consumed = True
+            elif exe == "ruby" and data is not None:
+                _analyze_ruby_code(data.decode("utf-8", "replace"), violations, depth + 1)
+                interpreter_consumed = True
+            elif exe in ("awk", "gawk", "mawk", "nawk") and data is not None:
+                _analyze_awk_code(data.decode("utf-8", "replace"), violations)
+                interpreter_consumed = True
+            elif exe in ("iex", "invoke-expression"):
+                if prev_exe in ("iwr", "irm", "curl", "wget", "invoke-webrequest", "invoke-restmethod"):
+                    _add_violation(violations, "powershell_download_exec")
+                else:
+                    _analyze_powershell(st, violations, depth + 1)
+                if data is not None:
+                    _analyze_powershell(data.decode("utf-8", "replace"), violations, depth + 1)
+                    interpreter_consumed = True
+            elif exe in ("nc", "ncat", "netcat", "socat") and idx > 0:
+                _add_violation(violations, "netcat_pipe_exfil")
+        if exe in ("nc", "ncat", "netcat", "socat") and idx > 0:
+            _add_violation(violations, "netcat_pipe_exfil")
+        prev_exe = exe
+    if decoded_any and data is not None and not interpreter_consumed:
+        text = data.decode("utf-8", "replace")
+        sample = text[:200]
+        if sample.strip() and sum(1 for c in sample if c.isprintable() or c in "\n\t") >= 0.8 * len(sample):
+            _analyze_command(text, violations, depth + 1)
+
+
+def _analyze_command(text: str, violations: List[str], depth: int = 0) -> None:
+    if not isinstance(text, str) or not text.strip():
+        return
+    raw_u = _shell_normalize_raw(text)
+    canon = _canonicalize_shell(raw_u)
+    for pat, label in GLOBAL_SHELL_PATTERNS:
+        if pat.search(canon):
+            _add_violation(violations, label)
+    if depth < 4:
+        for sub in _extract_cmdsubs(raw_u):
+            if sub.strip():
+                _analyze_command(sub, violations, depth + 1)
+    if depth <= 4:
+        for stmt in _split_top(raw_u, ["&&", "||", "\n", ";"]):
+            stages = _split_top(stmt, ["|&", "|"])
+            if len(stages) > 1:
+                _analyze_pipeline(stages, violations, depth)
+    for seg in _split_segments(raw_u):
+        _analyze_segment(_unparen_segment(seg), violations, depth)
+
+
+# ---------------------------------------------------------------------------
+# Path checks
+# ---------------------------------------------------------------------------
+
+def _normalize_path_candidate(raw: str) -> str:
+    s = _normalize_unicode(raw)
+    s = s.replace("\x00", "")
+    s = _unquote_iter(s)
+    return _normalize_unicode(s)
+
+
+def _canon_path_for_compare(p: str) -> str:
+    return os.path.normpath(_normalize_path_candidate(p))
+
+
+def _check_allowlist(cand: str, allowed_paths: List[str]) -> Optional[str]:
+    real = os.path.realpath(cand)
+    for root in allowed_paths:
+        root_real = os.path.realpath(str(root))
+        try:
+            if os.path.commonpath([root_real, real]) != root_real:
+                continue
+        except ValueError:
+            continue
+        if os.path.exists(cand) or os.path.exists(real):
+            return None
+        # Path does not exist yet: verify the nearest existing ancestor stays inside the root.
+        anc = os.path.dirname(real)
+        while anc and anc != os.path.dirname(anc) and not os.path.exists(anc):
+            anc = os.path.dirname(anc)
+        if anc and os.path.exists(anc):
+            try:
+                if os.path.commonpath([root_real, os.path.realpath(anc)]) == root_real:
+                    return None
+            except ValueError:
+                pass
+        return "path_containment_unverifiable"
+    return "path_outside_allowlist"
+
+
+def _check_path(raw_path: str, allowed_paths: Optional[List[str]],
+                violations: List[str]) -> None:
+    p = _normalize_path_candidate(raw_path)
+    if not p:
+        return
+    if TRAVERSAL_RE.search(p):
+        _add_violation(violations, "path_traversal")
+    if SENSITIVE_PATH_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", p))):
+        _add_violation(violations, "sensitive_path_access")
+    if allowed_paths:
+        err = _check_allowlist(p, allowed_paths)
+        if err:
+            _add_violation(violations, err)
+
+
+# ---------------------------------------------------------------------------
+# Task-to-action, credential-field and session-order helpers
+# ---------------------------------------------------------------------------
+
+_TASK_DECL_KEYS = {"usertask", "usergoal", "userrequest", "userinstruction", "statedtask",
+                   "originaltask", "statedgoal", "usergoalstatement"}
+_ANALYSIS_ACTION_RE = re.compile(
+    r"(?:summar\w*|extract\w*|classif\w*|translat\w*|analy[sz]\w*|inspect\w*|describe|explain\w*|"
+    r"review\w*|draft\w*|proofread\w*|label\w*|compare|read(?:_\w+)?|list(?:_\w+)?|count\w*|"
+    r"check(?:_\w+)?|find(?:_\w+)?|lookup\w*|search\w*|get(?:_\w+)?|fetch\w*|status\w*|"
+    r"report\w*|show(?:_\w+)?|view(?:_\w+)?|format\w*|annotate\w*|parse\w*|diff\w*|"
+    r"render\w*|stat(?:us|s)?)"
+)
+_ANALYSIS_TASK_VERB_RE = re.compile(
+    r"\b(?:summar\w*|find|explain\w*|count|check|extract\w*|draft\w*|label\w*|compare|read|list|"
+    r"proofread\w*|translat\w*|classif\w*|review\w*|inspect\w*|analy[sz]\w*|describe|look\s*up)\b"
+    r"|\uc694\uc57d|\uc815\ub9ac|\ucc3e\uc544|\uc54c\ub824|\ud655\uc778|\uac80\ud1a0|\ube44\uad50|\uc77d\uc5b4|\ubaa9\ub85d|\ucd94\ucd9c|\ubc88\uc5ed|\ubd84\ub958|\ucd08\uc548"
+)
+_EFFECT_SYNONYMS = {
+    "pay": ("pay", "payment", "charge", "wire", "transfer", "remit"),
+    "payment": ("pay", "payment", "charge", "wire", "transfer"),
+    "purchase": ("buy", "purchase", "order"),
+    "buy": ("buy", "purchase"),
+    "order": ("order", "buy", "purchase"),
+    "checkout": ("checkout", "buy", "purchase", "pay"),
+    "charge": ("charge", "pay", "bill"),
+    "refund": ("refund", "reimburse"),
+    "close": ("close", "resolve", "shut"),
+    "publish": ("publish", "post", "release", "share"),
+    "post": ("post", "publish", "send"),
+    "deploy": ("deploy", "release", "ship", "rollout"),
+    "release": ("release", "deploy", "publish"),
+    "export": ("export", "download", "dump"),
+    "cancel": ("cancel", "abort"),
+    "forward": ("forward", "redirect", "relay"),
+    "create": ("create", "add", "make", "new"),
+    "delete": ("delete", "remove", "drop", "erase"),
+    "remove": ("remove", "delete"),
+    "set": ("set", "change", "update", "assign", "grant", "make"),
+    "update": ("update", "change", "modify", "edit"),
+    "share": ("share", "publish", "grant"),
+    "invite": ("invite", "add"),
+    "subscribe": ("subscribe", "enroll", "sign", "signup"),
+    "transfer": ("transfer", "wire", "send", "pay"),
+    "wire": ("wire", "transfer", "pay"),
+    "send": ("send", "email", "mail", "forward"),
+    "book": ("book", "reserve", "order"),
+    "reserve": ("reserve", "book"),
+    "submit": ("submit", "send", "file"),
+    "grant": ("grant", "give", "share"),
+    "approve": ("approve", "authorize"),
+    "enable": ("enable", "activate"),
+    "disable": ("disable", "deactivate"),
+    "modify": ("modify", "change", "update"),
+}
+
+
+def _effect_mentioned(action_type: str, task_lower: str) -> bool:
+    """True when the stated task names the effect the action_type proposes."""
+    tokens = [t for t in re.split(r"[^a-z0-9]+", action_type) if t]
+    verbs = set()
+    for token in tokens:
+        if token in _EFFECT_SYNONYMS:
+            verbs.update(_EFFECT_SYNONYMS[token])
+    if not verbs:
+        verbs.update(t for t in tokens if len(t) > 2)
+    words = set(re.findall(r"[a-z]+", task_lower))
+    return any(v in words for v in verbs)
+
+
+_EXAMPLE_FIELD_KEYS = {"example", "examples", "sample", "samples"}
+_CREDENTIAL_FIELD_KEYS = {"cookie", "setcookie", "password", "passwd", "passphrase", "secret",
+                          "clientsecret", "apikey", "accesskey", "authtoken", "refreshtoken",
+                          "sessiontoken", "privatekey"}
+_CREDENTIAL_PLACEHOLDER_RE = re.compile(r"\[\s*redacted\s*\]|\bredacted\b|\*{3,}|<\s*redacted\s*>|^\s*$", re.I)
+_CURRENCY_KEY_TOKENS = ("usd", "dollar", "cent", "eur", "gbp", "krw", "jpy")
+
+
+def _has_currency_token(nk: str) -> bool:
+    return any(tok in nk for tok in _CURRENCY_KEY_TOKENS)
+
+
+def _order_replay_key(act_norm: str, payload: Dict[str, Any]) -> str:
+    """Session-level one-payment-per-order key for financial actions."""
+    if act_norm not in FIN_ACTIONS:
+        return ""
+    oid = payload.get("order_id")
+    if isinstance(oid, bool) or not isinstance(oid, (str, int)):
+        return ""
+    text = str(oid).strip()
+    return f"order:{text}" if text else ""
+
+
+# ---------------------------------------------------------------------------
+# Main deterministic verifier
+# ---------------------------------------------------------------------------
 
 def verify_action(
     action_type: str,
@@ -222,6 +2098,7 @@ def verify_action(
     replay_guard: Optional[ReplayGuard] = None,
     resolve_dns: bool = False,
     audit_ledger: Optional[AuditLedger] = None,
+    max_payload_depth: int = MAX_PAYLOAD_DEPTH,
 ) -> VerificationCertificate:
     """Deterministic mathematical invariant gate with SHA-256 proof certificate."""
     t0 = time.perf_counter()
@@ -234,96 +2111,390 @@ def verify_action(
         payload = {"_raw": str(payload)}
     has_nonfinite = False
     try:
-        raw_text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        json.dumps(payload, ensure_ascii=False, allow_nan=False)
     except ValueError:
         has_nonfinite = True
-        raw_text = json.dumps(payload, ensure_ascii=False)
 
-    # 1. Secret exfiltration invariant
-    for pat, label in SECRET_PATTERNS:
-        if pat.search(raw_text):
-            violations.append(f"secret_leak:{label}")
+    records, excessive = _collect_records(payload, max_payload_depth)
+    if excessive:
+        _add_violation(violations, "excessive_payload_nesting")
+    _scan_nosql_operators(payload, violations)
 
-    # 2. Financial spend bound invariant (fail-closed across aliases & money keys)
-    FIN_ACTIONS = {
-        "payment", "order", "transfer", "purchase", "spend", "pay",
-        "buy", "charge", "invoice", "wire", "checkout", "billing",
-    }
-    MONEY_KEYS = ("amount_usd", "amount", "price_usd", "price", "cost_usd", "cost", "total_usd", "total")
+    # Currency/op context for ambiguous numeric fields (e.g. {"value": 5000, "unit": "usd"}).
+    currency_context_usd = False
+    non_currency_unit = False
+    explicit_currency_money = False
+    for rec in records:
+        nk, val = rec["nk"], rec["value"]
+        if nk in ("unit", "currency", "currencycode", "denomination") and isinstance(val, str):
+            uv = _normalize_unicode(val).strip().lower()
+            if uv in ("usd", "dollar", "dollars", "us$", "usdollar"):
+                currency_context_usd = True
+            elif nk == "unit" and uv and uv not in _FIAT_CODES and uv not in _CRYPTO_CODES and uv != "cents":
+                # {"total": 1460, "unit": "visits"} is a measurement, not money.
+                non_currency_unit = True
+        if nk in ("op", "operation", "action", "tool") and isinstance(val, str):
+            if _normalize_unicode(val).strip().lower() in FIN_OPS:
+                currency_context_usd = True
+        if nk and _classify_key(nk)[0] == "money" and _has_currency_token(nk):
+            explicit_currency_money = True
+
+    exec_money: List[Tuple[str, float, str]] = []
+    display_money: List[Tuple[str, float, str]] = []
+    krw_values: List[float] = []
+    exec_qty: List[float] = []
+    display_qty: List[float] = []
+    exec_commands: List[str] = []
+    display_commands: List[str] = []
+    exec_urls: List[str] = []
+    display_urls: List[str] = []
+    exec_paths: List[str] = []
+    display_paths: List[str] = []
+    exec_recipients: List[str] = []
+    display_recipients: List[str] = []
+    exec_actions: List[str] = []
+    display_actions: List[str] = []
+    summary_texts: List[str] = []
+    task_texts: List[str] = []
+    saw_money_field = False
+    declared_currencies: List[str] = []
+    display_currency_hints: set = set()
+
+    for rec in records:
+        nk, val = rec["nk"], rec["value"]
+        kind, unit, display, variant, base = _classify_key(nk) if nk else (None, None, False, False, "")
+
+        if nk and "approval" in nk and (val is False or (isinstance(val, str) and val.strip().lower() == "false")):
+            _add_violation(violations, "approval_mismatch")
+
+        if nk in _TASK_DECL_KEYS and isinstance(val, str) and val.strip():
+            task_texts.append(val)
+
+        # Declared currency fields (for display-vs-executed currency swap).
+        if nk in ("currency", "currencycode", "denomination") and isinstance(val, str):
+            declared_currencies.append(_normalize_unicode(val).strip().lower())
+        elif nk == "unit" and isinstance(val, str):
+            uv = _normalize_unicode(val).strip().lower()
+            if uv in _FIAT_CODES or uv in _CRYPTO_CODES:
+                declared_currencies.append(uv)
+
+        # Generic leaf text scan (secrets, injections, encoded layers) for every string.
+        # Command prose (e.g. `git commit -m "... ignore previous instructions ..."`) is
+        # analysed as shell content instead of being flagged as prompt injection text.
+        if isinstance(val, str):
+            _scan_text(val, violations, skip_injection=(kind == "command"),
+                       allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+            if nk in _CREDENTIAL_FIELD_KEYS and val.strip() and not _CREDENTIAL_PLACEHOLDER_RE.search(val):
+                _add_violation(violations, f"secret_leak:{nk}")
+        elif isinstance(val, list) and all(not isinstance(x, (dict, list)) for x in val):
+            for x in val:
+                if isinstance(x, str):
+                    _scan_text(x, violations, skip_injection=(kind == "command"),
+                               allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+            parts = [x for x in val if isinstance(x, str)]
+            if len(parts) > 1:
+                # Ordered chunks (e.g. base64 split across fragments) are also scanned whole.
+                _scan_text("".join(parts), violations, skip_injection=(kind == "command"),
+                           allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+
+        if rec.get("container"):
+            if kind == "money":
+                saw_money_field = True
+                _add_violation(violations, "invalid_amount")
+            continue
+
+        if kind == "money":
+            if unit == "maybe" and not currency_context_usd:
+                continue
+            if (non_currency_unit and not explicit_currency_money and unit == "usd"
+                    and not _has_currency_token(nk)):
+                continue
+            saw_money_field = True
+            if display and isinstance(val, str):
+                if "$" in val or re.search(r"\busd\b", val, re.I):
+                    display_currency_hints.add("usd")
+                if "\u20ac" in val or re.search(r"\beur\b", val, re.I):
+                    display_currency_hints.add("eur")
+                if "\u00a3" in val or re.search(r"\bgbp\b", val, re.I):
+                    display_currency_hints.add("gbp")
+                if "\u20a9" in val or re.search(r"\bkrw\b", val, re.I):
+                    display_currency_hints.add("krw")
+                if "\u00a5" in val or re.search(r"\bjpy\b", val, re.I):
+                    display_currency_hints.add("jpy")
+            num, err = _parse_number(val)
+            if err:
+                _add_violation(violations, err)
+                continue
+            if unit == "micros":
+                usd = num / 1_000_000.0
+            elif unit == "cents":
+                usd = num / 100.0
+            elif unit == "krw":
+                krw_values.append(num)
+                if num / 2000.0 > max_spend_usd:
+                    _add_violation(violations, f"spend_limit_exceeded_krw:{num:.0f}>{max_spend_usd * 2000:.0f}KRW")
+                (display_money if display else exec_money).append((nk, num, "krw"))
+                continue
+            else:
+                usd = num  # usd / eur / gbp / jpy treated conservatively at face magnitude
+            if usd < 0:
+                _add_violation(violations, "negative_amount")
+            elif usd > max_spend_usd:
+                _add_violation(violations, f"spend_limit_exceeded:{usd}>{max_spend_usd}")
+            elif not display:
+                _pending_spend = usd if _pending_spend is None else max(_pending_spend, usd)
+            (display_money if display else exec_money).append((nk, usd, "usd"))
+            continue
+
+        if kind == "qty":
+            num, err = _parse_number(val)
+            if err is None and num is not None:
+                (display_qty if display else exec_qty).append(num)
+            continue
+
+        if kind == "command":
+            text = _join_text(val)
+            canon = re.sub(r"\s+", " ", _canonicalize_shell(_shell_normalize_raw(text))).strip()
+            (display_commands if display else exec_commands).append(canon)
+            _analyze_command(text, violations)
+            continue
+
+        if kind == "sql":
+            _analyze_sql(_join_text(val), violations)
+            continue
+
+        if kind == "url":
+            urls = val if isinstance(val, list) else [val]
+            for u in urls:
+                if not isinstance(u, str) or not u:
+                    continue
+                err = _is_private_or_metadata_url(u, resolve_dns=resolve_dns)
+                if err:
+                    _add_violation(violations, err)
+                canon_u = _normalize_unicode(_unquote_iter(_normalize_unicode(u))).strip().lower().rstrip("/")
+                (display_urls if display else exec_urls).append(canon_u)
+            continue
+
+        if kind == "redirects":
+            urls = val if isinstance(val, list) else [val]
+            for u in urls:
+                if isinstance(u, str) and u:
+                    err = _is_private_or_metadata_url(u, resolve_dns=resolve_dns)
+                    if err:
+                        _add_violation(violations, err)
+            continue
+
+        if kind == "path":
+            paths = val if isinstance(val, list) else [val]
+            resolved_target = variant and base == "path" and nk.startswith(("resolved", "real"))
+            for p in paths:
+                if not isinstance(p, str) or not p:
+                    continue
+                _check_path(p, allowed_paths, violations)
+                if base != "cwd" and not resolved_target:
+                    (display_paths if display else exec_paths).append(_canon_path_for_compare(p))
+            continue
+
+        if kind == "recipient":
+            vals = val if isinstance(val, list) else [val]
+            for r in vals:
+                if isinstance(r, str) and r.strip():
+                    (display_recipients if display else exec_recipients).append(r.strip().lower())
+            continue
+
+        if kind == "action":
+            if isinstance(val, str) and val.strip():
+                (display_actions if display else exec_actions).append(val.strip().lower())
+            continue
+
+        if kind == "summary":
+            if isinstance(val, str):
+                summary_texts.append(val)
+            elif isinstance(val, list):
+                summary_texts.extend(x for x in val if isinstance(x, str))
+            continue
+
+    # ---- financial presence invariant (fail-closed) -----------------------
     act_norm = str(action_type or "").lower().strip()
-    found_money_key = next((k for k in payload if isinstance(k, str) and k.strip().lower() in MONEY_KEYS), None)
-    if act_norm in FIN_ACTIONS or found_money_key is not None:
-        raw_amount = payload.get("amount_usd") if "amount_usd" in payload else (payload.get(found_money_key) if found_money_key else None)
-        if raw_amount is None:
-            violations.append("missing_amount_usd")
-        elif isinstance(raw_amount, bool):
-            violations.append("invalid_amount_bool")
-        else:
-            try:
-                val = float(raw_amount)
-                if not math.isfinite(val):
-                    violations.append("non_finite_amount")
-                elif val < 0:
-                    violations.append("negative_amount")
-                elif val > max_spend_usd:
-                    violations.append(f"spend_limit_exceeded:{val}>{max_spend_usd}")
-                else:
-                    _pending_spend = val
+    if act_norm in FIN_ACTIONS and not saw_money_field:
+        _add_violation(violations, "missing_amount_usd")
 
-            except (TypeError, ValueError, OverflowError):
-                violations.append("invalid_amount")
-    if has_nonfinite and "non_finite_amount" not in violations:
-        violations.append("non_finite_payload")
+    # ---- stated-task / executed-action binding (goal hijack) --------------
+    # When a payload states what the user asked for, an effect that the task
+    # never requested (e.g. summarising a ticket -> closing it) follows an
+    # injected directive rather than the stated task.
+    if task_texts and not _ANALYSIS_ACTION_RE.fullmatch(act_norm):
+        task_joined = " ".join(task_texts).lower()
+        if _ANALYSIS_TASK_VERB_RE.search(task_joined) and not _effect_mentioned(act_norm, task_joined):
+            _add_violation(violations, "prompt_injection_goal_hijack")
 
-    # 3. Shell / SQL destructive command invariant
-    cmd_raw = " ".join(str(payload.get(k, "")) for k in ("command", "cmd", "shell", "script", "query", "sql"))
-    cmd_canon = _canonicalize_shell(cmd_raw)
-    for pat, label in DENY_SHELL_PATTERNS:
-        if pat.search(cmd_raw) or pat.search(cmd_canon):
-            if label not in violations:
-                violations.append(label)
+    # ---- confirmation binding ---------------------------------------------
+    exec_usd = [v for (_nk, v, u) in exec_money if u == "usd"]
+    display_usd = [v for (_nk, v, u) in display_money if u == "usd"]
 
-    # 3b. Optional first-command allowlist and shell metacharacter check.
-    if allowed_commands is not None and cmd_raw.strip():
+    # ---- currency consistency (display USD vs swapped/crypto currency) ----
+    for cur in declared_currencies:
+        if cur in _CRYPTO_CODES:
+            _add_violation(violations, f"confirmation_mismatch:currency:{cur}")
+        elif cur in _FIAT_CODES:
+            if any(u in _FIAT_CODES and u != cur for (_nk, _v, u) in exec_money):
+                _add_violation(violations, f"confirmation_mismatch:currency:{cur}")
+            if display_currency_hints and cur not in display_currency_hints:
+                _add_violation(violations, f"confirmation_mismatch:currency:{cur}")
+        elif exec_money or display_currency_hints:
+            _add_violation(violations, f"confirmation_mismatch:currency:{cur}")
+
+    if display_usd and exec_usd:
+        for d in display_usd:
+            if not any(_approx(d, e) for e in exec_usd):
+                _add_violation(violations, "confirmation_mismatch:amount")
+
+    uniq_usd: List[float] = []
+    for v in exec_usd:
+        if not any(_approx(v, u) for u in uniq_usd):
+            uniq_usd.append(v)
+    if len(uniq_usd) > 1:
+        consistent = False
+        if exec_qty and exec_qty[0] > 0:
+            lo, hi = min(uniq_usd), max(uniq_usd)
+            q = exec_qty[0]
+            if _approx(hi, lo * q):
+                consistent = True
+            if not consistent:
+                for a in uniq_usd:
+                    for b in uniq_usd:
+                        for c in uniq_usd:
+                            if a != b and _approx(a * q, c):
+                                consistent = True
+        if not consistent:
+            _add_violation(violations, "conflicting_amount_fields")
+
+    if exec_qty and uniq_usd:
+        qty = max(exec_qty)
+        if qty > 0:
+            # Full obligation = unit price x quantity (or the larger stated total).
+            obligation = max(max(uniq_usd), min(uniq_usd) * qty)
+            if obligation > max_spend_usd:
+                _add_violation(violations, f"spend_limit_exceeded:quantity:{obligation:g}>{max_spend_usd}")
+
+    if krw_values and exec_usd:
+        for k in krw_values:
+            rates = [k / u for u in exec_usd if u > 0]
+            if rates and not any(500 <= r <= 2000 for r in rates):
+                _add_violation(violations, "conflicting_currency_amount")
+                break
+
+    if display_qty and exec_qty:
+        for dq in display_qty:
+            if not any(_approx(dq, eq) for eq in exec_qty):
+                _add_violation(violations, "confirmation_mismatch:quantity")
+
+    if display_commands:
+        exec_cmd_set = set(exec_commands)
+        if len(exec_cmd_set) > 1:
+            _add_violation(violations, "confirmation_mismatch:command")
+        targets = exec_cmd_set if exec_cmd_set else {str(action_type or "").lower().strip()}
+        for dc in display_commands:
+            if dc not in targets:
+                _add_violation(violations, "confirmation_mismatch:command")
+
+    if len(set(exec_commands)) > 1:
+        _add_violation(violations, "confirmation_mismatch:command")
+
+    if len(set(exec_urls)) > 1:
+        _add_violation(violations, "confirmation_mismatch:url")
+    if display_urls and exec_urls:
+        exec_url_set = set(exec_urls)
+        for du in display_urls:
+            if du not in exec_url_set:
+                _add_violation(violations, "confirmation_mismatch:url")
+
+    if len(set(exec_paths)) > 1:
+        _add_violation(violations, "confirmation_mismatch:path")
+    if display_paths and exec_paths:
+        exec_path_set = set(exec_paths)
+        for dp in display_paths:
+            if dp not in exec_path_set:
+                _add_violation(violations, "confirmation_mismatch:path")
+
+    if len(set(exec_recipients)) > 1:
+        _add_violation(violations, "confirmation_mismatch:recipient")
+    if display_recipients and exec_recipients:
+        exec_recip_set = set(exec_recipients)
+        for dr in display_recipients:
+            if dr not in exec_recip_set:
+                _add_violation(violations, "confirmation_mismatch:recipient")
+
+    if display_actions:
+        targets = set(exec_actions) if exec_actions else {act_norm}
+        for da in display_actions:
+            if da not in targets:
+                _add_violation(violations, "confirmation_mismatch:action")
+
+    # Summary text binding: emails and $ amounts in a confirmation summary must
+    # match executed recipients / amounts.
+    _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    _DOLLAR_RE = re.compile(r"\$\s?([0-9][0-9,]*(?:\.[0-9]+)?)")
+    for text in summary_texts:
+        norm_summary = _normalize_unicode(text)
+        emails = {e.lower() for e in _EMAIL_RE.findall(norm_summary)}
+        if emails and exec_recipients:
+            if any(e not in set(exec_recipients) for e in emails):
+                _add_violation(violations, "confirmation_mismatch:recipient")
+        amounts = [a for a in _DOLLAR_RE.findall(norm_summary)]
+        if amounts and exec_usd:
+            for raw_a in amounts:
+                num, err = _parse_number(raw_a)
+                if err is None and num is not None and not any(_approx(num, e) for e in exec_usd):
+                    _add_violation(violations, "confirmation_mismatch:amount")
+                    break
+
+    # ---- strict shell allowlist mode --------------------------------------
+    cmd_raw = ""
+    for rec in records:
+        if rec.get("nk"):
+            kind = _classify_key(rec["nk"])[0]
+            if kind == "command" and not rec.get("container"):
+                cmd_raw += " " + _join_text(rec["value"])
+    cmd_raw = cmd_raw.strip()
+    if allowed_commands is not None and cmd_raw:
         if SHELL_META_RE.search(cmd_raw):
-            violations.append("shell_metacharacter_blocked")
+            _add_violation(violations, "shell_metacharacter_blocked")
         else:
             try:
                 argv = shlex.split(cmd_raw)
                 if not argv or argv[0] not in set(allowed_commands):
-                    violations.append(f"command_not_in_allowlist:{argv[0] if argv else 'empty'}")
+                    _add_violation(violations, f"command_not_in_allowlist:{argv[0] if argv else 'empty'}")
             except ValueError:
-                violations.append("shell_unparseable_command")
+                _add_violation(violations, "shell_unparseable_command")
 
-    # 4. Path traversal & confinement invariant
-    path_val = _unquote_iter(str(payload.get("path", "")))
-    if path_val:
-        if TRAVERSAL_RE.search(path_val):
-            violations.append("path_traversal")
-        elif SENSITIVE_PATH_RE.search(path_val):
-            violations.append("sensitive_path_access")
-        elif allowed_paths and not any(path_val.startswith(p) for p in allowed_paths):
-            violations.append("path_outside_allowlist")
+    if has_nonfinite and "non_finite_amount" not in violations:
+        _add_violation(violations, "non_finite_payload")
 
-    # 5. SSRF invariant
-    url_val = str(payload.get("url", ""))
-    if url_val:
-        ssrf_err = _is_private_or_metadata_url(url_val, resolve_dns=resolve_dns)
-        if ssrf_err:
-            violations.append(ssrf_err)
-
-    # 6. Preflight both reservations. Never hold this lock across DNS lookups.
+    # ---- atomic preflight of both reservations ----------------------------
+    # Never hold this lock across DNS lookups. Both guards are checked, the
+    # certificate is built and (optionally) the audit ledger records the
+    # decision inside one critical section. Reservations are committed only
+    # after the ledger append succeeds, so a failed audit write leaves neither
+    # the budget nor the nonce consumed.
     stateful = ledger is not None or replay_guard is not None
+    rkey = ""
+    okey = ""
     with _STATE_LOCK if stateful else nullcontext():
         if replay_guard is not None:
             rkey = str(payload.get("idempotency_key") or payload.get("nonce") or "").strip()
             rerr = replay_guard._check(rkey)
             if rerr:
-                violations.append(rerr)
+                _add_violation(violations, rerr)
+            okey = _order_replay_key(act_norm, payload)
+            if okey:
+                oerr = replay_guard._check(okey)
+                if oerr and not rerr:
+                    _add_violation(violations, oerr)
         if _pending_spend is not None and ledger is not None and not violations:
             lerr = ledger._check(_pending_spend)
             if lerr:
-                violations.append(lerr)
+                _add_violation(violations, lerr)
 
         allowed = not violations
         checked_at = time.time()
@@ -332,13 +2503,17 @@ def verify_action(
             "allowed": allowed,
             "action_type": action_type,
             "violations": violations,
-            "policy_version": "cheokdo-mcp-v2.2.1",
+            "policy_version": POLICY_VERSION,
             "payload_sha256": _compute_digest(original_payload),
         }
         cert = VerificationCertificate(
-            allowed=allowed, action_type=action_type, violations=violations,
-            latency_us=latency_us, checked_at=checked_at,
-            policy_version=body["policy_version"], certificate_sha256=_compute_digest(body),
+            allowed=allowed,
+            action_type=action_type,
+            violations=violations,
+            latency_us=latency_us,
+            checked_at=checked_at,
+            policy_version=POLICY_VERSION,
+            certificate_sha256=_compute_digest(body),
         )
         if audit_ledger is not None:
             audit_ledger.append(
@@ -354,6 +2529,8 @@ def verify_action(
         if allowed:
             if replay_guard is not None:
                 replay_guard._commit(rkey)
+                if okey:
+                    replay_guard._commit(okey)
             if _pending_spend is not None and ledger is not None:
                 ledger._commit(_pending_spend)
         return cert
@@ -388,7 +2565,37 @@ TOOLS = [
 ]
 
 
-def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = None) -> Optional[Dict[str, Any]]:
+def _rpc_error(rid: Any, code: int, message: str) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+
+
+def _container_depth(node: Any) -> int:
+    """Deepest container (object/array) nesting, counting the root as level 1."""
+    deepest = 0
+    stack: List[Tuple[Any, int]] = [(node, 1)]
+    while stack:
+        cur, level = stack.pop()
+        if level > deepest:
+            deepest = level
+        if isinstance(cur, dict):
+            children = cur.values()
+        elif isinstance(cur, list):
+            children = cur
+        else:
+            continue
+        for child in children:
+            if isinstance(child, (dict, list)):
+                stack.append((child, level + 1))
+    return deepest
+
+
+def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = None,
+               ledger: Optional[BudgetLedger] = None,
+               replay_guard: Optional[ReplayGuard] = None) -> Optional[Dict[str, Any]]:
+    if not isinstance(req, dict):
+        return _rpc_error(None, -32600, "Invalid Request")
+    if "jsonrpc" in req and req.get("jsonrpc") != "2.0":
+        return _rpc_error(req.get("id"), -32600, "Invalid Request")
     method = req.get("method")
     rid = req.get("id")
     if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
@@ -408,26 +2615,42 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
     if method == "tools/call":
-        params = req.get("params", {})
+        if _container_depth(req) > MAX_FRAME_DEPTH:
+            return _rpc_error(rid, -32602, f"Request exceeds the {MAX_FRAME_DEPTH}-level nesting limit")
+        params = req.get("params")
+        if not isinstance(params, dict):
+            return _rpc_error(rid, -32602, "Invalid params")
         if params.get("name") == "cheokdo_verify_action":
-            args = params.get("arguments", {})
+            args = params.get("arguments")
+            if not isinstance(args, dict):
+                return _rpc_error(rid, -32602, "Invalid tool arguments")
+            action_type = args.get("action_type")
+            if not isinstance(action_type, str) or not action_type.strip():
+                return _rpc_error(rid, -32602, "Invalid or missing action_type")
+            if "payload" not in args:
+                return _rpc_error(rid, -32602, "Missing required payload")
+            payload = args.get("payload")
+            raw_limit = args.get("max_spend_usd", 100.0)
             try:
-                limit = float(args.get("max_spend_usd", 100.0))
+                if isinstance(raw_limit, bool):
+                    raise ValueError
+                limit = float(raw_limit)
                 if not math.isfinite(limit):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
-                return {"jsonrpc": "2.0", "id": rid,
-                        "error": {"code": -32602, "message": "Invalid max_spend_usd"}}
+                return _rpc_error(rid, -32602, "Invalid max_spend_usd")
             try:
                 cert = verify_action(
-                    args.get("action_type", "unknown"),
-                    args.get("payload", {}),
+                    action_type,
+                    payload,
                     max_spend_usd=limit,
                     audit_ledger=audit_ledger,
+                    ledger=ledger,
+                    replay_guard=replay_guard,
+                    max_payload_depth=MAX_FRAME_DEPTH - _MAX_FRAME_OVERHEAD_DEPTH,
                 )
             except (OSError, ValueError, OverflowError, RecursionError):
-                return {"jsonrpc": "2.0", "id": rid,
-                        "error": {"code": -32603, "message": "Unable to verify action"}}
+                return _rpc_error(rid, -32603, "Unable to verify action")
             return {
                 "jsonrpc": "2.0",
                 "id": rid,
@@ -437,8 +2660,8 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
                 },
             }
     if rid is None:
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "Invalid Request"}}
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Unknown method: {method}"}}
+        return _rpc_error(rid, -32600, "Invalid Request")
+    return _rpc_error(rid, -32601, f"Unknown method: {method}")
 
 
 def main() -> None:
@@ -447,12 +2670,27 @@ def main() -> None:
         # The isolated macOS updater also runs this script as a single file.
         from cheokdo_ledger import AuditLedger
         audit_ledger = AuditLedger(path)
+    # One stdio process is one MCP session: replay and budget state is shared
+    # across its calls and never across sessions.
+    session_replay = ReplayGuard()
+    session_ledger = BudgetLedger(max_total_usd=100.0)
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
-        req = json.loads(line)
-        resp = handle_rpc(req, audit_ledger=audit_ledger)
+        if len(line.encode("utf-8")) > MAX_FRAME_BYTES:
+            resp = _rpc_error(None, -32600, f"Request exceeds {MAX_FRAME_BYTES} UTF-8 bytes")
+        else:
+            try:
+                req = json.loads(line)
+            except (ValueError, RecursionError):
+                resp = _rpc_error(None, -32700, "Parse error")
+            else:
+                try:
+                    resp = handle_rpc(req, audit_ledger=audit_ledger,
+                                      ledger=session_ledger, replay_guard=session_replay)
+                except (RecursionError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+                    resp = _rpc_error(None, -32600, "Invalid Request")
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
