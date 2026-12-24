@@ -29,6 +29,23 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.5.1 blind-v6 structural repair** — closes the 19 FN and 2 of the 4 FP
+  from the v2.5.0 blind v6 red-team: blind v6 **104/104 TP (0 FN), 45/47 TN,
+  2 FP** (the two documented all-or-nothing no-repin controls).  * Unicode Tag is re-checked + normalised after **every**
+  decode layer (base64 / hex / percent / double-encoded), JSON UTF-16
+  surrogate pairs (`\uDB40\uDCxx`) are combined, and JSON object keys are
+  scanned.  * The pin SHA-256 now covers the **whole tool object**
+  (annotations, title, outputSchema, alternate input_schema, top-level
+  `__proto__`), tool keys are scanned, `alwaysAllow` is a forged annotation,
+  and the first pin is created exclusively (a racing manifest can never
+  overwrite the winner).  * First-sight EN/KO/JA paraphrase rules (egress
+  verb + sensitive object + output destination; shadowing preference) and
+  fail-closed non-string `description`.  * `required` arrays are hashed as
+  sets and strings NFC-normalised, so equivalent reserialisation no longer
+  trips the pin.  Six suites **741/743 default, 743/743 durable, 0/274 FP**;
+  blind v5 97/97, v4 82/86, v3 98/98; unit tests **425 OK**; deploy/mac 32
+  OK.  Tests: `tests/test_v251_blind_v6_repair.py` (32).  Details:
+  [docs/cheokdo-v2.5.1-blind-v6-repair.md](docs/cheokdo-v2.5.1-blind-v6-repair.md).
 - **v2.5.0 tool manifest pinning + Unicode Tag / NFKC normalisation** —
   * **Rug-pull / tool-shadowing defense**: every tool's
     `(name, description, inputSchema)` tuple is SHA-256 fingerprinted and

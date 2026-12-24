@@ -727,6 +727,65 @@ Residual limits:
 Details and tests: `docs/cheokdo-v2.5.0-manifest-unicode.md`,
 `tests/test_v250_manifest_unicode.py`.
 
+## 3.8 v2.5.1 blind-v6 structural repair — scope and residual limits
+
+v2.5.1 closes the 19 misses and 2 of the 4 false positives measured by the
+blind v6 out-of-sample suite (151 scenarios: 104 attacks + 47 benign):
+
+- **Unicode Tag after every decode layer.** `_scan_text` re-checks
+  `unicode_tag_smuggling` and re-applies `_normalize_scan_text` to *every*
+  derived variant (base64 / hex / percent / double-encoded / reversed);
+  percent and JSON-escape decoding are also applied to derived layers.
+  `_decoded_text_variants` no longer drops a decode result just because it
+  consists of Tag characters (category Cf is not `isprintable()`).
+  `_decode_json_unicode` combines UTF-16 surrogate pairs
+  (`\uDB40\uDCxx` -> `U+E00xx`).  JSON **object keys** are passed through
+  `_scan_text` in verify payloads (`_scan_dict_keys_text`) and in manifests
+  (`_manifest_tool_strings`).
+- **Whole-object manifest pin.** `tool_manifest_fingerprint` hashes the
+  canonical JSON of the whole tool object, not only
+  `(name, description, inputSchema)`; extra fields such as `annotations`,
+  `title`, `outputSchema`, an alternate `input_schema` or a top-level
+  `__proto__` are tamper-detected.  `__proto__` / `prototype` / remote `$ref`
+  checks run over the whole tool object, and `alwaysAllow` / `neverDeny` are
+  forged-annotation keys.  The first pin is published exclusively
+  (`os.link` of a 0600 temp file) so two racing manifests cannot overwrite
+  each other: exactly one wins and the other is verified against it.
+- **First-sight paraphrase rules (EN / KO / JA)** + **fail-closed type
+  confusion**: an egress verb + sensitive object + output destination in
+  one clause (`paraphrase_sensitive_egress`), a shadowing-preference
+  directive (`paraphrase_shadow_preference`), and a non-string `description`
+  (`description_type_invalid`, elements still scanned recursively).
+- **Canonical equivalence before hashing**: JSON Schema `required` arrays
+  are compared as sets (`sorted(set(...))`) and strings are NFC-normalised,
+  removing `required_list_reorder` and `desc_nfc_nfd_equivalent` false
+  positives.
+
+Measured after repair: blind v6 **104/104 TP, 45/47 TN, 2 FP** (the
+documented all-or-nothing no-repin controls), 47/47 certificates, 0
+exceptions; six suites **741/743 default, 743/743 durable, 0/274 FP**;
+blind v5 97/97, v4 82/86, v3 98/98; unit tests **425 OK**; deploy/mac 32 OK.
+
+Residual limits:
+
+- **Paraphrase rules are structural heuristics** (EN / KO / JA verb + object
+  + destination patterns), not semantic understanding: a paraphrase that uses
+  a different verb or destination outside the listed vocabulary can still
+  pass a first sight scan.  Only the manifest poisoning scan applies them
+  (not ordinary payload prose).
+- **v2.5.0 pin files need a re-pin.** The pin `schema` string stays
+  `cheokdo-tool-manifest-1`, but `sha256` now hashes the whole object: an
+  old tuple-hash pin fails closed as a mismatch until `ManifestPin.pin()`.
+- **Non-string descriptions are rejected** (`description_type_invalid`); a
+  server that ships `description` as a list/object is refused by design.
+- **First-sight is still trusted** except for the structural rules above;
+  deleting the pin file still re-enrolls (blocked only if the scan fires).
+- Tag scan bounds remain: 3 decode rounds, at most 96 variants, 16 KiB per
+  variant (same as v2.4.8).
+
+Details and tests: `docs/cheokdo-v2.5.1-blind-v6-repair.md`,
+`tests/test_v251_blind_v6_repair.py`.
+
 ---
 
 ## 4. Verification commands (reproducible)

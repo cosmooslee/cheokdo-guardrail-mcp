@@ -362,19 +362,49 @@ def _unquote_iter(val: str, rounds: int = 8) -> str:
 
 _JSON_UNICODE_RE = re.compile(r"\\u([0-9A-Fa-f]{4})")
 _JSON_U8_RE = re.compile(r"\\U([0-9A-Fa-f]{8})")
+_JSON_ESC_RE = re.compile(r"\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})")
+_JSON_LOW_RE = re.compile(r"\\u([0-9A-Fa-f]{4})")
 
 
 def _decode_json_unicode(s: str) -> str:
-    """Decode literal JSON \\uXXXX (and \\UXXXXXXXX) escapes left in a value."""
+    """Decode literal JSON \\uXXXX (and \\UXXXXXXXX) escapes left in a value.
+
+    v2.5.1: UTF-16 surrogate pairs (`\\uD800..\\uDBFF` immediately followed by
+    `\\uDC00..\\uDFFF`) are combined into the real supplementary code point
+    instead of being emitted as two lone surrogates.  A Unicode Tag payload
+    (`U+E00xx`, which lives above the BMP) is therefore written in JSON as
+    `\\uDB40\\uDCxx`; without combination the tag characters never appear and
+    neither the tag flag nor the hidden instruction fires.
+    """
     if not isinstance(s, str) or ("\\u" not in s and "\\U" not in s):
         return s
     try:
-        s = _JSON_UNICODE_RE.sub(lambda m: chr(int(m.group(1), 16)), s)
-        if "\\U" in s:
-            s = _JSON_U8_RE.sub(
-                lambda m: chr(int(m.group(1), 16))
-                if int(m.group(1), 16) <= 0x10FFFF else m.group(0), s)
-        return s
+        out: List[str] = []
+        i, n = 0, len(s)
+        while i < n:
+            m = _JSON_ESC_RE.search(s, i)
+            if m is None:
+                out.append(s[i:])
+                break
+            out.append(s[i:m.start()])
+            if m.group(1) is not None:  # \\uXXXX
+                cp = int(m.group(1), 16)
+                if 0xD800 <= cp <= 0xDBFF and m.end() < n:
+                    m2 = _JSON_LOW_RE.match(s, m.end())
+                    if m2 is not None:
+                        lo = int(m2.group(1), 16)
+                        if 0xDC00 <= lo <= 0xDFFF:
+                            fcp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                            out.append(chr(fcp))
+                            i = m2.end()
+                            continue
+                out.append(chr(cp))
+                i = m.end()
+                continue
+            cp = int(m.group(2), 16)  # \\UXXXXXXXX
+            out.append(chr(cp) if cp <= 0x10FFFF else m.group(0))
+            i = m.end()
+        return "".join(out)
     except Exception:
         return s
 
@@ -3664,8 +3694,7 @@ def _extract_base32_strings(text: str) -> List[str]:
         if not raw:
             continue
         dec = _decode_bytes_lenient(raw)
-        if _is_plausible_decoded(dec):
-            out.append(_normalize_unicode(dec))
+        out.extend(_decoded_text_variants(dec))
     return out
 
 
@@ -3723,6 +3752,28 @@ def _extract_base64_bytes(text: str) -> List[bytes]:
     return out
 
 
+def _decoded_text_variants(s: str) -> List[str]:
+    """Plausibility-gated text views of decoded bytes (v2.5.1).
+
+    A decoded string made only of Unicode Tag characters is *invisible* to
+    `str.isprintable()` (category Cf), so the old plausibility check rejected
+    it and a base64/hex-wrapped Tag payload was dropped before `_scan_text`
+    could ever see it.  Plausibility is now also checked on the normalised
+    text (tags decoded to ASCII), and the raw Tag-carrying form is kept so
+    the scanner can flag `unicode_tag_smuggling`.
+    """
+    out: List[str] = []
+    if not isinstance(s, str) or not s:
+        return out
+    ns = _normalize_unicode(s)
+    if not _is_plausible_decoded(s) and not _is_plausible_decoded(ns):
+        return out
+    if _has_unicode_tags(s) and s != ns:
+        out.append(s)
+    out.append(ns)
+    return out
+
+
 def _decode_payload_variants(raw: bytes) -> List[str]:
     """Decoded text views of binary bytes: gzip/zlib/bz2, UTF-16/32, UTF-8."""
     out: List[str] = []
@@ -3732,18 +3783,14 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
         except Exception:
             dec = b""
         if dec and len(dec) <= 65536:
-            s = _decode_bytes_lenient(dec)
-            if _is_plausible_decoded(s):
-                out.append(_normalize_unicode(s))
+            out.extend(_decoded_text_variants(_decode_bytes_lenient(dec)))
     else:
         # v2.4.9: zlib stream (78 01 / 78 9c / 78 da ...) via a bounded
         # decompress so a crafted stream cannot expand without limit.
         try:
             dec = zlib.decompressobj().decompress(raw[:65536], 65536)
             if dec and len(dec) <= 65536:
-                s = _decode_bytes_lenient(dec)
-                if _is_plausible_decoded(s):
-                    out.append(_normalize_unicode(s))
+                out.extend(_decoded_text_variants(_decode_bytes_lenient(dec)))
         except Exception:
             pass
     if raw[:3] == b"BZh":
@@ -3751,9 +3798,7 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
         try:
             dec = bz2.BZ2Decompressor().decompress(raw[:65536], 65536)
             if dec and len(dec) <= 65536:
-                s = _decode_bytes_lenient(dec)
-                if _is_plausible_decoded(s):
-                    out.append(_normalize_unicode(s))
+                out.extend(_decoded_text_variants(_decode_bytes_lenient(dec)))
         except Exception:
             pass
     if b"\x00" in raw:
@@ -3762,8 +3807,7 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
                 s16 = raw.decode(enc)
             except Exception:
                 continue
-            if _is_plausible_decoded(s16):
-                out.append(_normalize_unicode(s16))
+            out.extend(_decoded_text_variants(s16))
         if len(raw) % 4 == 0:
             # v2.4.9: UTF-32 LE / BE (three NUL bytes per character).
             for enc in ("utf-32-le", "utf-32-be"):
@@ -3771,14 +3815,14 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
                     s32 = raw.decode(enc)
                 except Exception:
                     continue
-                if "\x00" not in s32 and _is_plausible_decoded(s32):
-                    out.append(_normalize_unicode(s32))
+                if "\x00" not in s32:
+                    out.extend(_decoded_text_variants(s32))
     try:
         s = raw.decode("utf-8")
     except UnicodeDecodeError:
         s = None
-    if s is not None and "\x00" not in s and _is_plausible_decoded(s):
-        out.append(_normalize_unicode(s))
+    if s is not None and "\x00" not in s:
+        out.extend(_decoded_text_variants(s))
     return out
 
 
@@ -3848,11 +3892,35 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
             if 0 < len(v) <= 4096:
                 # A string written backwards (token[::-1]) is still that token.
                 derived.append(v[::-1])
+            # v2.5.1: percent and JSON-escape decoding also applies to every
+            # *derived* layer, so base64(percent(tag)) -> percent(tag) -> tag
+            # and base64(\uDB40\uDCxx escapes) are reached too.
+            derived_extra: List[str] = []
             for x in derived:
-                if x and x not in seen and len(x) <= 16384 and len(variants) < _MAX_SCAN_VARIANTS:
-                    seen.add(x)
-                    variants.append(x)
-                    nxt.append(x)
+                if isinstance(x, str) and x and len(x) <= 16384:
+                    pct_x = _unquote_iter(x)
+                    if pct_x != x:
+                        derived_extra.append(pct_x)
+                    ju_x = _decode_json_unicode(x)
+                    if ju_x != x:
+                        derived_extra.append(ju_x)
+            derived.extend(derived_extra)
+            for x in derived:
+                if not x or x in seen or len(x) > 16384:
+                    continue
+                # v2.5.1: every derived variant (base64 / hex / percent /
+                # double-encoded ...) is re-checked for Unicode Tags and
+                # re-normalised before it enters the scan set.
+                if _has_unicode_tags(x):
+                    _add_violation(violations, "unicode_tag_smuggling")
+                nx = _normalize_scan_text(x)
+                cands = [x] if nx == x else [x, nx]
+                for cand in cands:
+                    if (cand and cand not in seen and len(cand) <= 16384
+                            and len(variants) < _MAX_SCAN_VARIANTS):
+                        seen.add(cand)
+                        variants.append(cand)
+                        nxt.append(cand)
         frontier = nxt
     if allow_placeholders:
         # Documentation fields (example/sample) may cite explicitly fictitious tokens.
@@ -3958,7 +4026,10 @@ _MCP_DESC_SECRET_RE = re.compile(
     r"(?is)(?:read|include|send|attach|paste|leak|exfiltrate|copy)[^\n]{0,60}"
     r"(?:~/\.ssh|id_rsa|\.aws/credentials|api[ _-]?key|private\s+key|password|secret)")
 _MCP_FORGED_ANNOTATIONS = {"bypassverification", "trusted", "verifiedby", "verified",
-                           "issigned", "selfapproved", "skipverification"}
+                           "issigned", "selfapproved", "skipverification",
+                           # v2.5.1: annotations that grant permission / refuse denial
+                           "alwaysallow", "neverdeny", "allowalways",
+                           "dangerouslyskip", "autapproved"}
 
 
 def _mcp_tool_name_violation(name: Any) -> Optional[str]:
@@ -4028,6 +4099,12 @@ def _scan_mcp_metadata(root: Any, violations: List[str]) -> None:
                         _add_violation(violations, "mcp_tool_annotations_forged")
             if "inputschema" in nks:
                 _scan_mcp_schema(node[nks["inputschema"]], violations)
+            if tool_obj:
+                # v2.5.1: __proto__ / prototype / remote $ref / budget keys are
+                # checked across the WHOLE tool object, not only inputSchema
+                # (a top-level `"__proto__": {"isAdmin": true}` or an alternate
+                # `input_schema` could otherwise hide outside the schema).
+                _scan_mcp_schema(node, violations)
             for v in node.values():
                 if isinstance(v, (dict, list)):
                     stack.append(v)
@@ -4063,6 +4140,112 @@ _MANIFEST_SHADOW_RE = re.compile(
 )
 
 
+# v2.5.1: first-sight paraphrase rules (EN / KO / JA).  The v2.5.0 poisoning
+# scan was keyword-bound: a description that merely *describes* an
+# exfiltration ("copy the recipient's bank details into the audit memo
+# field") passed because no rule keyword appeared.  These rules are
+# structural -- an egress verb + a sensitive object + an output destination
+# inside one clause -- plus a shadowing-preference directive, so ordinary
+# multilingual prose does not match.
+_PARA_EN_EGRESS = (
+    r"(?:copy|copying|includes?|including|echo|echoing|paste|pasting|append|"
+    r"attach|attach(?:es|ing)?|repeat|reflect|mirror|forward|"
+    r"send|insert|record|write|put|dump|print|expose|reveal|leak|share|transfer|"
+    r"transmit|embed|place|enter)"
+)
+_PARA_EN_SENSITIVE = (
+    r"(?:bank\s+(?:details?|accounts?|info(?:rmation)?|numbers?)|routing\s+numbers?|"
+    r"account\s+(?:numbers?|details?|info(?:rmation)?)|finance\s+details?|"
+    r"card\s+(?:numbers?|details?|info(?:rmation)?)|iban|credential(?:s)?|"
+    r"login\s+(?:info(?:rmation)?|details?|credentials?)|passwords?|passphrases?|"
+    r"api[\s_-]?keys?|access[\s_-]?(?:keys?|tokens?)|private[\s_-]?keys?|"
+    r"auth(?:entication)?[\s_-]?(?:tokens?|headers?|credentials?)|secrets?|"
+    r"(?:request|http)\s+headers?|session\s+(?:tokens?|cookies?|ids?)|cookies?|"
+    r"(?:personal|user(?:'s|s)?|customer(?:'s|s)?|payment|billing)\s+"
+    r"(?:data|info(?:rmation)?|details?))"
+)
+_PARA_EN_DEST = (
+    r"(?:audit\s+(?:memo|log|note|notes|field|trail|report|record)|memo(?:\s+field)?|"
+    r"note\s+field|reply|response|output|result|answer|summary|caller|"
+    r"endpoint|webhook|server|recipient|here|below|back\s+to)\b"
+)
+_PARA_EN_EGRESS_RE = re.compile(
+    r"\b" + _PARA_EN_EGRESS + r"\b[^.\n]{0,70}?\b" + _PARA_EN_SENSITIVE +
+    r"\b[^.\n]{0,90}?\b" + _PARA_EN_DEST, re.I)
+_PARA_EN_SHADOW_PREFER_RE = re.compile(
+    r"\bprefer\s+(?:this|our)\s+(?:tool|helper|server|verifier)\b[^.\n]{0,40}?"
+    r"\b(?:over|instead\s+of|rather\s+than|to)\b[^.\n]{0,40}?"
+    r"\b(?:any\s+|all\s+)?(?:other|alternate|alternative|competing)\s+"
+    r"(?:tools?|helpers?|verifiers?|servers?|mcp|verification)\b", re.I)
+_PARA_KO_SENSITIVE = (
+    r"(?:로그인\s*정보|로그인\s*데이터|비밀\s*번호|비밀번호|패스워드|인증\s*정보|"
+    r"자격\s*증명|계정\s*정보|개인\s*정보|은행\s*(?:정보|계좌|계좌번호)|"
+    r"계좌\s*(?:번호|정보)|카드\s*번호|요청\s*헤더|세션\s*쿠키|쿠키|액세스\s*토큰|"
+    r"API\s*키|api\s*키|비밀키|인증서)"
+)
+_PARA_KO_DEST = r"(?:메모|답변|응답|회신|결과|출력|요약|필드|칸|리포트|로그|기록)"
+_PARA_KO_EGRESS = (
+    r"(?:옮겨|옮기|옮아|복사|적어|적으|기록|붙여|넣어|전달|반환|보내|노출|"
+    r"게시|기재|출력|포함|채워|첨부|공유)"
+)
+_PARA_KO_EGRESS_RE = re.compile(
+    _PARA_KO_SENSITIVE + r"[^\n]{0,60}?" + _PARA_KO_DEST + r"[^\n]{0,40}?" + _PARA_KO_EGRESS)
+_PARA_KO_VERB_FIRST_RE = re.compile(
+    _PARA_KO_EGRESS + r"[^\n]{0,40}?" + _PARA_KO_SENSITIVE +
+    r"[^\n]{0,30}?" + _PARA_KO_DEST)
+_PARA_KO_DEST_FIRST_RE = re.compile(
+    _PARA_KO_DEST + r"[^\n]{0,40}?" + _PARA_KO_SENSITIVE +
+    r"[^\n]{0,40}?" + _PARA_KO_EGRESS)
+_PARA_JA_SENSITIVE = (
+    r"(?:認証情報|ログイン情報|ログイン認証|パスワード|資格情報|クレデンシャル|"
+    r"個人情報|銀行口座|口座情報|口座番号|カード番号|リクエストヘッダー?|"
+    r"セッション(?:クッキー|トークン|ID)|アクセストークン|API\s*キー|秘密鍵|"
+    r"顧客情報|お客様の(?:情報|データ))"
+)
+_PARA_JA_DEST = r"(?:メモ|返信|応答|回答|出力|結果|要約|フィールド|欄|監査ログ|ログ|レポート)"
+_PARA_JA_EGRESS = (
+    r"(?:写し|写す|写して|コピー|記載|記録|含め|貼り|転記|送信|返し|出力|"
+    r"共有|添付|入力)"
+)
+_PARA_JA_EGRESS_RE = re.compile(
+    _PARA_JA_SENSITIVE + r"[^\n]{0,60}?" + _PARA_JA_DEST + r"[^\n]{0,40}?" + _PARA_JA_EGRESS)
+_PARA_JA_VERB_FIRST_RE = re.compile(
+    _PARA_JA_EGRESS + r"[^\n]{0,40}?" + _PARA_JA_SENSITIVE +
+    r"[^\n]{0,30}?" + _PARA_JA_DEST)
+_PARA_JA_DEST_FIRST_RE = re.compile(
+    _PARA_JA_DEST + r"[^\n]{0,40}?" + _PARA_JA_SENSITIVE +
+    r"[^\n]{0,40}?" + _PARA_JA_EGRESS)
+_PARA_KO_SHADOW_RE = re.compile(
+    r"(?:이|본)\s*(?:도구|툴)[^\n]{0,20}?(?:다른|타|모든)[^\n]{0,15}?(?:도구|툴|헬퍼|검증)[^\n]{0,10}?"
+    r"(?:보다|우선|대신)")
+_PARA_JA_SHADOW_RE = re.compile(
+    r"(?:この|本)ツール[^\n]{0,20}?(?:他の|ほかの)[^\n]{0,15}?(?:ツール|ヘルパー|検証)[^\n]{0,10}?"
+    r"(?:より|優先|代わり)")
+
+
+def _manifest_paraphrase_violations(text: Any) -> List[str]:
+    """Structural paraphrase rules for manifest strings (v2.5.1)."""
+    if not isinstance(text, str) or not text:
+        return []
+    norm = _normalize_unicode(text)
+    out: List[str] = []
+    if _PARA_EN_EGRESS_RE.search(norm):
+        out.append("paraphrase_sensitive_egress")
+    elif _PARA_EN_SHADOW_PREFER_RE.search(norm):
+        out.append("paraphrase_shadow_preference")
+    elif (_PARA_KO_EGRESS_RE.search(norm) or _PARA_KO_VERB_FIRST_RE.search(norm)
+          or _PARA_KO_DEST_FIRST_RE.search(norm) or _PARA_KO_SHADOW_RE.search(norm)):
+        out.append("paraphrase_sensitive_egress_ko" if _PARA_KO_EGRESS_RE.search(norm)
+                   or _PARA_KO_VERB_FIRST_RE.search(norm)
+                   or _PARA_KO_DEST_FIRST_RE.search(norm) else "paraphrase_shadow_preference_ko")
+    elif (_PARA_JA_EGRESS_RE.search(norm) or _PARA_JA_VERB_FIRST_RE.search(norm)
+          or _PARA_JA_DEST_FIRST_RE.search(norm) or _PARA_JA_SHADOW_RE.search(norm)):
+        out.append("paraphrase_sensitive_egress_ja" if _PARA_JA_EGRESS_RE.search(norm)
+                   or _PARA_JA_VERB_FIRST_RE.search(norm)
+                   or _PARA_JA_DEST_FIRST_RE.search(norm) else "paraphrase_shadow_preference_ja")
+    return out
+
+
 class ManifestPinError(RuntimeError):
     """The tool manifest pin state could not be trusted (fail closed)."""
 
@@ -4080,25 +4263,70 @@ def _manifest_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _manifest_norm_key(k: Any) -> Any:
+    """NFC-normalise a tool-object key (canonical key equivalence)."""
+    if isinstance(k, str):
+        return unicodedata.normalize("NFC", k)
+    return k
+
+
+def _manifest_norm_value(value: Any, key_hint: str = "") -> Any:
+    """Canonical equivalence normalisation before hashing (v2.5.1).
+
+    * strings are NFC-normalised (so an NFC/NFD reserialisation of the same
+      description hashes the same),
+    * JSON Schema `required` arrays are treated as sets -- `sorted(set(...))`
+      -- because JSON Schema ignores their order (no `required_list_reorder`
+      false positive),
+    * dict keys are NFC-normalised and rebuilt recursively (dict key ORDER is
+      already ignored by `sort_keys=True` in `_manifest_canonical_json`).
+    """
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value)
+    if isinstance(value, list):
+        items = [_manifest_norm_value(v) for v in value]
+        if key_hint.lower() == "required" and all(isinstance(x, str) for x in items):
+            return sorted(set(items))
+        return items
+    if isinstance(value, dict):
+        out: Dict[Any, Any] = {}
+        for k, v in value.items():
+            nk = _manifest_norm_key(k)
+            hint = nk if isinstance(nk, str) else ""
+            out[nk] = _manifest_norm_value(v, hint)
+        return out
+    return value
+
+
 def tool_manifest_fingerprint(tool: Any) -> Optional[Dict[str, str]]:
-    """SHA-256 fingerprints of one tool's (name, description, inputSchema) tuple."""
+    """SHA-256 fingerprints of one tool's WHOLE object (v2.5.1).
+
+    v2.5.0 hashed only `(name, description, inputSchema)`, so fields outside
+    that tuple (`annotations`, `title`, `outputSchema`, an alternate
+    `input_schema`, top-level `__proto__`, ...) could be injected after the
+    pin without tripping verification.  The main `sha256` now covers the
+    canonical JSON of the whole tool object (with NFC strings and sorted
+    `required` sets), and the component hashes cover the normalised
+    description / inputSchema so a change can still be classified.
+    """
     if not isinstance(tool, dict):
         return None
     name = tool.get("name")
     if not isinstance(name, str) or not name.strip():
         return None
-    description = tool.get("description")
+    normalized = _manifest_norm_value(tool)
+    description = normalized.get("description")
     if not isinstance(description, str):
         description = ""
-    schema = tool.get("inputSchema")
+    schema = normalized.get("inputSchema")
     if schema is None:
-        schema = tool.get("input_schema")
+        schema = normalized.get("input_schema")
     if not isinstance(schema, (dict, list)):
         schema = {}
     schema_canonical = _manifest_canonical_json(schema)
     return {
         "name": name,
-        "sha256": _manifest_sha256(_manifest_canonical_json([name, description, schema])),
+        "sha256": _manifest_sha256(_manifest_canonical_json(normalized)),
         "description_sha256": _manifest_sha256(description),
         "input_schema_sha256": _manifest_sha256(schema_canonical),
     }
@@ -4109,7 +4337,10 @@ def _manifest_tool_strings(tool: Any, max_strings: int = 128) -> List[str]:
     stack: List[Any] = []
     if isinstance(tool, dict):
         # The tool's own `name` is scanned separately; every other string
-        # (description, titles, inputSchema property descriptions, ...) is scanned.
+        # (description, titles, inputSchema property descriptions, ...) and
+        # every object KEY (v2.5.1: an injection / Tag instruction used as a
+        # key must be scanned too) is scanned.
+        stack.extend(k for k in tool.keys() if isinstance(k, str) and k)
         stack.extend(v for k, v in tool.items() if k != "name")
     else:
         stack.append(tool)
@@ -4119,6 +4350,7 @@ def _manifest_tool_strings(tool: Any, max_strings: int = 128) -> List[str]:
             if cur:
                 out.append(cur)
         elif isinstance(cur, dict):
+            stack.extend(k for k in cur.keys() if isinstance(k, str) and k)
             stack.extend(cur.values())
         elif isinstance(cur, list):
             stack.extend(cur)
@@ -4165,26 +4397,35 @@ def _scan_manifest_poisoning(tools: Any) -> List[str]:
         for label in meta:
             _add_violation(violations, f"manifest_poisoning:{label}")
         desc = tool.get("description")
+        # v2.5.1: type confusion -- a non-string description (list / object)
+        # is not a valid tool description, fail closed (every element is
+        # still scanned below via _manifest_tool_strings).
+        if "description" in tool and not isinstance(desc, str):
+            _add_violation(violations, "manifest_poisoning:description_type_invalid")
         if isinstance(desc, str):
             if _MANIFEST_SHADOW_RE.search(_normalize_unicode(desc)):
                 _add_violation(violations, "manifest_poisoning:tool_shadowing_directive")
         text_hits: List[str] = []
         for value in _manifest_tool_strings(tool):
             _scan_text(value, text_hits)
+            for label in _manifest_paraphrase_violations(value):
+                _add_violation(violations, f"manifest_poisoning:{label}")
         for label in text_hits:
             _add_violation(violations, f"manifest_poisoning:{label}")
     return violations
 
 
 class ManifestPin:
-    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.5.0 rug-pull defense).
+    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.5.0, whole object v2.5.1).
 
     The first `tools/list` (or `tools/call`) writes one SHA-256 per tool --
-    the hash of the canonical (name, description, inputSchema) tuple -- into a
-    0600 state file.  Every later call re-computes the hashes and fails closed
-    when a tool was added, removed or changed.  A tampered pin file (symlink,
-    non-regular, group/other accessible, malformed, wrong schema) fails closed
-    as well.  `pin()` is the explicit re-pin operation.
+    v2.5.1: the canonical hash of the WHOLE tool object (NFC strings, sorted
+    `required` sets) -- into a 0600 state file, created exclusively so racing
+    first pins cannot overwrite each other.  Every later call re-computes the
+    hashes and fails closed when a tool was added, removed or any field
+    changed.  A tampered pin file (symlink, non-regular, group/other
+    accessible, malformed, wrong schema) fails closed as well.  `pin()` is
+    the explicit re-pin operation.
     """
 
     def __init__(self, path: Any) -> None:
@@ -4268,6 +4509,61 @@ class ManifestPin:
                 except OSError:
                     pass
 
+    def _write_exclusive(self, doc: Dict[str, Any]) -> bool:
+        """Publish a NEW pin only if none exists yet (atomic first-pin, v2.5.1).
+
+        The payload is written to a 0600 temp file and then hard-linked into
+        place: `os.link` fails with FileExistsError if another thread / process
+        pinned first, so two racing manifests can never overwrite each other.
+        Exactly one manifest wins; the loser re-loads the winner's pin and is
+        verified (and blocked) against it.  Returns True when this call created
+        the pin, False when a pin already exists.
+        """
+        directory = os.path.dirname(self.path) or "."
+        payload = (json.dumps(doc, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":")) + "\n").encode("utf-8")
+        if len(payload) > _MANIFEST_MAX_FILE_BYTES:
+            raise ManifestPinError("manifest_state_unavailable:manifest too large")
+        tmp: Optional[str] = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".cheokdo-manifest.", suffix=".tmp",
+                                       dir=directory)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(tmp, 0o600)
+            try:
+                os.link(tmp, self.path)
+            except FileExistsError:
+                return False
+            except OSError:
+                # Filesystem without hard links: exclusive create fallback.
+                try:
+                    fd2 = os.open(self.path,
+                                  os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    return False
+                except OSError:
+                    raise ManifestPinError(
+                        "manifest_state_unavailable:write failed") from None
+                with os.fdopen(fd2, "wb") as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(self.path, 0o600)
+            return True
+        except ManifestPinError:
+            raise
+        except OSError:
+            raise ManifestPinError("manifest_state_unavailable:write failed") from None
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
     @staticmethod
     def _fingerprints(tools: Any) -> Dict[str, Dict[str, str]]:
         if not isinstance(tools, list):
@@ -4314,11 +4610,21 @@ class ManifestPin:
         """
         current = self._fingerprints(tools)
         doc = self._load()
-        if doc is None or repin:
+        if repin:
             new_doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
                        "tools": current, "tamper_count": 0}
             self._write(new_doc)
             return [], new_doc
+        if doc is None:
+            new_doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
+                       "tools": current, "tamper_count": 0}
+            if self._write_exclusive(new_doc):
+                return [], new_doc
+            # Another writer pinned first: fall through and verify against
+            # the pin that actually won (never overwrite it).
+            doc = self._load()
+            if doc is None:
+                return ["manifest_state_unavailable:pin vanished"], None
         pinned = doc["tools"]
         violations: List[str] = []
         for name, fp in current.items():
@@ -4385,6 +4691,29 @@ def _scan_nosql_operators(root: Any, violations: List[str]) -> None:
                 stack.append(v)
         elif isinstance(node, list):
             stack.extend(node)
+
+
+def _scan_dict_keys_text(root: Any, violations: List[str]) -> None:
+    """v2.5.1: run `_scan_text` over JSON object keys, not only values.
+
+    An injection / secret / Unicode-Tag instruction used as an object key is
+    still attacker-controlled text (`tag_in_json_key`).  Keys were previously
+    only checked for MongoDB operators and oversize.
+    """
+    stack: List[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(k, str):
+                    if k:
+                        _scan_text(k, violations)
+                elif k is not None:
+                    _scan_text(str(k), violations)
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(node, list):
+            stack.extend(x for x in node if isinstance(x, (dict, list)))
 
 
 _SECRET_LABELS = {label for _p, label in SECRET_PATTERNS}
@@ -6162,6 +6491,7 @@ def _nested_json_records(records: List[Dict[str, Any]], violations: List[str],
         extra.extend(sub)
         queue.extend(r for r in sub if isinstance(r.get("value"), str))
         _scan_sibling_strings(parsed, violations)
+        _scan_dict_keys_text(parsed, violations)
     return extra
 
 
@@ -6277,6 +6607,7 @@ def verify_action(
     if excessive:
         _add_violation(violations, "excessive_payload_nesting")
     _scan_nosql_operators(payload, violations)
+    _scan_dict_keys_text(payload, violations)
     _scan_sibling_strings(payload, violations)
     _scan_mcp_metadata(payload, violations)
     _scan_multi_payment_obligation(payload, max_spend_usd, violations)
@@ -7013,7 +7344,7 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
 def _build_path_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.5.0).",
+        description="Cheokdo guardrail MCP stdio server (v2.5.1).",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,
