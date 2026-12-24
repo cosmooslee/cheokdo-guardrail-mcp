@@ -12,7 +12,7 @@ over what the client executes afterward.
 | Intent and composition | Prompt injection can influence which actions the agent proposes. Several individually allowed operations can have a harmful combined effect. The checker cannot infer authorization or business intent. |
 | Shell, SQL and secrets | Pattern checks cover selected fields and known representations. A permitted program can have unsafe arguments or side effects. Unrecognized formats and secrets can pass, and matching legitimate data can trigger a denial. |
 | Files and networks | Local path checks cannot prevent filesystem changes between checking and opening. URL checks cannot pin the eventual connection, follow every redirect or enforce network policy. DNS resolution is off by default. |
-| Spending and replay | Clients using one local SQLite file share a USD 100 budget across restarts. Different files have independent budgets. A changed identifier and payload can describe the same purchase. Provider units and fields must match the [supported payment format](#payment-amounts). |
+| Spending and replay | By default each process has a fresh in-memory budget. Clients using one local SQLite file share a USD 100 budget across restarts. Different files have independent budgets. A changed identifier and payload can describe the same purchase. Provider units and fields must match the [supported payment format](#payment-amounts). |
 | Transport framing | From v2.4.3 a frame over 65,536 UTF-8 bytes before the newline or deeper than 64 container levels (counting the request as level 1) is rejected with a JSON-RPC error instead of being processed. Malformed JSON (-32700), invalid request shapes (-32600) and missing or wrongly typed tool arguments (-32602) are rejected before verification. Oversized input is not parsed. |
 | Availability | The checker cannot prevent process termination, storage exhaustion, lock contention or loss of a response. A caller must treat errors, timeouts and missing responses as failures to authorize. |
 
@@ -65,7 +65,7 @@ The path check also looks for traversal and sensitive locations in a
 compatibility-normalized copy. This copy cannot grant a path allowlist match.
 
 Host checks normalize alternate dots, inspect each DNS label including
-Punycode, and reject labels mixing Latin, Greek or Cyrillic letters. A request
+Punycode, and conservatively reject Cyrillic, Greek, Cherokee and Armenian labels. A request
 can supply a bare `approved_host` to require an exact match after host
 normalization. It only narrows the destination, grants no network authority
 and does not restrict the scheme or port. Local address checks still apply.
@@ -74,8 +74,7 @@ The identifier rules cover a subset of [Unicode confusables](https://www.unicode
 Python's [standard IDNA codec](https://docs.python.org/3/library/codecs.html#encodings.idna)
 can differ from a client's URL processing. Some legitimate mixed labels
 and non-round-tripping names will be refused. Check the actual destination
-and each redirect at dispatch. Labels that fold to a different ASCII name
-can be refused even when the name is legitimate.
+and each redirect at dispatch. Ordinary Latin diacritics can pass. Legitimate names in restricted scripts may be refused.
 
 ## Declared destinations, files and secrets
 
@@ -105,8 +104,9 @@ Do not expose privileged credentials or rely on redaction as access control.
 
 The v1 checker applies a USD limit to one complete proposed purchase. The
 connector must agree with the checker about field meanings and send the
-complete obligation. Only supported fields are interpreted. No provider
-balance, currency exchange or settlement is queried.
+complete obligation. Only supported fields are interpreted. An explicit KRW amount uses the inherited policy conversion of 2,000 KRW per USD.
+This fixed constant is independent of market rates. No provider balance, currency
+exchange or settlement is queried. Use a leading dollar sign only for USD values.
 
 | Input | Interpretation |
 | --- | --- |
@@ -145,20 +145,37 @@ unit for a supported flat counter.
 
 ## Session behavior
 
-The stdio server and default `handle_rpc` use `~/.cheokdo/guardrail.db`.
-The trusted launcher can set `CHEOKDO_STATE_DB` to an absolute local path.
-Without an explicit database, set an absolute `HOME` on POSIX or `USERPROFILE`
-on Windows. Stateful requests fail closed when the location is unavailable.
-All clients must point to the same file. Reconnecting, restarting, updating
-and sending an initialization message preserve the shared USD 100 balance.
-There is no automatic refill or client reset command.
+By default the stdio process has an in-memory USD 100 budget. Restarting
+or starting another process creates independent state. For cross-client
+enforcement use one of the following modes consistently.
+
+- For the [v2.4.5 database](cheokdo-v2.4.5-durable-ledger.md), use
+  `--state-path` or `CHEOKDO_STATE_PATH`. The command line takes precedence.
+  Direct callers may pass `state_path` to `verify_action`. The parent directory
+  must already exist. The checker retains the legacy balance projection and
+  stores an exact fraction alongside it. Older files begin with their existing
+  balance. Stop older writers before upgrading. A new legacy write could
+  invalidate the exact value and cause further decisions to fail closed.
+- Set `CHEOKDO_STATE_DB` to one absolute local path for the dedicated
+  `SharedLedger` format. The parent can be created on first use. The
+  embedded `SharedLedger.configured()` also supports a default under
+  `~/.cheokdo` when explicitly selected.
+
+Both formats use a USD 100 stdio limit and share committed state across
+process restarts. The formats and identity tables differ. A launcher must
+not set both variables or point different modes at the same file. No
+automatic migration or refill is provided. Protect the configuration along
+with the database. Switching paths creates a separate authority.
+
 `max_spend_usd` may lower the limit for one
 action. The server rejects a higher limit, a negative value, a boolean or a
 non-numeric value. Balances sum the validated [payment amounts](#payment-amounts) exactly.
 
 Use a stable top-level `order_id` for every payment. The checker independently checks
 that ID and both request identifiers, `idempotency_key` and `nonce`. Request
-identifiers share a namespace. Order IDs have a separate namespace. Identifiers
+identifiers share a namespace. Order IDs are separately tagged. The legacy
+format uses a string prefix, so avoid request tokens starting with `order:`
+or `payload:`. Identifiers
 are nonempty strings after trimming or integers. If all three are absent,
 identical payment payloads share a digest, so give distinct purchases distinct
 order IDs even when their amounts and merchants match. A rejected decision or
@@ -172,28 +189,32 @@ Standalone `verify_action` without a ledger does not reserve a balance.
 
 ### Durable state
 
-The first stateful verification publishes a private database using an atomic
+In the dedicated format, the first stateful verification publishes a private database using an atomic
 hard link. Use a local filesystem supporting SQLite locks and hard links.
 On builds with SQLite serialization the launcher writes and syncs a complete
 empty schema image before linking it. Other builds initialize the same schema
 on disk. This SQLite schema is independent of both JSONL formats.
-Identifiers are stored as domain-separated hashes. The database stores the
+The dedicated store uses domain-separated hashes. The compatible store
+retains its previous key encoding. Some legacy replay messages echo identifiers,
+so do not use sensitive values as identifiers. The database stores the
 aggregate charge as a fraction and the approved charge count. A writer starts
 a [SQLite immediate transaction](https://www.sqlite.org/lang_transaction.html)
 before checking any identifier or the balance. It stages both changes and
 commits with [synchronous EXTRA](https://www.sqlite.org/pragma.html#pragma_synchronous)
 before returning an approval. A storage error, invalid schema or lock timeout
-returns an internal error for the pending action. No volatile substitute is
+prevents approval. The compatible format can return a denial certificate
+with a `durable_state_*` code. The dedicated store reports a JSON-RPC error. No volatile substitute is
 created. Stateless reads and health probes do not need the database.
 
-Each stdio loop opens one connection on demand. Each decision reads the
+The `CHEOKDO_STATE_DB` stdio loop opens one connection on demand.
+The v2.4.5 format uses short-lived connections. Each decision reads the
 committed balance and identifiers inside a new transaction. An exception
 discards the connection. Ordinary Python calls open a connection per transaction.
 New ledgers retain the default SQLite rollback journal. Keep any
 `guardrail.db-journal` file private and let SQLite handle crash recovery.
 Never remove the journal to clear a lock.
 
-On Windows a path-specific [local mutex](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)
+For `CHEOKDO_STATE_DB` on Windows a path-specific [local mutex](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw)
 queues cooperating writers before file initialization. A previous owner may
 have exited abruptly. Even after an [abandoned mutex](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)
 the writer must acquire the SQLite transaction and read the ledger. Other OS
@@ -225,7 +246,7 @@ does not coordinate different hosts or guarantee provider settlement.
 The server accepts a single UTF-8 object per line. The limit is 65,536 bytes
 excluding LF or CRLF, with up to 64 nested containers including the root.
 Oversized lines are drained before reading the next frame. Duplicate JSON
-members and malformed encodings get parse errors. A notification cannot
+members and names over 512 characters are rejected. Malformed encodings get parse errors. A notification cannot
 authorize an action. The legacy versionless ping remains available for health
 checks. See the [MCP message rules](https://modelcontextprotocol.io/specification/2024-11-05/basic/messages)
 and [JSON-RPC error codes](https://www.jsonrpc.org/specification#error_object).

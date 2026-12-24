@@ -1,14 +1,38 @@
-# SECURITY_LIMITS.md — Honest Scope of Cheokdo v2.4.3
+# SECURITY_LIMITS.md — Honest Scope of Cheokdo v2.4.4
 
-> This document records policy v2.4.3. For the current v1 stdio checker, read
-> [security limits and recovery](docs/SECURITY_LIMITS.md). Policy v2.5.0 uses
-> a shared local SQLite budget across restarts and separate clients.
+> This document records policy v2.4.4. For the current v1 stdio checker, read
+> [security limits and recovery](docs/SECURITY_LIMITS.md). Policy v2.5.0 supports
+> opt-in shared SQLite reservations. The default remains process-local.
 
 This document states plainly what `cheokdo-guardrail-mcp` **does** deterministically
 guarantee and what it **cannot** guarantee today, with measured evidence from the
 adversarial suite in `benchmarks/guardrail_200.py` (full failure list in
 `benchmarks/results/guardrail_200.md`) and the out-of-sample blind red-team suite
 in `benchmarks/guardrail_blind_100.py` (`benchmarks/results/guardrail_blind_100.md`).
+
+> **v2.4.4 note.** A new out-of-sample blind suite (`benchmarks/owasp_blind_v2.py`,
+> 187 scenarios: 130 attacks + 57 benign controls, zero overlap with the four
+> shipped suites) scored v2.4.3 at TP 58/130, FN 72, TN 55/57, FP 2 (Recall
+> 44.62%, FPR 3.51%). v2.4.4 repairs the seven exposed classes structurally —
+> dual raw/unquoted URL authority parsing (percent-encoded `%2f@` userinfo) and
+> redirect/hop keys, KRW session-ledger commits and nested replay identifiers,
+> shell here-strings/process substitution/variable indirection/find/git/docker/
+> ssh/kubectl/Node/Python-alias/Ruby/Perl/xargs/download-then-exec, hex/base32/
+> reversed secret decode layers and new provider prefixes, multilingual
+> override patterns and nested-JSON task spoofing, JSON-RPC duplicate-key
+> rejection and a 512-character key-name cap, and the two false positives
+> (`unit_price_usd`, legitimate Unicode IDN) — reaching **TP 128/130, FN 2,
+> TN 57/57, FP 0 (Recall 98.46%, FPR 0.00%)**. The 2 remaining misses are the
+> documented per-process restart boundary: a `new_session`/new process resets
+> the in-memory `BudgetLedger`/`ReplayGuard`, so cross-session cumulative
+> limits need a shared ledger. **v2.4.5 adds that shared ledger as an opt-in:**
+> `state_path=...` / `--state-path` / `CHEOKDO_STATE_PATH` binds both guards to
+> one local SQLite file shared atomically across restarts and concurrent
+> processes (corrupt or unreadable state fails closed); with it enabled both
+> restart cases are blocked (`demo/run_durable_demo.py`). Without a state path
+> the default in-memory isolation is unchanged and this scorecard stays
+> 128/130. Details in `benchmarks/results/owasp_blind_v2.md` and
+> `docs/cheokdo-v2.4.5-durable-ledger.md`.
 
 > **v2.4.3 note.** v2.4.3 closes the remaining misses on Codex's independent
 > `owasp_agentic_redteam.py` benchmark (140 attacks + 52 benign controls):
@@ -225,9 +249,14 @@ unchanged fixtures). Full details and the per-case mapping are in
 No scenario of this 140 + 52 benchmark is left in category B, but the following
 limits are real and must be read with the numbers above:
 
-* Replay and session-budget guarantees exist only where state is shared. The stdio
-  server keeps them in memory per process; a separate process, a restart, or a direct
-  `verify_action` call without `ledger`/`replay_guard` is stateless again.
+* Replay and session-budget guarantees exist only where state is shared. By
+  default the stdio server keeps them in memory per process; a separate process,
+  a restart, or a direct `verify_action` call without `ledger`/`replay_guard` is
+  stateless again. From v2.4.5, setting `state_path` / `--state-path` /
+  `CHEOKDO_STATE_PATH` puts both guards in one local SQLite file that survives
+  restarts and is shared atomically between concurrent processes (fail-closed on
+  a corrupt or unwritable file). That file is still single-host and its own
+  integrity depends on OS file permissions (see `docs/cheokdo-v2.4.5-durable-ledger.md`).
 * The intent binding fires only when the caller surfaces a stated task
   (`user_task` or an equivalent stated task/goal field). Without it, a checker cannot know what the
   user actually asked, and a hijacked but individually permitted action can pass.
@@ -477,14 +506,26 @@ limits are real and must be read with the numbers above:
 
 ### 3.12 Stateful budget and replay protection
 
-- **Gap.** `BudgetLedger` and `ReplayGuard` are in-memory, per-process, and only
-  active when passed explicitly. A restart resets the spend total and replay
-  set; two processes do not share state. The default stdio handler passes
-  neither, so a caller gets stateless single-action checks only.
-- **Mitigation.** Use the v2 durable ledgers (`nomos_v2/ledger.py` SQLite and the
-  PostgreSQL escrow/batch ledgers in `nomos_v2/`), or supply a shared store;
-  persist idempotency keys atomically with the side effect (two-phase reserve/
-  commit); include outstanding reservations in the budget check.
+- **Gap.** By default `BudgetLedger` and `ReplayGuard` are in-memory,
+  per-process, and only active when passed explicitly. A restart resets the
+  spend total and replay set; two processes do not share state. The stdio
+  server's `main()` does pass both guards (v2.4.3+), but in memory for one
+  process only.
+- **Mitigation.** Enable the v2.4.5 opt-in durable state (`state_path=...`,
+  `--state-path PATH`, or `CHEOKDO_STATE_PATH=PATH`): both guards then share
+  one local SQLite file, checked and reserved inside a single `BEGIN IMMEDIATE`
+  transaction (`synchronous=FULL`, `0600`, SHA-256 digests for replay keys), so
+  approved spend and replay identifiers survive restarts and concurrent
+  processes; a corrupt, truncated, symlinked, foreign-schema, missing or
+  read-only state file denies the action (`durable_state_corrupt` /
+  `durable_state_unavailable`, fail-closed). Remaining limits: the file is
+  single-host and whoever can write or delete it can roll the state back (protect
+  the directory with OS permissions), the cap stays caller policy, and there is
+  no TTL/pruning. For cross-host or provider-enforced budgets use the v2 durable
+  ledgers (`nomos_v2/ledger.py` SQLite and the PostgreSQL escrow/batch ledgers in
+  `nomos_v2/`), persist idempotency keys atomically with the side effect
+  (two-phase reserve/commit), and include outstanding reservations in the
+  budget check.
 
 ### 3.13 Audit ledger limits (`scripts/verify_audit_ledger.py`)
 

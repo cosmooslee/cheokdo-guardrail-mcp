@@ -24,7 +24,7 @@ class EncodingGuardTests(unittest.TestCase):
         script = Path(__file__).resolve().parents[1] / "mcp_server.py"
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, CHEOKDO_LEDGER_PATH="",
-                       CHEOKDO_STATE_DB=str(Path(tmp).absolute() / "test.db"))
+                       CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(Path(tmp).absolute() / "test.db"))
             proc = subprocess.run([sys.executable, "-I", "-B", str(script)],
                                   input=frames.encode("utf-8"), capture_output=True,
                                   timeout=20, check=True, env=env)
@@ -103,12 +103,12 @@ class EncodingGuardTests(unittest.TestCase):
 
     def test_ordinary_international_text_and_idna_still_pass(self):
         for url in ("https://서울.example/정산", "https://東京.example/案内",
-                    "https://пример.example/", "https://docs.example/검색?q=＆％"):
+                    "https://資料.example/", "https://docs.example/검색?q=＆％"):
             with self.subTest(url=url):
                 self.assertTrue(server.verify_action("fetch", {"url": url}).allowed)
-        # The upstream confusable-host rule rejects labels that collapse to
-        # another ASCII spelling, regardless of their input representation.
         for host in ("münchen.example", "xn--mnchen-3ya.example"):
+            self.assertTrue(server.verify_action("fetch", {"url": f"https://{host}/"}).allowed)
+        for host in ("пример.example", "παράδειγμα.example"):
             self.assertFalse(server.verify_action("fetch", {"url": f"https://{host}/"}).allowed)
         payload = {"url": "https://" + "서울".encode("idna").decode() + ".example/",
                    "approved_host": "서울.example"}

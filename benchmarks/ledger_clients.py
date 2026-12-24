@@ -28,15 +28,15 @@ def payment(order, amount, **tokens):
 
 
 @contextmanager
-def client(db, *, home=None):
+def client(db, *, home=None, backend="db"):
     """Launch the actual single-file server. Bound waits even if a child hangs."""
     home = home or db.parent
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                CHEOKDO_LEDGER_PATH="")
-    if db is None:
-        env.pop("CHEOKDO_STATE_DB", None)
-    else:
-        env["CHEOKDO_STATE_DB"] = str(db.absolute())
+    env.pop("CHEOKDO_STATE_PATH", None)
+    env.pop("CHEOKDO_STATE_DB", None)
+    if db is not None and backend != "session":
+        env[{"db": "CHEOKDO_STATE_DB", "path": "CHEOKDO_STATE_PATH"}[backend]] = str(db.absolute())
     with subprocess.Popen([sys.executable, "-I", "-B", str(SERVER)], cwd=home, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         watchdog = threading.Timer(30, proc.kill)
@@ -93,20 +93,20 @@ def measure(exchange, payload, gate=None):
     return status, elapsed
 
 
-def restart(db, payments):
+def restart(db, payments, *, backend="db"):
     first, second = payments
-    with client(db) as (send, proc):
+    with client(db, backend=backend) as (send, proc):
         initial = measure(send, first)
         proc.kill()  # No graceful shutdown after the first response.
         proc.wait(timeout=10)
-    with client(db) as (send, _):
+    with client(db, backend=backend) as (send, _):
         return [initial, measure(send, second)]
 
 
-def concurrent(db, payments):
+def concurrent(db, payments, *, backend="db"):
     gate = threading.Barrier(len(payments), timeout=10)
     with ExitStack() as stack:
-        clients = [stack.enter_context(client(db))[0] for _ in payments]
+        clients = [stack.enter_context(client(db, backend=backend))[0] for _ in payments]
         with ThreadPoolExecutor(len(payments)) as pool:
             calls = [pool.submit(measure, send, p, gate) for send, p in zip(clients, payments)]
             return [call.result() for call in calls]
@@ -130,7 +130,7 @@ def latency(times):
     return {f"p{q}": times[math.ceil(len(times) * q / 100) - 1] / 1000 for q in (50, 95, 99)}
 
 
-def run(repeat):
+def run(repeat, backend="db"):
     def digest(path):
         return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
@@ -142,7 +142,7 @@ def run(repeat):
         times = []
         for _ in range(repeat):
             with tempfile.TemporaryDirectory() as tmp:
-                replies = invoke(Path(tmp) / "state.db", payments)
+                replies = invoke(Path(tmp) / "state.db", payments, backend=backend)
             statuses = [s for s, _ in replies]
             passed = statuses == expected if invoke is restart else Counter(statuses) == Counter(expected)
             samples = [ns for _, ns in replies]
@@ -153,7 +153,7 @@ def run(repeat):
         all_times.extend(times)
     if start_hash != digest(SERVER):
         raise RuntimeError("server changed during measurement")
-    return {"checker_sha256_lf": start_hash, "probe_sha256_lf": digest(Path(__file__)),
+    return {"backend": backend, "checker_sha256_lf": start_hash, "probe_sha256_lf": digest(Path(__file__)),
             "python": platform.python_version(), "os": platform.system(), "repeat": repeat,
             "samples": len(all_times), "latency_us": latency(all_times), "groups": groups}
 
@@ -162,10 +162,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", type=int, default=25)
     parser.add_argument("--output", type=Path, default=ROOT / "benchmarks/results/ledger_clients.json")
+    parser.add_argument("--backend", choices=("session", "path", "db"), default="db")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    report = run(args.repeat)
+    report = run(args.repeat, args.backend)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print({k: v["passed"] for k, v in report["groups"].items()}, report["latency_us"])

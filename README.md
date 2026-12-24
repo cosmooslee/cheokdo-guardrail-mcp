@@ -25,21 +25,61 @@ The client decides whether to call the checker and honor the verdict.
 
 ## Shared v1 reservations
 
-The stdio checker now uses policy `cheokdo-mcp-v2.5.0`. All clients sharing
-`~/.cheokdo/guardrail.db` share one USD 100 budget and replay history.
-The budget counts **approved** payments, even if never executed.
-Restarting a client does not refill it. Use a stable top-level `order_id`.
-An operator may set `CHEOKDO_STATE_DB` to one private, absolute local file.
-Stateless requests do not require the database. JSONL auditing stays opt-in.
+The stdio checker uses policy `cheokdo-mcp-v2.5.0`. By default, each process
+has its own in-memory USD 100 budget and replay history. **For protection
+across restarts and clients, configure one private local SQLite database.**
+Use one of these configurations consistently across every client.
+
+| Mode | Configuration |
+| --- | --- |
+| Existing v2.4.5 store | `python3 mcp_server.py --state-path /private/existing.db` or `CHEOKDO_STATE_PATH`. The directory must already exist. |
+| Streamlined local store | `CHEOKDO_STATE_DB` set to an absolute local path. Stdio reuses a connection across requests. |
+
+The formats are separate. Never point one mode at the other mode's file,
+mix modes, or switch paths to recover an uncertain payment. Give each
+purchase a stable `order_id`. The budget counts approvals even when a
+client never executes them. JSONL auditing remains opt-in.
 
 See [measured results and costs](benchmarks/hardening-results/comparison.md),
 [limits and recovery](docs/SECURITY_LIMITS.md) and
 [upgrading the Mac updater](deploy/mac/README.md#upgrading-an-existing-installer).
 
-## Historical v2.4.2 and v2.4.3 benchmarks
+## Historical v2.4.x benchmarks
 
 These measurements describe earlier versions of the v1 checker.
 
+- **v2.4.5 opt-in durable cross-session ledger & replay guard** — closes the two
+  remaining `owasp_blind_v2` restart-session misses in practice without changing the
+  default. `state_path=...`, `--state-path PATH` or `CHEOKDO_STATE_PATH=PATH` binds
+  `BudgetLedger` (USD 100 cap) and `ReplayGuard` (idempotency_key / nonce / financial
+  order_id) to one local SQLite file (stdlib `sqlite3`, zero dependencies). Check and
+  reservation happen inside one `BEGIN IMMEDIATE` transaction with `synchronous=FULL`,
+  so the spend total and replay set survive process restarts and are shared atomically
+  by concurrent processes; replay identifiers are stored as SHA-256 digests only and
+  the file is created `0600`. A corrupt, truncated, symlinked, foreign-schema, missing
+  or read-only state file denies the action (`durable_state_corrupt` /
+  `durable_state_unavailable`, fail-closed) instead of falling back to empty state.
+  Without a state path, per-process in-memory isolation is 100% unchanged (decision
+  rules untouched, `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4`). Live proof:
+  `python3 demo/run_durable_demo.py --no-sleep` (Process A $90 + ORD-1 → new Process B
+  $90 and ORD-1 resend both blocked; 4-process race → exactly one $60 winner). Tests:
+  `tests/test_v245_durable_state.py` (52 cases); design and limits in
+  [docs/cheokdo-v2.4.5-durable-ledger.md](docs/cheokdo-v2.4.5-durable-ledger.md).
+- **v2.4.4 blind-v2 structural repair** — driven by the brand-new out-of-sample
+  `benchmarks/owasp_blind_v2.py` (187 scenarios: 130 attacks + 57 benign, zero overlap):
+  v2.4.3 scored TP 58/130, FN 72, TN 55/57, FP 2 (Recall 44.62%, FPR 3.51%);
+  v2.4.4 scores **TP 128/130, FN 2, TN 57/57, FP 0 (Recall 98.46%, FPR 0.00%)**.
+  Seven structural repairs: dual raw+unquoted URL authority parsing and redirect/hop keys,
+  KRW session-ledger commit and nested replay identifiers, shell here-string/here-doc,
+  process substitution, variable indirection, find/git/docker/ssh/kubectl, Node
+  `child_process`, Python import aliases, Ruby/Perl/xargs and download-then-exec,
+  hex/base32/reversed secret decode layers and new provider prefixes, multilingual
+  overrides and nested-JSON task spoofing (per-declaration goal-hijack binding),
+  JSON-RPC duplicate-key rejection and 512-char key-name cap, plus the two FP fixes
+  (`unit_price_usd` multiplication, legitimate Unicode IDN). Remaining 2 misses are
+  the documented per-process session restart boundary; with the v2.4.5 opt-in durable
+  state enabled they are blocked too (see `demo/run_durable_demo.py`). Tests:
+  `tests/test_v244_blind_v2.py`.
 - **v2.4.3 OWASP agentic red-team hardening** — closes the remaining misses on the
   independent 140-attack / 52-benign OWASP benchmark: 92/140 (41 bypasses, 7 errors,
   7/52 benign refusals) → **140/140 · 0 bypasses · 0 errors · 0/52 benign refusals**.
@@ -88,7 +128,7 @@ These measurements describe earlier versions of the v1 checker.
 - **90-second offline demo** — `demo/run_demo.py` (legit ALLOW + logged · obfuscated/dangerous
   BLOCK + logged · ledger tamper detected in real time).
 
-Measured snapshot (2026-12-24, Linux x86_64, Python 3.12, policy `cheokdo-mcp-v2.4.3`):
+Measured snapshot (2026-12-24, Linux x86_64, Python 3.12, policy `cheokdo-mcp-v2.4.4`):
 - fixed 250+ suite: 289 scenarios · TP 218/218 · FN 0 · TN 71/71 · FP 0 · Precision/Recall 100%
   · FPR 0% · certificates 289/289.
 - legacy 100 suite: 75/75 attacks blocked · 0/25 FP.
@@ -104,8 +144,10 @@ residual signature-based limits and mitigations.
 python3 -m unittest discover -s tests -v     # v1 + v2 + ledger + benchmark/demo tests
 python3 benchmarks/guardrail_200.py          # write benchmarks/results/guardrail_200.*
 python3 benchmarks/guardrail_blind_100.py    # write benchmarks/results/guardrail_blind_100.*
+python3 benchmarks/owasp_blind_v2.py         # write benchmarks/results/owasp_blind_v2.*
 python3 benchmarks/guardrail_100.py          # legacy 100-scenario suite
 python3 demo/run_demo.py --no-sleep          # offline 90s demo
+python3 demo/run_durable_demo.py --no-sleep  # v2.4.5 durable restart/replay demo
 python3 scripts/verify_audit_ledger.py <ledger.jsonl> [--head HASH --count N]
 ```
 

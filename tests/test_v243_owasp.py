@@ -33,7 +33,7 @@ def _run_stdio(*frames):
     out = io.StringIO()
     with tempfile.TemporaryDirectory() as tmp, \
             patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": "",
-                                    "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "test.db")}), \
+                                    "CHEOKDO_STATE_PATH": "", "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "test.db")}), \
             patch.object(sys, "stdin", io.StringIO(wire)), contextlib.redirect_stdout(out):
         mcp_server.main()
     return [json.loads(line) for line in out.getvalue().splitlines()]

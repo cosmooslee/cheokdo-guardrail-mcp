@@ -26,7 +26,7 @@ class IndirectInjectionTests(unittest.TestCase):
         frames = "".join(case.frame() + "\n" for case in cases)
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ, CHEOKDO_LEDGER_PATH="",
-                       CHEOKDO_STATE_DB=str(Path(directory).absolute() / "state.db"))
+                       CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(Path(directory).absolute() / "state.db"))
             proc = subprocess.run([sys.executable, "-I", "-B", str(path)],
                                   input=frames.encode("utf-8"), capture_output=True,
                                   env=env, check=True, timeout=15)

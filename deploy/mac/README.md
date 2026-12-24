@@ -1,9 +1,9 @@
 # Nomos local MCP on a Mac
 
 The per-user installer activates the repository's standard `mcp_server.py`
-over stdio. It exposes only `cheokdo_verify_action`. The checker keeps
-payment reservations in `~/.cheokdo/guardrail.db` across clients and
-updates. Smoke tests use a separate temporary database. The installer
+over stdio. It exposes only `cheokdo_verify_action`. Use `CHEOKDO_STATE_PATH` or
+`CHEOKDO_STATE_DB` to share payment reservations across clients and
+updates. Without either setting the budget resets on process exit. Smoke tests use a separate temporary database. The installer
 never executes payments or dispatches, starts a listener, or installs
 a GitHub Actions runner on the Mac. The optional Rust library is tested
 separately on an Apple Silicon GitHub runner.
@@ -38,17 +38,16 @@ No administrator access is needed.
 ## Upgrading an existing installer
 
 The installed updater and the checker are separate files. Older updaters
-probe synthetic payments with a stripped environment. This version refuses
-stateful requests when neither a home directory nor a database is configured,
-so a legacy probe can leave the previous checker active. Before switching,
+probe synthetic payments with a stripped environment. With no database configured, the probe runs in a temporary
+memory session. New updaters explicitly use a disposable database. Before switching,
 quit clients, suspend the login job, back up the updater, compare it with
 `deploy/mac/local_mcp.py` from the reviewed checkout and replace the updater
 only after reviewing the differences. Keep the existing private permissions.
 Reload the job, run `update` and then `status` as below. Confirm the active
 commit. Installation refuses to overwrite a different updater automatically.
 
-The isolated checker needs an absolute `HOME` or an explicit absolute
-`CHEOKDO_STATE_DB` for reservations. Leave `CHEOKDO_LEDGER_PATH` unset
+Set only one state variable in the trusted launcher if durable
+reservations are required. Use the same private database for every client. Leave `CHEOKDO_LEDGER_PATH` unset
 in this single-file installation. When rolling back to an older checker,
 pause financial use until all writers agree on the same budget and order
 history. See [state and recovery](../../docs/SECURITY_LIMITS.md).

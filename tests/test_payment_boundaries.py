@@ -12,6 +12,16 @@ import mcp_server as server
 
 
 class PaymentBoundaryTests(unittest.TestCase):
+    def test_dollar_prefix_does_not_change_the_unit_or_precision(self):
+        ledger = server.BudgetLedger(10)
+        for malformed in ({"amount_cents": "$1"}, {"amount": "$$2"}, {"amount": "2$0"},
+                          {"amount_krw": "$1"}, {"amount_usd": "$10.000000000000000001"}):
+            self.assertFalse(server.verify_action("payment", malformed, ledger=ledger).allowed)
+        self.assertEqual(ledger.tx_count, 0)
+        for amount in ("$ 8.15", "$1.85"):
+            self.assertTrue(server.verify_action("payment", {"amount_usd": amount}, ledger=ledger).allowed)
+        self.assertEqual((ledger.tx_count, ledger.spent_usd), (2, 10))
+
     def test_report_labels_do_not_disable_validation_of_totals_or_order_lines(self):
         fields = {"items": ["hardware", "software"], "total": 3}
         self.assertTrue(server.verify_action("usage_report", fields).allowed)

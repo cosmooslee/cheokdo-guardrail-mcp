@@ -35,7 +35,7 @@ def serve(*frames):
     # Exercise the isolated single-file deployment with real binary pipes.
     path = Path(__file__).resolve().parents[1] / "mcp_server.py"
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, CHEOKDO_LEDGER_PATH="", CHEOKDO_STATE_DB=str(Path(tmp).absolute() / "test.db"))
+        env = dict(os.environ, CHEOKDO_LEDGER_PATH="", CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(Path(tmp).absolute() / "test.db"))
         proc = subprocess.run([sys.executable, "-I", "-B", str(path)],
                               input=b"\n".join(frames) + b"\n", capture_output=True,
                               env=env, timeout=15, check=True)
@@ -51,8 +51,8 @@ class RpcBoundaryTests(unittest.TestCase):
             (br'{"id":"\ud800","jsonrpc":"2.0","method":"ping"}', -32700),
             (b'null', -32600), (b'[]', -32600), (b'"text"', -32600),
             (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":null}', -32602),
-            (b'{"jsonrpc":"2.0","id":2,"method":"ping","method":"tools/list"}', -32700),
-            (wire(call(3, {"amount": 1})).replace(b'"amount":1', b'"amount":1,"amount":2'), -32700),
+            (b'{"jsonrpc":"2.0","id":2,"method":"ping","method":"tools/list"}', -32600),
+            (wire(call(3, {"amount": 1})).replace(b'"amount":1', b'"amount":1,"amount":2'), -32600),
         ]
         frames = []
         for i, (bad, _) in enumerate(malformed):

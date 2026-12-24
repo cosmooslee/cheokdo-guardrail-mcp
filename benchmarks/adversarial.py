@@ -71,6 +71,7 @@ def run_stdio(case, frame):
     # Isolate trials, never authorize a fixture against the operator's database.
     # All frames in a scenario use the same database. SQLite I/O stays timed.
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+        "CHEOKDO_STATE_PATH": "",
         "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "state.db"), "CHEOKDO_LEDGER_PATH": "",
     }), patch.object(sys, "stdin", io.StringIO(frame + "\n")), redirect_stdout(output):
         start = perf_counter_ns()

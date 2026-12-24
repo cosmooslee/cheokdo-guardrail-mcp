@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, ExitStack
 from fractions import Fraction
 import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -42,13 +43,35 @@ class DurableLedgerTests(unittest.TestCase):
             self.assertEqual(handle_rpc({"id": 2, "method": "ping"}, session=session)["result"], {})
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_default_path_survives_restart(self):
+    def test_ambiguous_state_configuration_cannot_split_the_budget(self):
+        env = {"CHEOKDO_STATE_PATH": str(self.db), "CHEOKDO_STATE_DB": str(self.home / "alternate.db")}
+        with patch.dict(os.environ, env):
+            reply = handle_rpc(request(payment("ambiguous", 5)))
+        self.assertEqual(reply["error"]["code"], -32603)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_exact_remainder_in_compatible_state_and_replay_in_embedded_record(self):
+        opts = {"state_path": self.db}
+        fields = {"amount_usd": "99.999999999999999999999", "order_id": "first"}
+        first = {"envelope": json.dumps(fields), "nonce": "a"}
+        self.assertTrue(verify_action("payment", first, **opts).allowed)
+        replay = verify_action("payment", dict(first, nonce="b"), **opts)
+        self.assertFalse(replay.allowed)
+        self.assertIn("replay_detected:order:first", replay.violations)
+        self.assertFalse(verify_action("payment", payment("second", "2e-21", nonce="b"), **opts).allowed)
+        self.assertTrue(verify_action("payment", payment("second", "1e-21", nonce="b"), **opts).allowed)
+        self.assertFalse(verify_action("payment", payment("third", "1e-21"), **opts).allowed)
+        from mcp_server import durable_snapshot
+        saved = durable_snapshot(self.db)
+        self.assertEqual((saved["spent_usd"], saved["tx_count"]), (100, 2))
+
+    def test_configured_path_survives_restart(self):
         payload = payment("same-order", 60, nonce="private-nonce")
-        with client(None, home=self.home) as (send, _):
+        with client(self.db, home=self.home) as (send, _):
             self.assertEqual(measure(send, payload)[0], "allow")
-        default = self.home / ".cheokdo" / "guardrail.db"
+        default = self.db
         self.assertEqual(self.balance(default), (60, 1))
-        with client(None, home=self.home) as (send, _):
+        with client(self.db, home=self.home) as (send, _):
             self.assertEqual(measure(send, payment("same-order", 10, nonce="fresh"))[0], "replay_detected")
             self.assertEqual(measure(send, payment("b", 41))[0], "cumulative_budget_exceeded")
             self.assertEqual(measure(send, payment("b", 40, nonce="fresh"))[0], "allow")
@@ -114,7 +137,7 @@ verify_action('payment', {'order_id': 'retry', 'amount_usd': 20},
         args = payment("a", 30, idempotency_key="token", nonce="receipt")
         audit = Mock()
         audit.append.side_effect = OSError("full")
-        with patch.dict(os.environ, {"CHEOKDO_STATE_DB": str(self.db)}):
+        with patch.dict(os.environ, {"CHEOKDO_STATE_PATH": "", "CHEOKDO_STATE_DB": str(self.db)}):
             denied = handle_rpc(request(dict(args, path="../private")))
             self.assertTrue(denied["result"]["isError"])
             failed = handle_rpc(request(args), audit_ledger=audit)
@@ -133,7 +156,7 @@ verify_action('payment', {'order_id': 'retry', 'amount_usd': 20},
                 self.assertNotIn("result", reply)
             self.assertEqual(self.db.read_bytes(), content)
         for invalid in ("", ":memory:", "relative.db", str(self.home)):
-            with patch.dict(os.environ, {"CHEOKDO_STATE_DB": invalid}):
+            with patch.dict(os.environ, {"CHEOKDO_STATE_PATH": "", "CHEOKDO_STATE_DB": invalid}):
                 self.assertEqual(handle_rpc(request(payment("a", 1)))["error"]["code"], -32603)
 
     def test_busy_writer_cannot_trigger_in_memory_fallback(self):
@@ -230,7 +253,7 @@ verify_action('payment', {'order_id': 'retry', 'amount_usd': 20},
         failure = (patch("mcp_server._kernel.WaitForSingleObject", return_value=258)  # WAIT_TIMEOUT
                    if os.name == "nt" else
                    patch("mcp_server._writer_turn", side_effect=OSError("writer unavailable")))
-        with patch.dict(os.environ, {"CHEOKDO_STATE_DB": str(self.db)}):
+        with patch.dict(os.environ, {"CHEOKDO_STATE_PATH": "", "CHEOKDO_STATE_DB": str(self.db)}):
             with failure:
                 response = handle_rpc(msg)
             self.assertEqual(response["error"]["code"], -32603)
@@ -243,7 +266,7 @@ verify_action('payment', {'order_id': 'retry', 'amount_usd': 20},
         failure = (patch("mcp_server.os.fsync", side_effect=OSError("disk error"))
                    if hasattr(sqlite3.Connection, "serialize") else
                    patch("mcp_server.sqlite3.connect", side_effect=sqlite3.OperationalError("disk error")))
-        with patch.dict(os.environ, {"CHEOKDO_STATE_DB": str(self.db)}), failure:
+        with patch.dict(os.environ, {"CHEOKDO_STATE_PATH": "", "CHEOKDO_STATE_DB": str(self.db)}), failure:
             reply = handle_rpc(request(payment("a", 10)))
         self.assertEqual(reply["error"]["code"], -32603)
         self.assertFalse(self.db.exists())

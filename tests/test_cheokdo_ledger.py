@@ -279,7 +279,7 @@ for i in range(8):
         result = subprocess.run([sys.executable, "mcp_server.py"], cwd=ROOT, text=True,
                                 input="".join(json.dumps(frame) + "\n" for frame in frames),
                                 env=dict(os.environ, CHEOKDO_LEDGER_PATH=str(self.path),
-                                         CHEOKDO_STATE_DB=str(self.path.with_suffix(".db"))),
+                                         CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(self.path.with_suffix(".db"))),
                                 capture_output=True, timeout=15, check=True)
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([r["id"] for r in replies], list(range(5)))
@@ -298,7 +298,7 @@ for i in range(8):
         def call():
             result = subprocess.run([sys.executable, "mcp_server.py"], cwd=ROOT, input=wire, text=True,
                                     env=dict(os.environ, CHEOKDO_LEDGER_PATH=str(self.path),
-                                             CHEOKDO_STATE_DB=str(self.path.with_suffix(".db"))),
+                                             CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(self.path.with_suffix(".db"))),
                                     capture_output=True, timeout=15, check=True)
             first, ping = map(json.loads, result.stdout.splitlines())
             self.assertEqual(ping, {"jsonrpc": "2.0", "id": 2, "result": {}})
