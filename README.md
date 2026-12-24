@@ -29,6 +29,18 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.4.7 content taint ledger (P2)** — closes the five remaining blind-v3
+  `split_tool_chaining` misses inside the opt-in durable `state_path` state:
+  SHA-256 digests of read/write paths, written script paths that may not be
+  executed, and a bounded per-destination / `job_id` rolling suffix state
+  (pattern-progress integers + base64 form) that denies an outbound fragment
+  chain completing a secret-token pattern. Digests only (no plaintext),
+  24 h TTL, 4,096-row cap with oldest eviction, fail-closed on malformed
+  rows; v1 state files migrate in place. **Blind v3 98/98 TP, 0 FN, 0/39 FP;
+  six-suite default 741/743, durable 743/743, 0/274 benign FP** (default
+  in-memory behaviour unchanged, `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4`).
+  Tests: `tests/test_v247_taint_ledger.py` (31). Details:
+  [docs/cheokdo-v2.4.7-taint-ledger.md](docs/cheokdo-v2.4.7-taint-ledger.md).
 - **v2.4.6 blind-v3 + stdio E2E hardening** — new out-of-sample suite
   `benchmarks/owasp_blind_v3.py` (137 scenarios: 98 attacks + 39 benign across
   split-tool chaining, supply-chain scripts, MCP metadata spoofing, currency/

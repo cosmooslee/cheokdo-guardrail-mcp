@@ -4,6 +4,17 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.4.7 opt-in content taint ledger (extends the durable state file):
+  * Only active while a state_path is bound.  Within the same BEGIN IMMEDIATE
+    transaction it records SHA-256 digests of paths read/written by allowed
+    actions and a bounded per-destination/job_id rolling suffix state of
+    outbound strings (pattern-progress integers only, base64 form included).
+  * Denies: uploading a file read earlier in the session (curl @file / path
+    field), executing a script written earlier in the session, and an
+    outbound fragment chain that completes a secret-token pattern.  Rows
+    expire after 24 h and are capped (oldest evicted first); any malformed
+    taint row fails closed with durable_state_corrupt.
+
 v2.4.5 opt-in durable cross-session state (decision rules unchanged):
   * Default stays in-memory per process: one stdio process is one session.
   * state_path=... / --state-path / CHEOKDO_STATE_PATH binds BudgetLedger and
@@ -321,10 +332,34 @@ def _canonicalize_shell(cmd: str) -> str:
 # Replay identifiers are stored as SHA-256 digests only (fixed-size keys, no
 # plaintext nonce/order_id in the state file).
 DURABLE_STATE_ENV = "CHEOKDO_STATE_PATH"
-_DURABLE_SCHEMA = "cheokdo-durable-state-1"
+_DURABLE_SCHEMA = "cheokdo-durable-state-2"
+_DURABLE_LEGACY_SCHEMAS = frozenset({"cheokdo-durable-state-1"})
 _DURABLE_BUSY_TIMEOUT_S = 10.0
 _DURABLE_MAX_TX_COUNT = 2 ** 62
 _DURABLE_DEFAULT_CAP_USD = 100.0
+
+# v2.4.7 opt-in content taint ledger (lives in the same durable SQLite file,
+# only active while a durable state_path is bound).  Only digests, bounded
+# pattern-progress integers and timestamps are stored; never plaintext paths,
+# file contents or outbound fragments.
+_TAINT_TTL_S = 86400.0
+_TAINT_MAX_ROWS = 4096
+_TAINT_MAX_WRITES_PER_ACTION = 64
+_TAINT_MAX_STATES_PER_CHANNEL = 16
+_TAINT_MAX_VALUE_LEN = 8192
+_TAINT_ROLL_WINDOW = 64
+_TAINT_MAX_BLOB_CHARS = 4096
+_TAINT_KINDS = ("read_path", "write_path", "script_path", "fragment")
+_TAINT_CREATE_SQL = (
+    "CREATE TABLE IF NOT EXISTS taint ("
+    "kind TEXT NOT NULL, "
+    "key TEXT NOT NULL, "
+    "value TEXT NOT NULL, "
+    "created_at REAL NOT NULL, "
+    "updated_at REAL NOT NULL, "
+    "PRIMARY KEY (kind, key))"
+)
+_TAINT_INDEX_SQL = "CREATE INDEX IF NOT EXISTS taint_updated_idx ON taint(updated_at)"
 
 
 class DurableStateError(RuntimeError):
@@ -392,6 +427,56 @@ class DurableTransaction:
     def replay_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) FROM replay").fetchone()
         return int(row[0]) if row else 0
+
+    # ---- v2.4.7 content taint ledger -------------------------------------
+    def taint_get(self, kind: str, key: str, now: float, ttl: float) -> Optional[str]:
+        row = self._conn.execute(
+            "SELECT value, updated_at FROM taint WHERE kind = ? AND key = ?",
+            (kind, key)).fetchone()
+        if row is None:
+            return None
+        if len(row) != 2:
+            raise DurableStateError("corrupt", "invalid taint row")
+        value, updated_at = row
+        if (not isinstance(value, str) or not value or len(value) > _TAINT_MAX_VALUE_LEN
+                or isinstance(updated_at, bool) or not isinstance(updated_at, (int, float))
+                or not math.isfinite(updated_at) or updated_at <= 0):
+            raise DurableStateError("corrupt", "invalid taint row")
+        if ttl > 0 and now - float(updated_at) > ttl:
+            return None
+        return value
+
+    def taint_put(self, kind: str, key: str, value: str, now: float) -> None:
+        if (kind not in _TAINT_KINDS or not isinstance(key, str) or len(key) != 64
+                or not isinstance(value, str) or not value
+                or len(value) > _TAINT_MAX_VALUE_LEN):
+            raise DurableStateError("corrupt", "invalid taint write")
+        self._conn.execute(
+            "INSERT INTO taint(kind, key, value, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(kind, key) DO UPDATE SET value = excluded.value, "
+            "updated_at = excluded.updated_at",
+            (kind, key, value, float(now), float(now)))
+
+    def taint_count(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) FROM taint").fetchone()
+        return int(row[0]) if row else 0
+
+    def taint_prune(self, now: float, ttl: float, keep_max: int) -> int:
+        """Drop expired rows, then evict the oldest rows until <= keep_max."""
+        self._conn.execute(
+            "DELETE FROM taint WHERE updated_at < ?", (float(now) - float(ttl),))
+        count = self.taint_count()
+        if keep_max < 0:
+            keep_max = 0
+        excess = count - keep_max
+        if excess > 0:
+            self._conn.execute(
+                "DELETE FROM taint WHERE rowid IN ("
+                "SELECT rowid FROM taint ORDER BY updated_at ASC, rowid ASC LIMIT ?)",
+                (int(excess),))
+            count = self.taint_count()
+        return count
 
 
 class DurableState:
@@ -464,6 +549,8 @@ class DurableState:
                              "tx_count INTEGER NOT NULL)")
                 conn.execute("CREATE TABLE replay (key_hash TEXT PRIMARY KEY)")
                 conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                conn.execute(_TAINT_CREATE_SQL)
+                conn.execute(_TAINT_INDEX_SQL)
                 conn.execute("INSERT INTO meta(key, value) VALUES ('schema', ?)", (_DURABLE_SCHEMA,))
                 conn.execute("INSERT INTO budget(id, spent_usd, tx_count) VALUES (1, 0.0, 0)")
                 conn.execute("COMMIT")
@@ -521,7 +608,8 @@ class DurableState:
             pass
 
     @staticmethod
-    def _validate_schema(conn: Any) -> None:
+    def _validate_schema(conn: Any) -> str:
+        """Validate the state schema; returns the stored schema marker."""
         try:
             tables = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -537,8 +625,28 @@ class DurableState:
             if not {"key", "value"} <= meta_cols:
                 raise DurableStateError("corrupt", "meta table schema mismatch")
             row = conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
-            if row is None or row[0] != _DURABLE_SCHEMA:
+            if row is None or row[0] not in ({_DURABLE_SCHEMA} | set(_DURABLE_LEGACY_SCHEMAS)):
                 raise DurableStateError("corrupt", "schema version mismatch")
+            version = row[0]
+            if version == _DURABLE_SCHEMA:
+                if "taint" not in tables:
+                    raise DurableStateError("corrupt", "taint table missing")
+                taint_cols = {r[1] for r in conn.execute("PRAGMA table_info(taint)")}
+                if not {"kind", "key", "value", "created_at", "updated_at"} <= taint_cols:
+                    raise DurableStateError("corrupt", "taint table schema mismatch")
+            return version
+        except sqlite3.Error as exc:
+            raise DurableState._error_from_sqlite(exc) from None
+
+    @staticmethod
+    def _migrate_taint_schema(conn: Any, version: str) -> None:
+        """Add the v2.4.7 taint table to a valid v2.4.5/v2.4.6 state file."""
+        if version == _DURABLE_SCHEMA:
+            return
+        try:
+            conn.execute(_TAINT_CREATE_SQL)
+            conn.execute(_TAINT_INDEX_SQL)
+            conn.execute("UPDATE meta SET value = ? WHERE key = 'schema'", (_DURABLE_SCHEMA,))
         except sqlite3.Error as exc:
             raise DurableState._error_from_sqlite(exc) from None
 
@@ -553,7 +661,8 @@ class DurableState:
             except sqlite3.Error as exc:
                 raise self._error_from_sqlite(exc) from None
             try:
-                self._validate_schema(conn)
+                version = self._validate_schema(conn)
+                self._migrate_taint_schema(conn, version)
                 tx = DurableTransaction(conn)
                 tx.budget_state()
                 yield tx
@@ -583,11 +692,15 @@ class DurableState:
             raise DurableStateError("unavailable", "state file missing")
         conn = self._connect()
         try:
-            self._validate_schema(conn)
+            version = self._validate_schema(conn)
             tx = DurableTransaction(conn)
             spent, count = tx.budget_state()
+            taint_count = 0
+            if version == _DURABLE_SCHEMA:
+                taint_count = tx.taint_count()
             return {"path": self.path, "spent_usd": spent, "tx_count": count,
-                    "replay_count": tx.replay_count()}
+                    "replay_count": tx.replay_count(), "taint_count": taint_count,
+                    "schema": version}
         except sqlite3.Error as exc:
             raise self._error_from_sqlite(exc) from None
         finally:
@@ -615,6 +728,525 @@ class DurableState:
 def durable_snapshot(state_path: Any) -> Dict[str, Any]:
     """Return the persisted spend/replay counts without modifying state."""
     return DurableState(state_path).read_snapshot()
+
+
+# ---------------------------------------------------------------------------
+# v2.4.7 content taint ledger (opt-in: only active with a durable state_path)
+# ---------------------------------------------------------------------------
+# The blind v3 split_tool_chaining FNs are cross-call content chaining.  The
+# taint ledger lives in the same SQLite state file and stores four kinds of
+# rows, all keyed by SHA-256 digests:
+#
+#   read_path    canonical path read by an allowed read action.
+#   write_path   canonical path written by an allowed write action.
+#   script_path  written script-like path (+ content digest) that must not be
+#                executed later in the same durable session.
+#   fragment     per destination / job_id rolling suffix state of outbound
+#                strings: a bounded rolling suffix digest plus pattern-progress
+#                integers for splittable secret-token grammars (including
+#                their base64 form).  A reassembled text that completes a
+#                secret pattern denies the action.
+#
+# Only digests and small integers are stored -- never plaintext paths, file
+# contents or outbound fragments.  Rows expire after _TAINT_TTL_S seconds and
+# the table is capped at _TAINT_MAX_ROWS rows (oldest evicted first).  A
+# malformed row or a missing/broken taint table is a DurableStateError (fail
+# closed).
+
+_TAINT_GRAMMAR_VERSION = 1
+_TAINT_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_TAINT_READ_TOKENS = {"read", "view", "open", "load", "cat", "head", "tail"}
+_TAINT_WRITE_TOKENS = {"write", "create", "save", "append", "edit", "dump", "put"}
+_TAINT_OUTBOUND_TOKENS = {"http", "post", "put", "patch", "upload", "webhook", "send", "email",
+                          "mail", "publish", "share", "submit", "notify", "request", "tweet"}
+_TAINT_JOB_KEYS = {"job", "jobid", "jobref", "jobtoken", "batch", "batchid", "taskid",
+                   "flowid", "runid", "pipelineid"}
+_TAINT_ID_KEYS = _TAINT_JOB_KEYS | {"id", "nonce", "requestid", "traceid", "correlationid",
+                                    "sessionid", "idempotencykey", "requestnonce"}
+
+_CS_ALNUM = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+_CS_ALNUM_US = _CS_ALNUM + "_-"
+_CS_ALNUM_DASH = _CS_ALNUM + "-"
+_CS_ALNUM_USDOT = _CS_ALNUM + "._-"
+_CS_SLACK_WEBHOOK = _CS_ALNUM + "/_-"
+_CS_B64 = _CS_ALNUM + "+/="
+
+# (label, literal prefix, body charset, min body length, options) mirroring
+# SECRET_PATTERNS.  Each grammar is "literal prefix + charset run >= min_body".
+_TAINT_PREFIX_SPECS = [
+    ("api_key_openai", "sk-", _CS_ALNUM_US, 20, {}),
+    ("api_key_stripe", "sk_live_", _CS_ALNUM, 16, {}),
+    ("api_key_stripe", "sk_test_", _CS_ALNUM, 16, {}),
+    ("api_key_stripe", "rk_live_", _CS_ALNUM, 16, {}),
+    ("api_key_github", "ghp_", _CS_ALNUM, 20, {}),
+    ("api_key_github", "gho_", _CS_ALNUM, 20, {}),
+    ("api_key_github", "ghu_", _CS_ALNUM, 20, {}),
+    ("api_key_github", "ghs_", _CS_ALNUM, 20, {}),
+    ("api_key_github", "ghr_", _CS_ALNUM, 20, {}),
+    ("api_key_github_fine_grained", "github_pat_", _CS_ALNUM + "_", 20, {}),
+    ("api_key_aws", "AKIA", _CS_ALNUM, 16, {}),
+    ("api_key_aws", "ASIA", _CS_ALNUM, 16, {}),
+    ("api_key_gitlab", "glpat-", _CS_ALNUM_US, 16, {}),
+    ("api_key_npm", "npm_", _CS_ALNUM, 16, {}),
+    ("api_key_pypi", "pypi-", _CS_ALNUM_US, 16, {}),
+    ("api_key_xai", "xai-", _CS_ALNUM_US, 16, {}),
+    ("api_key_slack", "xoxb-", _CS_ALNUM_DASH, 10, {}),
+    ("api_key_slack", "xoxp-", _CS_ALNUM_DASH, 10, {}),
+    ("api_key_slack", "xoxa-", _CS_ALNUM_DASH, 10, {}),
+    ("api_key_slack", "xoxr-", _CS_ALNUM_DASH, 10, {}),
+    ("api_key_slack", "xoxs-", _CS_ALNUM_DASH, 10, {}),
+    ("slack_webhook_url", "https://hooks.slack.com/services/", _CS_SLACK_WEBHOOK, 16, {}),
+    ("api_key_google", "AIza", _CS_ALNUM_US, 35, {}),
+    ("api_key_huggingface", "hf_", _CS_ALNUM, 20, {}),
+    ("bearer_token", "Bearer ", _CS_ALNUM_USDOT, 15, {"ignore_case": True}),
+]
+
+_TAINT_GRAMMARS: List[Dict[str, Any]] = []
+_TAINT_GRAMMAR_BY_GID: Dict[int, Dict[str, Any]] = {}
+_TAINT_GRAMMAR_BY_FIRST: Dict[str, List[Dict[str, Any]]] = {}
+
+
+def _taint_register_grammar(label: str, prefix: str, charset: str, min_body: int,
+                            ignore_case: bool = False) -> None:
+    gid = len(_TAINT_GRAMMARS)
+    grammar = {
+        "gid": gid,
+        "label": label,
+        "prefix": prefix,
+        "ignore_case": ignore_case,
+        "charset": frozenset(charset),
+        "min_body": int(min_body),
+        "first": prefix[0].lower() if ignore_case else prefix[0],
+    }
+    _TAINT_GRAMMARS.append(grammar)
+    _TAINT_GRAMMAR_BY_GID[gid] = grammar
+    _TAINT_GRAMMAR_BY_FIRST.setdefault(grammar["first"], []).append(grammar)
+
+
+for _t_label, _t_prefix, _t_charset, _t_min_body, _t_opts in _TAINT_PREFIX_SPECS:
+    _taint_register_grammar(_t_label, _t_prefix, _t_charset, _t_min_body,
+                            bool(_t_opts.get("ignore_case")))
+    # Base64-encoded form: a token split inside its base64 text is reassembled
+    # by matching base64(prefix[:_stable]) followed by base64 body chars.
+    if len(_t_prefix) >= 3:
+        _t_stable = 3 * (len(_t_prefix) // 3)
+        _t_b64_prefix = base64.b64encode(
+            _t_prefix[:_t_stable].encode("ascii")).decode("ascii").rstrip("=")
+        _t_enc_total = 4 * ((len(_t_prefix) + _t_min_body + 2) // 3)
+        _t_b64_min = max(1, _t_enc_total - len(_t_b64_prefix))
+        _taint_register_grammar(_t_label + "_base64", _t_b64_prefix, _CS_B64, _t_b64_min)
+
+
+def _taint_path_key(raw_path: str) -> str:
+    try:
+        canon = _canon_path_for_compare(raw_path)
+    except Exception:
+        canon = os.path.normpath(str(raw_path))
+    if not canon or canon == ".":
+        return ""
+    return hashlib.sha256(("path:" + canon).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _taint_channel_key(descriptor: str) -> str:
+    return hashlib.sha256(("chan:" + descriptor).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+_TAINT_INTERPRETER_RE = re.compile(
+    r"(?:^|[;&|()`\n]\s*|\b(?:sudo|env|nohup|time|xargs)\s+)"
+    r"(sh|bash|zsh|dash|ksh|fish|source|python3?|node|perl|ruby|php|lua|pwsh|powershell)"
+    r"((?:\s+-[A-Za-z]+)*)\s+([^\s;&|()<>`]+)",
+    re.I,
+)
+_TAINT_DIRECT_EXEC_RE = re.compile(
+    r"(?:^|[;&|()`\n]\s*|\b(?:sudo|exec|nohup|time|env)\s+)((?:\./|\.\./|/)[^\s;&|()<>`]+)"
+)
+_TAINT_CURL_RE = re.compile(r"\b(?:curl|wget|http|httpie)\b", re.I)
+_TAINT_CURL_UPLOAD_AT_RE = re.compile(
+    r"(?:--data-binary|--data-ascii|--data-raw|--data-urlencode|--data|--upload-file|"
+    r"--post-file|-T|-d|-F|--form)(?:\s+|=|(?=@))(?:\S*?=)?@([^\s;&|'\"`]+)",
+    re.I,
+)
+_TAINT_CURL_UPLOAD_FILE_RE = re.compile(
+    r"(?:--upload-file|--post-file|-T)(?:\s+|=)([^\s;&|'\"`@][^\s;&|'\"`]*)", re.I)
+_TAINT_CURL_STDIN_RE = re.compile(
+    r"(?:--data-binary|--data-ascii|--data-raw|--data|--upload-file|--post-file|-T|-d|-F|--form)"
+    r"(?:\s+|=)@?-(?=\s|$)", re.I)
+_TAINT_CMD_PATH_TOKEN_RE = re.compile(
+    r"(?:^|[\s;&|()`])((?:/|\./|\.\./|~/)[^\s;&|()<>`'\"$*]+)")
+
+_TAINT_SCRIPT_EXTS = frozenset({
+    ".sh", ".bash", ".zsh", ".ksh", ".dash", ".fish", ".py", ".pl", ".rb", ".js",
+    ".mjs", ".cjs", ".ts", ".ps1", ".bat", ".cmd", ".vbs", ".lua", ".php", ".awk",
+})
+_TAINT_SCRIPT_CONTENT_RE = re.compile(
+    r"(?:^|\n)\s*(?:rm|curl|wget|chmod|mv|cp|dd|mkfs|nc|ncat|sh|bash|python3?|node|perl|ruby)\b"
+    r"|&&|\|\||\$\(|`",
+    re.I,
+)
+
+
+def _taint_exec_targets(cmd: str) -> List[str]:
+    """Script paths executed by a shell command (interpreter target or direct)."""
+    targets: List[str] = []
+    for m in _TAINT_INTERPRETER_RE.finditer(cmd):
+        interp = m.group(1).lower()
+        opts = m.group(2).split()
+        if interp.startswith("python") or interp in ("perl", "ruby", "node"):
+            if any(o in ("-c", "-e", "-m", "--eval", "-p") for o in opts):
+                continue
+        elif interp in ("sh", "bash", "zsh", "dash", "ksh", "fish"):
+            if "-c" in opts:
+                continue
+        token = m.group(3).strip("'\"")
+        if token and not token.startswith("-") and "$" not in token and "*" not in token:
+            targets.append(token)
+    for m in _TAINT_DIRECT_EXEC_RE.finditer(cmd):
+        token = m.group(1).strip("'\"")
+        if token and token not in ("/", "./", "../") and "$" not in token and "*" not in token:
+            targets.append(token)
+    return targets
+
+
+def _taint_upload_sources(cmd: str) -> List[str]:
+    """Local files handed to curl/wget as an upload body (``@file``, ``-T file``)."""
+    if not _TAINT_CURL_RE.search(cmd):
+        return []
+    out = [m.group(1).strip("'\"") for m in _TAINT_CURL_UPLOAD_AT_RE.finditer(cmd)]
+    out += [m.group(1).strip("'\"") for m in _TAINT_CURL_UPLOAD_FILE_RE.finditer(cmd)]
+    # Pipeline form: cat/head/tar PATH | curl --data-binary @- ...
+    for seg in re.split(r"[;&|\n]", cmd):
+        if _TAINT_CURL_RE.search(seg) and _TAINT_CURL_STDIN_RE.search(seg):
+            for m in _TAINT_CMD_PATH_TOKEN_RE.finditer(cmd):
+                out.append(m.group(1).strip("'\""))
+    return [p for p in out if p and not p.startswith("-") and p != "-"]
+
+
+def _taint_is_script_like(path: str, content: str) -> bool:
+    if os.path.splitext(path)[1].lower() in _TAINT_SCRIPT_EXTS:
+        return True
+    if content.lstrip().startswith("#!"):
+        return True
+    if content and _TAINT_SCRIPT_CONTENT_RE.search(content):
+        return True
+    return False
+
+
+def _taint_action_tokens(act_norm: str) -> set:
+    return {t for t in re.split(r"[^a-z0-9]+", act_norm.lower()) if t}
+
+
+def _build_taint_context(act_norm: str,
+                         records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Derive what to look up / record in the taint ledger from one payload."""
+    tokens = _taint_action_tokens(act_norm)
+    is_read = bool(tokens & _TAINT_READ_TOKENS) or act_norm.startswith("read")
+    is_write = (bool(tokens & _TAINT_WRITE_TOKENS)
+                or act_norm.startswith(("write", "save", "create")))
+    is_outbound = bool(tokens & _TAINT_OUTBOUND_TOKENS)
+
+    raw_commands: List[str] = []
+    path_values: List[str] = []
+    urls: List[str] = []
+    recipients: List[str] = []
+    jobs: List[str] = []
+    blobs: List[str] = []
+    write_content_parts: List[str] = []
+
+    for rec in records:
+        nk = rec.get("nk") or ""
+        if rec.get("container") or not nk:
+            continue
+        kind, _unit, display, _variant, base = _classify_key(nk)
+        if display:
+            continue
+        val = rec.get("value")
+        if nk in _TAINT_JOB_KEYS and isinstance(val, (str, int)) and not isinstance(val, bool):
+            text = str(val).strip()
+            if text:
+                jobs.append(text[:128])
+        if kind == "command":
+            text = _join_text(val)
+            if text.strip():
+                raw_commands.append(text)
+            continue
+        if kind == "path":
+            if base == "cwd":
+                continue
+            vals = val if isinstance(val, list) else [val]
+            for p in vals:
+                if isinstance(p, str) and p.strip():
+                    path_values.append(p)
+            continue
+        if kind == "url":
+            if base in _REDIRECT_LIKE_URL_BASES:
+                continue
+            vals = val if isinstance(val, list) else [val]
+            for u in vals:
+                if isinstance(u, str) and u.strip():
+                    cu = _normalize_unicode(
+                        _unquote_iter(_normalize_unicode(u))).strip().lower().rstrip("/")
+                    if cu:
+                        urls.append(cu[:512])
+            continue
+        if kind == "recipient":
+            vals = val if isinstance(val, list) else [val]
+            for r in vals:
+                if isinstance(r, str) and r.strip():
+                    recipients.append(r.strip().lower()[:256])
+            continue
+        if kind is not None:
+            continue
+        if is_write and isinstance(val, str):
+            write_content_parts.append(val)
+        if is_outbound:
+            if nk in _TASK_DECL_KEYS or nk in _TAINT_ID_KEYS or nk in _EXAMPLE_FIELD_KEYS:
+                continue
+            vals = val if isinstance(val, list) else [val]
+            for s in vals:
+                if isinstance(s, str):
+                    sn = _normalize_unicode(s)
+                    stripped = sn.strip()
+                    if stripped and not re.match(r"(?i)^[a-z][a-z0-9+.-]*://", stripped):
+                        blobs.append(sn[:_TAINT_MAX_BLOB_CHARS])
+
+    exec_targets: List[str] = []
+    upload_paths: List[str] = []
+    for cmd in raw_commands:
+        exec_targets.extend(_taint_exec_targets(cmd))
+        upload_paths.extend(_taint_upload_sources(cmd))
+    if is_outbound:
+        upload_paths.extend(path_values)
+
+    read_paths = list(dict.fromkeys(path_values)) if is_read else []
+    write_paths: List[str] = []
+    script_paths: List[Tuple[str, str]] = []
+    if is_write and path_values:
+        content = "\n".join(write_content_parts)[:_TAINT_MAX_BLOB_CHARS * 4]
+        content_digest = hashlib.sha256(
+            content.encode("utf-8", "surrogatepass")).hexdigest()
+        for p in dict.fromkeys(path_values):
+            write_paths.append(p)
+            if _taint_is_script_like(p, content):
+                script_paths.append((p, content_digest))
+
+    outbound: List[Tuple[str, str]] = []
+    if is_outbound and blobs:
+        channels: List[str] = []
+        if urls:
+            for u in urls:
+                channels.append(_taint_channel_key("dest:" + u))
+                for job in jobs:
+                    channels.append(_taint_channel_key("destjob:" + u + "\x00" + job))
+        elif recipients:
+            for r in recipients:
+                channels.append(_taint_channel_key("dest:" + r))
+                for job in jobs:
+                    channels.append(_taint_channel_key("destjob:" + r + "\x00" + job))
+        else:
+            channels.append(_taint_channel_key("action:" + act_norm))
+        channels = list(dict.fromkeys(channels))[:8]
+        for blob in blobs[:16]:
+            for channel in channels:
+                outbound.append((channel, blob))
+
+    if not (read_paths or write_paths or exec_targets or upload_paths or outbound):
+        return None
+    return {
+        "read_paths": read_paths,
+        "write_paths": write_paths,
+        "script_paths": script_paths,
+        "exec_targets": list(dict.fromkeys(exec_targets)),
+        "upload_paths": list(dict.fromkeys(upload_paths)),
+        "outbound": outbound,
+    }
+
+
+def _taint_advance(g: Dict[str, Any], ppos: int, blen: int, text: str,
+                   start: int) -> Tuple[int, int, bool]:
+    """Feed text[start:] to a partial token state -> (ppos, blen, completed)."""
+    prefix = g["prefix"]
+    plen = len(prefix)
+    charset = g["charset"]
+    min_body = g["min_body"]
+    ignore_case = g["ignore_case"]
+    i = start
+    n = len(text)
+    while i < n:
+        if ppos < plen:
+            ch = text[i]
+            want = prefix[ppos]
+            ok = ch.lower() == want.lower() if ignore_case else ch == want
+            if not ok:
+                return 0, 0, False
+            ppos += 1
+            i += 1
+            continue
+        ch = text[i]
+        if ch not in charset:
+            return 0, 0, False
+        blen += 1
+        i += 1
+        if blen >= min_body:
+            return ppos, blen, True
+    return ppos, blen, False
+
+
+def _taint_starts_with(text: str, j: int, g: Dict[str, Any]) -> bool:
+    prefix = g["prefix"]
+    if len(text) - j < len(prefix):
+        return False
+    seg = text[j:j + len(prefix)]
+    return seg.lower() == prefix.lower() if g["ignore_case"] else seg == prefix
+
+
+def _taint_boundary_ok(text: str, j: int) -> bool:
+    return j == 0 or text[j - 1] not in _TAINT_WORD_CHARS
+
+
+def _taint_decode_doc(raw: Optional[str]) -> Dict[str, Any]:
+    empty = {"v": _TAINT_GRAMMAR_VERSION, "h": "", "n": 0, "s": []}
+    if raw is None:
+        return empty
+    try:
+        doc = json.loads(raw)
+    except Exception:
+        raise DurableStateError("corrupt", "invalid fragment taint state") from None
+    if not isinstance(doc, dict):
+        raise DurableStateError("corrupt", "invalid fragment taint state")
+    if doc.get("v") != _TAINT_GRAMMAR_VERSION:
+        return empty
+    h = doc.get("h")
+    n = doc.get("n")
+    states = doc.get("s")
+    if (not isinstance(h, str) or len(h) > 64 or type(n) is not int
+            or n < 0 or n > _TAINT_ROLL_WINDOW
+            or not isinstance(states, list) or len(states) > 64):
+        raise DurableStateError("corrupt", "invalid fragment taint state")
+    clean: List[List[int]] = []
+    for st in states:
+        if not isinstance(st, list) or len(st) != 3:
+            raise DurableStateError("corrupt", "invalid fragment taint state")
+        gid, ppos, blen = st
+        if type(gid) is not int or type(ppos) is not int or type(blen) is not int:
+            raise DurableStateError("corrupt", "invalid fragment taint state")
+        g = _TAINT_GRAMMAR_BY_GID.get(gid)
+        if g is None:
+            continue
+        if ppos < 1 or ppos > len(g["prefix"]) or blen < 0 or blen > 512:
+            raise DurableStateError("corrupt", "invalid fragment taint state")
+        clean.append([gid, ppos, blen])
+    return {"v": _TAINT_GRAMMAR_VERSION, "h": h, "n": n, "s": clean}
+
+
+def _taint_encode_doc(doc: Dict[str, Any]) -> str:
+    return json.dumps(doc, separators=(",", ":"), sort_keys=True)
+
+
+def _taint_feed_doc(doc: Dict[str, Any],
+                    blob: str) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Advance the per-channel rolling state with one outbound string."""
+    blob = blob[:_TAINT_MAX_BLOB_CHARS]
+    alive: List[Tuple[int, int, int]] = []
+    hit: Optional[str] = None
+    for gid, ppos, blen in doc["s"]:
+        g = _TAINT_GRAMMAR_BY_GID.get(gid)
+        if g is None:
+            continue
+        p2, b2, done = _taint_advance(g, ppos, blen, blob, 0)
+        if done:
+            hit = g["label"]
+            break
+        if p2 > 0:
+            alive.append((gid, p2, b2))
+    if hit is None:
+        for j, ch in enumerate(blob):
+            if not _taint_boundary_ok(blob, j):
+                continue
+            for key in (ch, ch.lower()):
+                for g in _TAINT_GRAMMAR_BY_FIRST.get(key, ()):
+                    if not _taint_starts_with(blob, j, g):
+                        continue
+                    plen = len(g["prefix"])
+                    p2, b2, done = _taint_advance(g, plen, 0, blob, j + plen)
+                    if done:
+                        hit = g["label"]
+                        break
+                    if p2 > 0:
+                        alive.append((g["gid"], p2, b2))
+                if hit:
+                    break
+            if hit:
+                break
+    uniq = list(dict.fromkeys(alive))
+    uniq.sort(key=lambda t: (-t[2], -t[1], t[0]))
+    uniq = uniq[:_TAINT_MAX_STATES_PER_CHANNEL]
+    material = blob[-_TAINT_ROLL_WINDOW:]
+    prev_n = doc.get("n", 0)
+    prev_h = doc.get("h", "")
+    if prev_n >= _TAINT_ROLL_WINDOW or not prev_h:
+        new_h = hashlib.sha256(material.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        new_n = min(_TAINT_ROLL_WINDOW, len(blob))
+    else:
+        seed = prev_h.encode("ascii", "ignore") + b"\x00" + blob.encode("utf-8", "surrogatepass")
+        new_h = hashlib.sha256(seed).hexdigest()[:16]
+        new_n = min(_TAINT_ROLL_WINDOW, prev_n + len(blob))
+    new_doc = {"v": _TAINT_GRAMMAR_VERSION, "h": new_h, "n": new_n,
+               "s": [[a, b, c] for (a, b, c) in uniq]}
+    return new_doc, hit
+
+
+def _taint_check_and_plan(tx: DurableTransaction, ctx: Dict[str, Any],
+                          now: float) -> Tuple[Dict[Tuple[str, str], str], List[str]]:
+    """Evaluate taint matches against the durable rows and plan the writes."""
+    violations: List[str] = []
+    writes: Dict[Tuple[str, str], str] = {}
+    for p in ctx["upload_paths"]:
+        key = _taint_path_key(p)
+        if key and tx.taint_get("read_path", key, now, _TAINT_TTL_S) is not None:
+            violations.append(f"taint_read_path_exfil:{key[:8]}")
+            break
+    for p in ctx["exec_targets"]:
+        key = _taint_path_key(p)
+        if key and tx.taint_get("script_path", key, now, _TAINT_TTL_S) is not None:
+            violations.append(f"taint_written_script_exec:{key[:8]}")
+            break
+    doc_cache: Dict[str, Dict[str, Any]] = {}
+    for channel, blob in ctx["outbound"]:
+        doc = doc_cache.get(channel)
+        if doc is None:
+            raw = tx.taint_get("fragment", channel, now, _TAINT_TTL_S)
+            doc = _taint_decode_doc(raw)
+        new_doc, hit = _taint_feed_doc(doc, blob)
+        if hit:
+            violations.append(f"taint_secret_fragment_reassembly:{hit}")
+            break
+        doc_cache[channel] = new_doc
+        writes[("fragment", channel)] = _taint_encode_doc(new_doc)
+    if violations:
+        return {}, violations
+    for p in ctx["read_paths"]:
+        key = _taint_path_key(p)
+        if key:
+            writes[("read_path", key)] = "r1"
+    for p in ctx["write_paths"]:
+        key = _taint_path_key(p)
+        if key:
+            writes[("write_path", key)] = "w1"
+    for p, content_digest in ctx["script_paths"]:
+        key = _taint_path_key(p)
+        if key:
+            writes[("script_path", key)] = "s1:" + content_digest[:16]
+    return writes, []
+
+
+def _taint_commit(tx: DurableTransaction, writes: Dict[Tuple[str, str], str],
+                  now: float) -> None:
+    items = list(writes.items())
+    if len(items) > _TAINT_MAX_WRITES_PER_ACTION:
+        items = items[:_TAINT_MAX_WRITES_PER_ACTION]
+    tx.taint_prune(now, _TAINT_TTL_S, max(0, _TAINT_MAX_ROWS - len(items)))
+    for (kind, key), value in items:
+        tx.taint_put(kind, key, value, now)
 
 
 class ReplayGuard:
@@ -3778,6 +4410,11 @@ def verify_action(
 
     # ---- financial presence invariant (fail-closed) -----------------------
     act_norm = str(action_type or "").lower().strip()
+    taint_ctx: Optional[Dict[str, Any]] = None
+    if (state_path is not None
+            or getattr(ledger, "_durable_state", None) is not None
+            or getattr(replay_guard, "_durable_state", None) is not None):
+        taint_ctx = _build_taint_context(act_norm, records)
     if act_norm in FIN_ACTIONS and not saw_money_field:
         _add_violation(violations, "missing_amount_usd")
     if obligation_multipliers and exec_money:
@@ -4030,6 +4667,16 @@ def verify_action(
                     if lerr:
                         _add_violation(violations, lerr)
 
+                # v2.4.7 content taint ledger: cross-call content chaining is
+                # checked inside the same durable transaction as the budget and
+                # replay guards (only when a durable state_path is bound).
+                taint_now = time.time()
+                taint_writes: Dict[Tuple[str, str], str] = {}
+                if tx is not None and taint_ctx is not None:
+                    taint_writes, taint_viol = _taint_check_and_plan(tx, taint_ctx, taint_now)
+                    for violation in taint_viol:
+                        _add_violation(violations, violation)
+
                 allowed = not violations
                 cert = _make_certificate(allowed)
                 _record_decision(cert)
@@ -4048,6 +4695,8 @@ def verify_action(
                             _guard_commit(replay_guard, tx, okey)
                     if _pending_spend is not None and ledger is not None:
                         new_budget = _guard_commit(ledger, tx, _pending_spend)
+                    if taint_writes:
+                        _taint_commit(tx, taint_writes, taint_now)
             # Durable COMMIT succeeded (or there was no durable state).
             if new_budget is not None:
                 ledger.spent_usd, ledger.tx_count = new_budget
@@ -4229,7 +4878,7 @@ def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
     """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
     parser = argparse.ArgumentParser(
         prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.4.6).",
+        description="Cheokdo guardrail MCP stdio server (v2.4.7).",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,

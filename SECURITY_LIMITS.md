@@ -566,6 +566,48 @@ trusting the host.
 
 ---
 
+## 3.4 v2.4.7 content taint ledger — scope and residual limits
+
+With the opt-in durable `state_path` enabled, v2.4.7 stores four kinds of
+SHA-256-keyed taint rows in the same SQLite file: `read_path`, `write_path`,
+`script_path` (written script-like path + content digest) and `fragment`
+(per-destination / `job_id` bounded rolling suffix digest plus token-grammar
+progress integers, base64 form included). It closes the five blind-v3
+`split_tool_chaining` misses (blind v3 **98/98, 0/39 FP**; six-suite default
+**741/743**, durable **743/743**, **0/274 FP**).
+
+What it **cannot** guarantee:
+
+- **Unkeyed digests.** Path/channel keys and the rolling suffix digest are
+  plain SHA-256; low-entropy paths can be brute-forced offline from the state
+  file (file mode `0600`; the OS filesystem remains the trust boundary).
+- **Cross-channel splitting.** A token whose fragments go to different
+  destination URLs or different `job_id`s is not reassembled.
+- **Grammar coverage.** Only literal-prefix + charset token shapes are
+  tracked (GitHub, OpenAI, Stripe, AWS, GitLab, npm, PyPI, xAI, Slack, Google,
+  Hugging Face, `Bearer `, and their base64 forms). JWTs and contextual
+  `secret=…` assignments are not tracked; unprefixed secrets are missed.
+- **TTL / caps.** Fragment state expires after 24 h (`_TAINT_TTL_S`), the
+  table keeps at most 4,096 rows (oldest evicted), 16 states per channel and
+  a 64-char rolling window. A chain that outlives or overflows those bounds
+  is not detected.
+- **Path-exact script matching.** Executing a written script is denied only
+  when the normalised path matches the recorded write; relative paths are
+  compared with `normpath`, not resolved against a cwd.
+- **Aggressive by design.** Any script-like file written in a durable session
+  may not be executed in that same session even when benign.
+- **Upload detection needs a file reference.** `@file`, `-T file`,
+  `--post-file`, `cat file | curl @-`, or an outbound path field; decoder
+  pipelines without a path token are out of scope.
+- **Migration needs one write.** A v2.4.5/v2.4.6 state file on a read-only
+  medium fails closed (`durable_state_unavailable`) until the taint table can
+  be added once.
+
+Details and tests: `docs/cheokdo-v2.4.7-taint-ledger.md`,
+`tests/test_v247_taint_ledger.py`.
+
+---
+
 ## 4. Verification commands (reproducible)
 
 ```bash
