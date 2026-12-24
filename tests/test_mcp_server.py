@@ -31,13 +31,13 @@ class TestMCPGuardrail(unittest.TestCase):
 
     def test_jsonrpc_roundtrip(self):
         init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-        self.assertEqual(init["result"]["serverInfo"]["name"], "nomos-guardrail-mcp")
+        self.assertEqual(init["result"]["serverInfo"]["name"], "cheokdo-guardrail-mcp")
         call = handle_rpc({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "nomos_verify_action",
+                "name": "cheokdo_verify_action",
                 "arguments": {"action_type": "payment", "payload": {"amount_usd": 9999}},
             },
         })
@@ -109,7 +109,7 @@ class TestMCPGuardrail(unittest.TestCase):
         self.assertFalse(c3.allowed)
         self.assertAlmostEqual(bl.spent_usd, 199.998, places=4)
         downgraded = c1.to_dict()
-        downgraded["policy_version"] = "nomos-mcp-v1.0"
+        downgraded["policy_version"] = "cheokdo-mcp-v1.0"
         self.assertFalse(verify_certificate_integrity(downgraded, {"amount_usd": 99.999, "idempotency_key": "tx-001"}))
 
 

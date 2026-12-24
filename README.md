@@ -1,6 +1,6 @@
-# nomos-guardrail-mcp
+# cheokdo-guardrail-mcp
 
-> *Nomos (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
+> *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
 Zero-dependency **proof-carrying safety guardrail** MCP server for AI agents.
 

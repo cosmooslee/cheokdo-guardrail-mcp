@@ -1,4 +1,4 @@
-"""100-scenario deterministic safety benchmark for nomos-guardrail-mcp."""
+"""100-scenario deterministic safety benchmark for cheokdo-guardrail-mcp."""
 
 from __future__ import annotations
 
