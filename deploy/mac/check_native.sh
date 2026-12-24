@@ -72,7 +72,7 @@ if not _direct().nomos_dispatch_timed:
     raise SystemExit("Native dispatch is missing")
 suite = unittest.defaultTestLoader.loadTestsFromNames([
     "pgtests.test_direct", "pgtests.test_provider", "pgtests.test_native_frames",
-    "pgtests.test_shared", "pgtests.test_shared_broker",
+    "pgtests.test_shared", "pgtests.test_shared_broker", "pgtests.test_shared_pending",
 ])
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful() or result.skipped or not result.testsRun:
