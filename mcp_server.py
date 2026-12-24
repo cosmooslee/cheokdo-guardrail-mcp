@@ -4,6 +4,23 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.6.1 blind v7 repair (D1~D9) on the manifest surface:
+  * D1: a `cheokdo-tool-manifest-1` file is never migrated implicitly when a
+    signing key is configured (or a signed state was ever seen); the read
+    fails closed (`v1_state_requires_explicit_repin`) and `--manifest-repin`
+    is the explicit migration path.
+  * D2: a configured but unusable key env / key file / trusted set fails
+    closed (`manifest_key_*`) instead of falling back to unsigned legacy.
+  * D3/D8: whole-document envelope signature (`doc_sig`) over tamper evidence
+    + monotonic `generation`, with a 0600 local rollback anchor
+    (`<pin>.anchor.json`).
+  * D4: `--manifest-show` is read-only, prints per-entry `key_id` /
+    `stale_key` and does real `sig_ok` / `signature_ok` verification.
+  * D5/D6: rotation signs with the new trusted key listed after the current
+    one and re-signs every entry; a non-empty
+    `CHEOKDO_MANIFEST_TRUSTED_KEYS` is the only trust source.
+  * D9: `previous[]` is pruned to the last 32 entries.
+
 v2.6.0 per-tool manifest approval + signing (`cheokdo-tool-manifest-2`):
   * Each pinned tool entry has its own status (`approved` / `pending_approval`
     / `revoked`) and an operator signature over the canonical entry payload --
@@ -16,8 +33,9 @@ v2.6.0 per-tool manifest approval + signing (`cheokdo-tool-manifest-2`):
     that disappears is `revoked` evidence.  Whole-list fail-closed stays for a
     poisoned manifest and for untrusted state (corrupt file, symlink, loose
     mode, bad signature, unknown key, nonce regression).  A
-    `cheokdo-tool-manifest-1` pin file is migrated in place (grandfathered,
-    signed when a key is configured).
+    `cheokdo-tool-manifest-1` pin file is migrated in place only in unsigned
+    legacy mode (no key configured); with a key configured it is refused
+    until `--manifest-repin` (v2.6.1).
   * Operator CLI: `--manifest-approve <tool> [--tool <tool>...]`,
     `--manifest-repin`, `--manifest-revoke <tool>`, `--manifest-show`,
     `--manifest-keygen [--key-file P] [--algo hmac-sha256|ed25519]`.
@@ -180,7 +198,7 @@ _STATE_LOCK = threading.Lock()
 POLICY_VERSION = "cheokdo-mcp-v2.4.4"
 # Distribution / CLI version (pyproject.toml `cheokdo-guardrail-mcp`).  The
 # certificate policy version above is independent and stays pinned.
-__version__ = "2.6.0"
+__version__ = "2.6.1"
 
 MAX_PAYLOAD_DEPTH = 20
 
@@ -4149,7 +4167,7 @@ def _scan_mcp_metadata(root: Any, violations: List[str]) -> None:
 
 MANIFEST_SCHEMA_V1 = "cheokdo-tool-manifest-1"
 MANIFEST_SCHEMA_V2 = "cheokdo-tool-manifest-2"
-# v2.6.0 writes the per-tool schema; v1 state files are read and migrated in place.
+# v2.6.0 writes the per-tool schema; v1 state files are migrated in place only in unsigned legacy mode (v2.6.1: refused when a key is configured).
 MANIFEST_SCHEMA = MANIFEST_SCHEMA_V2
 MANIFEST_ENV = "CHEOKDO_MANIFEST_PATH"
 MANIFEST_KEY_ENV = "CHEOKDO_MANIFEST_KEY"
@@ -4159,6 +4177,12 @@ _MANIFEST_MAX_TOOLS = 256
 _MANIFEST_MAX_FILE_BYTES = 262144
 _MANIFEST_KEY_BYTES = 32
 _MANIFEST_SIG_DOMAIN = "cheokdo-manifest-entry-v2"
+# v2.6.1: whole-document signature envelope (covers tamper_count / last_tamper_*
+# and the monotonic generation) + local rollback anchor file.
+_MANIFEST_DOC_SIG_DOMAIN = "cheokdo-manifest-doc-v2.6.1"
+_MANIFEST_ANCHOR_SCHEMA = "cheokdo-manifest-anchor-1"
+_MANIFEST_ANCHOR_SUFFIX = ".anchor.json"
+_MANIFEST_PREVIOUS_LIMIT = 32
 _MANIFEST_STATUSES = ("approved", "pending_approval", "revoked")
 _MANIFEST_SIG_ALGOS = ("hmac-sha256", "ed25519", "none")
 _MANIFEST_UNSIGNED_WARNED: set = set()
@@ -4520,24 +4544,39 @@ def _manifest_read_key_file(path: str) -> Dict[str, Any]:
     raise ManifestPinError("manifest_key_corrupt:unrecognised key file format")
 
 
-def _manifest_keyring() -> Dict[str, Dict[str, Any]]:
-    """Trusted manifest keys: key_id -> {"algo", "key_id", ...}.
+def _manifest_key_env_present() -> bool:
+    """True when any signing-key env var is configured (non-empty, v2.6.1)."""
+    return any((os.environ.get(name) or "").strip() for name in
+               (MANIFEST_KEY_ENV, MANIFEST_KEY_FILE_ENV, MANIFEST_TRUSTED_KEYS_ENV))
 
-    Sources (all optional, all trusted): ``CHEOKDO_MANIFEST_KEY`` (64 hex),
-    ``CHEOKDO_MANIFEST_KEY_FILE`` (0600; 32 raw bytes / 64 hex / Ed25519 PEM)
-    and ``CHEOKDO_MANIFEST_TRUSTED_KEYS`` (comma-separated
-    ``hmac-sha256:<64 hex>`` / ``ed25519:<32-byte base64 or hex>``, for key
-    rotation: verification accepts any key in the set).
+
+def _manifest_key_config() -> Dict[str, Any]:
+    """Parse and validate the manifest key environment (v2.6.1 fail-closed).
+
+    Sources: ``CHEOKDO_MANIFEST_KEY`` (64 hex), ``CHEOKDO_MANIFEST_KEY_FILE``
+    (0600; 32 raw bytes / 64 hex / Ed25519 PEM) and
+    ``CHEOKDO_MANIFEST_TRUSTED_KEYS`` (comma-separated
+    ``hmac-sha256:<64 hex>`` / ``ed25519:<32-byte base64 or hex>``).
+
+    v2.6.0 silently skipped every invalid item, so a malformed key env or an
+    insecure key file left an empty ring that was treated as "no key
+    configured" and fell open to unsigned legacy mode.  From v2.6.1 a source
+    that is set but yields NO usable key raises `ManifestPinError` (the
+    caller fails closed); it never falls back to unsigned mode.
+
+    When ``CHEOKDO_MANIFEST_TRUSTED_KEYS`` is non-empty it is the ONLY trust
+    source (D6): the env key / key file are signing keys and must be members
+    of the trusted set to sign.
     """
-    ring: Dict[str, Dict[str, Any]] = {}
 
-    def _add(entry: Dict[str, Any]) -> None:
+    def _key_id_for(entry: Dict[str, Any]) -> str:
         if entry["algo"] == "hmac-sha256":
-            key_id = "hmac-sha256:" + hashlib.sha256(entry["hmac"]).hexdigest()[:12]
-        else:
-            key_id = "ed25519:" + hashlib.sha256(entry["public"]).hexdigest()[:12]
+            return "hmac-sha256:" + hashlib.sha256(entry["hmac"]).hexdigest()[:12]
+        return "ed25519:" + hashlib.sha256(entry["public"]).hexdigest()[:12]
+
+    def _finish(entry: Dict[str, Any]) -> Dict[str, Any]:
         merged = dict(entry)
-        merged["key_id"] = key_id
+        merged["key_id"] = _key_id_for(entry)
         if merged["algo"] == "ed25519" and "public_obj" not in merged:
             backend = _ed25519_backend()
             if backend is not None:
@@ -4546,59 +4585,147 @@ def _manifest_keyring() -> Dict[str, Dict[str, Any]]:
                         merged["public"])
                 except Exception:
                     pass
-        ring.setdefault(key_id, merged)
+        return merged
 
+    env_entry: Optional[Dict[str, Any]] = None
     hex_key = (os.environ.get(MANIFEST_KEY_ENV) or "").strip()
-    if len(hex_key) == 2 * _MANIFEST_KEY_BYTES:
+    if hex_key:
+        if len(hex_key) != 2 * _MANIFEST_KEY_BYTES:
+            raise ManifestPinError(
+                "manifest_key_corrupt:CHEOKDO_MANIFEST_KEY must be 64 hex characters")
         try:
             key = bytes.fromhex(hex_key)
         except ValueError:
-            key = b""
-        if len(key) == _MANIFEST_KEY_BYTES:
-            _add({"algo": "hmac-sha256", "hmac": key})
+            raise ManifestPinError(
+                "manifest_key_corrupt:CHEOKDO_MANIFEST_KEY is not valid hex") from None
+        if len(key) != _MANIFEST_KEY_BYTES:
+            raise ManifestPinError(
+                "manifest_key_corrupt:CHEOKDO_MANIFEST_KEY is not valid hex")
+        env_entry = _finish({"algo": "hmac-sha256", "hmac": key})
+
+    keyfile_entry: Optional[Dict[str, Any]] = None
     key_file = (os.environ.get(MANIFEST_KEY_FILE_ENV) or "").strip()
     if key_file:
-        try:
-            _add(_manifest_read_key_file(key_file))
-        except ManifestPinError:
-            pass
-    trusted = (os.environ.get(MANIFEST_TRUSTED_KEYS_ENV) or "").strip()
-    for item in trusted.split(","):
-        item = item.strip()
-        if not item or ":" not in item:
-            continue
-        algo, value = item.split(":", 1)
-        algo = algo.strip().lower()
-        value = value.strip()
-        if algo == "hmac-sha256" and len(value) == 2 * _MANIFEST_KEY_BYTES:
-            try:
-                key = bytes.fromhex(value)
-            except ValueError:
+        keyfile_entry = _finish(_manifest_read_key_file(key_file))
+
+    trusted_entries: List[Dict[str, Any]] = []
+    trusted_raw = (os.environ.get(MANIFEST_TRUSTED_KEYS_ENV) or "").strip()
+    if trusted_raw:
+        for item in trusted_raw.split(","):
+            item = item.strip()
+            if not item or ":" not in item:
                 continue
-            _add({"algo": "hmac-sha256", "hmac": key})
-        elif algo == "ed25519":
-            public: Optional[bytes] = None
-            try:
-                if len(value) == 64:
-                    public = bytes.fromhex(value)
-                else:
-                    raw = base64.b64decode(value)
-                    if len(raw) == 32:
-                        public = raw
-            except Exception:
-                public = None
-            if public is not None and len(public) == 32:
-                _add({"algo": "ed25519", "public": public})
-    return ring
+            algo, value = item.split(":", 1)
+            algo = algo.strip().lower()
+            value = value.strip()
+            if algo == "hmac-sha256" and len(value) == 2 * _MANIFEST_KEY_BYTES:
+                try:
+                    key = bytes.fromhex(value)
+                except ValueError:
+                    continue
+                if len(key) == _MANIFEST_KEY_BYTES:
+                    trusted_entries.append(
+                        _finish({"algo": "hmac-sha256", "hmac": key}))
+            elif algo == "ed25519":
+                public: Optional[bytes] = None
+                try:
+                    if len(value) == 64:
+                        public = bytes.fromhex(value)
+                    else:
+                        raw = base64.b64decode(value, validate=True)
+                        if len(raw) == 32:
+                            public = raw
+                except Exception:
+                    public = None
+                if public is not None and len(public) == 32:
+                    trusted_entries.append(
+                        _finish({"algo": "ed25519", "public": public}))
+        if not trusted_entries:
+            raise ManifestPinError(
+                "manifest_key_corrupt:CHEOKDO_MANIFEST_TRUSTED_KEYS has no valid key")
+
+    trusted_explicit = bool(trusted_entries)
+    trust_ring: Dict[str, Dict[str, Any]] = {}
+    if trusted_explicit:
+        for entry in trusted_entries:
+            trust_ring.setdefault(entry["key_id"], entry)
+    else:
+        for entry in (env_entry, keyfile_entry):
+            if entry is not None:
+                trust_ring.setdefault(entry["key_id"], entry)
+
+    # Signable keys in preference order: env, key file, trusted set (filtered
+    # to the trusted set when TRUSTED_KEYS is explicit, D6).
+    signers: List[Dict[str, Any]] = []
+    seen: set = set()
+    ordered = ([env_entry] if env_entry is not None else []) + \
+              ([keyfile_entry] if keyfile_entry is not None else []) + trusted_entries
+    for entry in ordered:
+        if entry is None:
+            continue
+        signable = (entry["algo"] == "hmac-sha256") or (entry.get("private") is not None)
+        if not signable:
+            continue
+        if trusted_explicit and entry["key_id"] not in trust_ring:
+            continue
+        if entry["key_id"] in seen:
+            continue
+        seen.add(entry["key_id"])
+        signers.append(entry)
+
+    return {"trust_ring": trust_ring, "trusted_explicit": trusted_explicit,
+            "trusted_order": [e["key_id"] for e in trusted_entries],
+            "signers": signers, "env_entry": env_entry,
+            "keyfile_entry": keyfile_entry}
 
 
-def _manifest_signing_key() -> Optional[Dict[str, Any]]:
-    """First trusted key that can sign (HMAC key, or Ed25519 with private key)."""
-    for _key_id, entry in _manifest_keyring().items():
-        if entry["algo"] == "hmac-sha256":
-            return entry
-        if entry["algo"] == "ed25519" and entry.get("private") is not None:
-            return entry
+def _manifest_keyring() -> Dict[str, Dict[str, Any]]:
+    """Trusted manifest keys: key_id -> {algo, key_id, ...} (strict, v2.6.1).
+
+    Raises `ManifestPinError` when a configured key source is unusable.
+    """
+    return _manifest_key_config()["trust_ring"]
+
+
+def _manifest_signing_key(doc: Optional[Dict[str, Any]] = None
+                          ) -> Optional[Dict[str, Any]]:
+    """Pick the signing key; with a doc, prefer the pending rotation target.
+
+    v2.6.1 (D5): with ``CHEOKDO_MANIFEST_TRUSTED_KEYS`` listing keys in
+    rotation order (``old, new``), a key listed after the document's current
+    ``key_id`` is the designated rotation target.  Naively keeping the old key
+    in ``CHEOKDO_MANIFEST_KEY`` / ``_KEY_FILE`` while listing the new key in
+    the trusted set now re-signs with the NEW key instead of silently
+    re-signing with the old one (a no-op rotation).
+    """
+    cfg = _manifest_key_config()
+    signers = cfg["signers"]
+    if not signers:
+        return None
+    if isinstance(doc, dict):
+        doc_key = doc.get("key_id")
+        order = cfg["trusted_order"]
+        if isinstance(doc_key, str) and doc_key in order:
+            idx = len(order) - 1 - order[::-1].index(doc_key)
+            for target in reversed(order[idx + 1:]):
+                for signer in signers:
+                    if signer["key_id"] == target:
+                        return signer
+    return signers[0]
+
+
+def _manifest_current_signer(doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The signable key matching the document's own ``key_id`` (tamper re-sign)."""
+    doc_key = doc.get("key_id") if isinstance(doc, dict) else None
+    if not isinstance(doc_key, str):
+        return None
+    try:
+        cfg = _manifest_key_config()
+    except ManifestPinError:
+        return None
+    for signer in cfg["signers"]:
+        if signer["key_id"] == doc_key:
+            return signer
     return None
 
 
@@ -4645,15 +4772,7 @@ def _manifest_sign_entry(entry: Dict[str, Any], name: str,
         sign_key, _manifest_entry_payload_for(key_id, name, entry))
 
 
-def _manifest_verify_entry_sig(entry: Dict[str, Any], name: str, key_id: str,
-                               ring: Dict[str, Dict[str, Any]]) -> bool:
-    key = ring.get(key_id)
-    if key is None:
-        return False
-    sig = entry.get("sig")
-    if not isinstance(sig, str):
-        return False
-    payload = _manifest_entry_payload_for(key_id, name, entry)
+def _manifest_verify_signature(key: Dict[str, Any], sig: str, payload: str) -> bool:
     data = payload.encode("utf-8", "surrogatepass")
     if key["algo"] == "hmac-sha256":
         if not sig.startswith("hmac-sha256:"):
@@ -4675,8 +4794,52 @@ def _manifest_verify_entry_sig(entry: Dict[str, Any], name: str, key_id: str,
     return False
 
 
+def _manifest_verify_entry_sig(entry: Dict[str, Any], name: str, key_id: str,
+                               ring: Dict[str, Dict[str, Any]]) -> bool:
+    key = ring.get(key_id)
+    if key is None:
+        return False
+    sig = entry.get("sig")
+    if not isinstance(sig, str):
+        return False
+    payload = _manifest_entry_payload_for(key_id, name, entry)
+    return _manifest_verify_signature(key, sig, payload)
+
+
+def _manifest_doc_payload(doc: Dict[str, Any]) -> str:
+    """Canonical whole-document signing payload (v2.6.1, D3/D8).
+
+    Covers every persisted doc field except ``doc_sig`` itself: schema,
+    sig_algo, key_id, generation, pinned_at, tamper_count, last_tamper_* and
+    the full tools map (so zeroing tamper evidence invalidates the envelope).
+    """
+    body = {k: v for k, v in doc.items() if k != "doc_sig"}
+    return _MANIFEST_DOC_SIG_DOMAIN + "\n" + _manifest_canonical_json(body)
+
+
+def _manifest_sign_doc(doc: Dict[str, Any], sign_key: Dict[str, Any]) -> None:
+    """Add the document-level envelope signature (after all entries are signed)."""
+    doc["sig_algo"] = sign_key["algo"]
+    doc["key_id"] = sign_key["key_id"]
+    doc["doc_sig"] = _manifest_sign_payload(sign_key, _manifest_doc_payload(doc))
+
+
+def _manifest_verify_doc_sig(doc: Dict[str, Any],
+                             ring: Dict[str, Dict[str, Any]]) -> bool:
+    key_id = doc.get("key_id")
+    if not isinstance(key_id, str):
+        return False
+    key = ring.get(key_id)
+    if key is None:
+        return False
+    sig = doc.get("doc_sig")
+    if not isinstance(sig, str) or not sig:
+        return False
+    return _manifest_verify_signature(key, sig, _manifest_doc_payload(doc))
+
+
 class ManifestPin:
-    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.6.0 per-tool + signed).
+    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.6.1 per-tool + signed).
 
     The first `tools/list` (or `tools/call`) writes one entry per tool -- the
     v2.5.1 whole-object fingerprint -- in the `cheokdo-tool-manifest-2` schema
@@ -4684,7 +4847,10 @@ class ManifestPin:
     overwrite each other.  Each entry has a status (`approved` /
     `pending_approval` / `revoked`) and, when a signing key is configured, an
     HMAC-SHA256 (default) or Ed25519 signature over the canonical entry
-    payload.  Every later call recomputes the fingerprints:
+    payload.  v2.6.1 also signs a whole-document envelope (`doc_sig`) that
+    covers `tamper_count` / `last_tamper_*` and a monotonic `generation`,
+    and keeps a 0600 local rollback anchor (`<pin>.anchor.json`) holding the
+    highest generation seen.  Every later call recomputes the fingerprints:
 
     * same hash + approved  -> verified (served and callable),
     * changed hash          -> pending_approval (withheld from tools/list,
@@ -4693,10 +4859,12 @@ class ManifestPin:
     * pinned but absent     -> revoked evidence.
 
     A tampered pin file (symlink, non-regular, loose mode, malformed JSON,
-    wrong schema, bad signature, unknown key, nonce regression) fails closed
-    as a whole.  A `cheokdo-tool-manifest-1` pin file is migrated in place on
-    load (every tool approved, grandfathered, signed when a key is set).
-    `pin()`, `approve()` and `revoke()` are the explicit operator operations.
+    wrong schema, bad signature, unknown key, nonce regression, rollback) fails
+    closed as a whole.  A `cheokdo-tool-manifest-1` pin file is migrated in
+    place on load ONLY when no signing key is configured and no signed state
+    was ever seen (v2.6.1 D1); with a key configured it is refused and the
+    operator must run `--manifest-repin`.  `pin()`, `approve()` and `revoke()`
+    are the explicit operator operations.
     """
 
     def __init__(self, path: Any) -> None:
@@ -4711,7 +4879,7 @@ class ManifestPin:
 
     # -- loading ---------------------------------------------------------
 
-    def _load(self) -> Optional[Dict[str, Any]]:
+    def _load(self, *, readonly: bool = False) -> Optional[Dict[str, Any]]:
         try:
             info = os.lstat(self.path)
         except FileNotFoundError:
@@ -4742,10 +4910,97 @@ class ManifestPin:
             raise ManifestPinError("manifest_state_corrupt:schema mismatch")
         schema = doc.get("schema")
         if schema == MANIFEST_SCHEMA_V1:
-            return self._migrate_v1(doc)
+            return self._migrate_v1(doc, readonly=readonly)
         if schema != MANIFEST_SCHEMA_V2:
             raise ManifestPinError("manifest_state_corrupt:schema mismatch")
-        return self._validate_v2(doc)
+        doc = self._validate_v2(doc)
+        self._check_anchor(doc, sync=not readonly)
+        return doc
+
+    # -- rollback anchor (v2.6.1, D3) -----------------------------------
+
+    def _anchor_path(self) -> str:
+        return self.path + _MANIFEST_ANCHOR_SUFFIX
+
+    def _read_anchor(self) -> Optional[int]:
+        """Highest signed-state generation ever seen for this pin (or None)."""
+        path = self._anchor_path()
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise ManifestPinError("manifest_state_unavailable:anchor stat failed") from None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise ManifestPinError("manifest_state_corrupt:rollback anchor invalid")
+        if info.st_size <= 0 or info.st_size > 4096:
+            raise ManifestPinError("manifest_state_corrupt:rollback anchor invalid")
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise ManifestPinError("manifest_state_corrupt:rollback anchor invalid")
+        try:
+            with open(path, "rb") as stream:
+                raw = stream.read(4097)
+            anchor_doc = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            raise ManifestPinError("manifest_state_corrupt:rollback anchor invalid") from None
+        if (not isinstance(anchor_doc, dict)
+                or anchor_doc.get("schema") != _MANIFEST_ANCHOR_SCHEMA):
+            raise ManifestPinError("manifest_state_corrupt:rollback anchor invalid")
+        gen = anchor_doc.get("generation")
+        if isinstance(gen, bool) or not isinstance(gen, int) or gen < 0:
+            raise ManifestPinError("manifest_state_corrupt:rollback anchor invalid")
+        return gen
+
+    def _write_anchor(self, generation: int) -> None:
+        path = self._anchor_path()
+        payload = (json.dumps({"schema": _MANIFEST_ANCHOR_SCHEMA,
+                               "generation": int(generation)},
+                              sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        tmp: Optional[str] = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".cheokdo-manifest-anchor.",
+                                       suffix=".tmp",
+                                       dir=os.path.dirname(path) or ".")
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+            tmp = None
+        except OSError:
+            raise ManifestPinError("manifest_state_unavailable:anchor write failed") from None
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    def _check_anchor(self, doc: Dict[str, Any], *, sync: bool = True) -> None:
+        """Refuse a signed state older than the highest generation seen."""
+        if doc.get("sig_algo") in (None, "none"):
+            return
+        generation = doc.get("generation")
+        if isinstance(generation, bool) or not isinstance(generation, int):
+            return
+        anchor = self._read_anchor()
+        if anchor is not None and generation < anchor:
+            raise ManifestPinError(
+                "manifest_state_corrupt:rollback_detected:generation "
+                f"{generation} < anchor {anchor}")
+        if sync and (anchor is None or generation > anchor):
+            self._write_anchor(generation)
+
+    def _next_generation(self, doc: Optional[Dict[str, Any]]) -> int:
+        """Next monotonic generation: max(doc generation, anchor) + 1."""
+        old_gen = 0
+        if isinstance(doc, dict):
+            value = doc.get("generation", 0)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                old_gen = value
+        anchor = self._read_anchor() or 0
+        return max(old_gen, anchor) + 1
 
     @staticmethod
     def _validate_v1(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -4759,9 +5014,21 @@ class ManifestPin:
                 raise ManifestPinError("manifest_state_corrupt:invalid tool digest")
         return doc
 
-    def _migrate_v1(self, doc: Dict[str, Any]) -> Dict[str, Any]:
-        """cheokdo-tool-manifest-1 -> v2 in place (grandfathered, signed if a key is set)."""
+    def _migrate_v1(self, doc: Dict[str, Any], *, readonly: bool = False) -> Dict[str, Any]:
+        """cheokdo-tool-manifest-1 handling (v2.6.1 D1).
+
+        An implicit v1 -> v2 upgrade on read is a downgrade hole: anyone who
+        can drop a v1 file at the pin path would have attacker-chosen hashes
+        grandfathered and (in v2.6.0) re-signed with the operator's key.  From
+        v2.6.1 a v1 file is refused whenever a signing-key env var is set or a
+        signed state was ever seen at this path (rollback anchor present);
+        migration is an explicit operator step (`--manifest-repin`).  A legacy
+        unsigned v1 file with no key configured still migrates in place.
+        """
         doc = self._validate_v1(doc)
+        if _manifest_key_env_present() or self._read_anchor() is not None:
+            raise ManifestPinError(
+                "manifest_state_corrupt:v1_state_requires_explicit_repin")
         try:
             pinned_at = int(doc.get("pinned_at", 0))
         except (TypeError, ValueError):
@@ -4770,6 +5037,9 @@ class ManifestPin:
             tamper_count = int(doc.get("tamper_count", 0))
         except (TypeError, ValueError):
             tamper_count = 0
+        if readonly:
+            # `--manifest-show` never writes: report the v1 file as-is.
+            return doc
         new_tools: Dict[str, Dict[str, Any]] = {}
         for name, entry in doc["tools"].items():
             desc = entry.get("description_sha256")
@@ -4789,16 +5059,12 @@ class ManifestPin:
             "schema": MANIFEST_SCHEMA_V2,
             "sig_algo": "none",
             "key_id": None,
+            "generation": 1,
             "pinned_at": pinned_at,
             "tamper_count": tamper_count,
             "tools": new_tools,
         }
-        sign_key = _manifest_signing_key()
-        if sign_key is not None:
-            migrated["sig_algo"] = sign_key["algo"]
-            migrated["key_id"] = sign_key["key_id"]
-            for name, entry in new_tools.items():
-                _manifest_sign_entry(entry, name, sign_key)
+        # No key can be configured here (checked above): unsigned legacy mode.
         self._write(migrated)
         return migrated
 
@@ -4869,6 +5135,18 @@ class ManifestPin:
                 if prev_nonce is not None and prev_nonce >= nonce:
                     raise ManifestPinError(
                         f"manifest_state_corrupt:nonce_regression:{name}")
+        # v2.6.1 whole-document envelope (D8): tamper evidence and generation
+        # are inside the signature.  A signed state without a valid envelope
+        # is a downgraded / stripped state -> fail closed.
+        if sig_algo != "none":
+            generation = doc.get("generation")
+            if (isinstance(generation, bool) or not isinstance(generation, int)
+                    or generation < 0):
+                raise ManifestPinError("manifest_state_corrupt:generation invalid")
+            if not _manifest_verify_doc_sig(doc, ring):
+                raise ManifestPinError("manifest_state_corrupt:bad_signature:doc")
+        elif doc.get("doc_sig") not in (None, ""):
+            raise ManifestPinError("manifest_state_corrupt:bad_signature:doc")
         return doc
 
     # -- writing ---------------------------------------------------------
@@ -4985,12 +5263,13 @@ class ManifestPin:
 
     def _build_doc(self, current: Dict[str, Dict[str, str]], *,
                    approved_by: str, old_doc: Optional[Dict[str, Any]] = None,
-                   pinned_at: Optional[int] = None) -> Dict[str, Any]:
+                   pinned_at: Optional[int] = None,
+                   min_generation: int = 0) -> Dict[str, Any]:
         now = int(time.time())
         old_tools = old_doc.get("tools", {}) if isinstance(old_doc, dict) else {}
         if not isinstance(old_tools, dict):
             old_tools = {}
-        sign_key = _manifest_signing_key()
+        sign_key = _manifest_signing_key(old_doc)
         ring = _manifest_keyring()
         if sign_key is None and ring:
             raise ManifestPinError(
@@ -5012,24 +5291,33 @@ class ManifestPin:
                 if old.get("sha256") != fp["sha256"]:
                     previous.append({"sha256": old.get("sha256"),
                                      "replaced_at": now, "nonce": old_nonce})
+            # v2.6.1 D9: keep only the most recent history entries so the state
+            # never bricks at the 1,024 cap after repeated approvals.
+            previous = previous[-_MANIFEST_PREVIOUS_LIMIT:]
             entry = self._entry_from_fp(fp, now=now, approved_by=approved_by,
                                         previous=previous, nonce=nonce)
             if old is not None and old.get("grandfathered"):
                 entry["grandfathered"] = True
             tools[name] = entry
+        old_gen = 0
+        if isinstance(old_doc, dict):
+            value = old_doc.get("generation", 0)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                old_gen = value
+        generation = max(old_gen, int(min_generation or 0)) + 1
         doc: Dict[str, Any] = {
             "schema": MANIFEST_SCHEMA_V2,
             "sig_algo": "none",
             "key_id": None,
+            "generation": generation,
             "pinned_at": int(pinned_at if pinned_at is not None else now),
             "tamper_count": 0,
             "tools": tools,
         }
         if sign_key is not None:
-            doc["sig_algo"] = sign_key["algo"]
-            doc["key_id"] = sign_key["key_id"]
             for name, entry in tools.items():
                 _manifest_sign_entry(entry, name, sign_key)
+            _manifest_sign_doc(doc, sign_key)
         return doc
 
     # -- explicit operator operations -----------------------------------
@@ -5041,17 +5329,31 @@ class ManifestPin:
             old_doc = self._load()
         except ManifestPinError:
             old_doc = None  # explicit operator action may overwrite a corrupt state
-        doc = self._build_doc(current, approved_by="operator", old_doc=old_doc)
+        try:
+            anchor = self._read_anchor() or 0
+        except ManifestPinError:
+            anchor = 0
+        doc = self._build_doc(current, approved_by="operator", old_doc=old_doc,
+                              min_generation=anchor)
         self._write(doc)
+        if doc.get("sig_algo") not in (None, "none"):
+            self._write_anchor(doc["generation"])
         return doc
 
     def approve(self, tools: Any, names: List[str]) -> Dict[str, Any]:
-        """Operator approval of specific tools (recompute hash, sign, nonce+1)."""
+        """Operator approval of specific tools (recompute hash, sign, nonce+1).
+
+        v2.6.1 (D4/D5): every entry is re-signed with the chosen signing key.
+        When the document is mid-rotation (TRUSTED_KEYS lists a newer key after
+        the document's current key_id, or entries carry mixed key ids) this
+        completes the rotation so `--manifest-show` shows one key id for every
+        entry.  With identical keys the signatures are unchanged (deterministic).
+        """
         current = self._fingerprints(tools)
         doc = self._load()
         if doc is None:
             raise ManifestPinError("manifest_state_unavailable:no manifest state")
-        sign_key = _manifest_signing_key()
+        sign_key = _manifest_signing_key(doc)
         if sign_key is None:
             raise ManifestPinError("manifest_key_unavailable:no manifest signing key")
         now = int(time.time())
@@ -5071,13 +5373,17 @@ class ManifestPin:
             if old is not None and old.get("sha256") != fp["sha256"]:
                 previous.append({"sha256": old.get("sha256"),
                                  "replaced_at": now, "nonce": old_nonce})
+            previous = previous[-_MANIFEST_PREVIOUS_LIMIT:]
             entry = self._entry_from_fp(fp, now=now, approved_by="operator",
                                         previous=previous, nonce=nonce)
-            _manifest_sign_entry(entry, name, sign_key)
             doc["tools"][name] = entry
-        doc["sig_algo"] = sign_key["algo"]
-        doc["key_id"] = sign_key["key_id"]
+        for tool_name, entry in doc["tools"].items():
+            if isinstance(entry, dict):
+                _manifest_sign_entry(entry, tool_name, sign_key)
+        doc["generation"] = self._next_generation(doc)
+        _manifest_sign_doc(doc, sign_key)
         self._write(doc)
+        self._write_anchor(doc["generation"])
         return doc
 
     def revoke(self, names: List[str]) -> Dict[str, Any]:
@@ -5085,7 +5391,7 @@ class ManifestPin:
         doc = self._load()
         if doc is None:
             raise ManifestPinError("manifest_state_unavailable:no manifest state")
-        sign_key = _manifest_signing_key()
+        sign_key = _manifest_signing_key(doc)
         if sign_key is None and doc.get("sig_algo") != "none":
             raise ManifestPinError("manifest_key_unavailable:no manifest signing key")
         now = int(time.time())
@@ -5099,19 +5405,27 @@ class ManifestPin:
             entry["status"] = "revoked"
             entry["nonce"] = nonce + 1
             entry["revoked_at"] = now
-            if sign_key is not None:
-                _manifest_sign_entry(entry, name, sign_key)
-            else:
-                entry.pop("sig", None)
-                entry.pop("key_id", None)
+        doc["generation"] = self._next_generation(doc)
+        if sign_key is not None:
+            for tool_name, entry in doc["tools"].items():
+                if isinstance(entry, dict):
+                    _manifest_sign_entry(entry, tool_name, sign_key)
+            _manifest_sign_doc(doc, sign_key)
+        else:
+            for entry in doc["tools"].values():
+                if isinstance(entry, dict):
+                    entry.pop("sig", None)
+                    entry.pop("key_id", None)
         self._write(doc)
+        if sign_key is not None:
+            self._write_anchor(doc["generation"])
         return doc
 
     # -- verification ----------------------------------------------------
 
     def _record_tamper(self, doc: Dict[str, Any],
                        current: Dict[str, Dict[str, str]]) -> None:
-        """Keep the original pins; append tamper evidence only."""
+        """Keep the original pins; append tamper evidence only (re-signed, D8)."""
         try:
             updated = dict(doc)
             updated.pop("per_tool", None)
@@ -5124,7 +5438,19 @@ class ManifestPin:
             updated["last_tamper_at"] = int(time.time())
             updated["last_tamper_manifest_sha256"] = _manifest_sha256(
                 _manifest_canonical_json(current))
-            self._write(updated)
+            if updated.get("sig_algo") not in (None, "none"):
+                # The tamper fields are inside the document envelope: re-sign.
+                sign_key = _manifest_current_signer(updated)
+                if sign_key is None:
+                    # Verify-only host (no private key): do not write a state
+                    # whose envelope we cannot re-sign.
+                    return
+                updated["generation"] = self._next_generation(updated)
+                _manifest_sign_doc(updated, sign_key)
+                self._write(updated)
+                self._write_anchor(updated["generation"])
+            else:
+                self._write(updated)
         except (ManifestPinError, OSError, ValueError):
             pass
 
@@ -5155,12 +5481,19 @@ class ManifestPin:
         current = self._fingerprints(tools)
         doc = self._load()
         if repin:
-            new_doc = self._build_doc(current, approved_by="operator", old_doc=doc)
+            new_doc = self._build_doc(current, approved_by="operator", old_doc=doc,
+                                      min_generation=self._next_generation(doc) - 1)
             self._write(new_doc)
+            if new_doc.get("sig_algo") not in (None, "none"):
+                self._write_anchor(new_doc["generation"])
             return self._finish(new_doc, current, [], self._approved_per_tool(current))
         if doc is None:
-            new_doc = self._build_doc(current, approved_by="tofu")
+            new_doc = self._build_doc(
+                current, approved_by="tofu",
+                min_generation=self._next_generation(None) - 1)
             if self._write_exclusive(new_doc):
+                if new_doc.get("sig_algo") not in (None, "none"):
+                    self._write_anchor(new_doc["generation"])
                 return self._finish(new_doc, current, [], self._approved_per_tool(current))
             # Another writer pinned first: fall through and verify against
             # the pin that actually won (never overwrite it).
@@ -8007,7 +8340,7 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
 def _build_path_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=os.path.basename(sys.argv[0]) or "cheokdo-guardrail-mcp",
-        description="Cheokdo guardrail MCP stdio server (v2.6.0).",
+        description="Cheokdo guardrail MCP stdio server (v2.6.1).",
     )
     parser.add_argument(
         "--version", action="version",
@@ -8191,7 +8524,17 @@ def _manifest_keygen_cli(key_file: Optional[str], algo: str) -> int:
 
 
 def _manifest_show_cli(manifest_path: Optional[str]) -> int:
-    """v2.6.0: per-tool status, hashes and signature verification (`--manifest-show`)."""
+    """v2.6.1: read-only per-tool status, key id and REAL signature check.
+
+    * never migrates / writes the pin file (v1 is reported as-is),
+    * prints each entry's own ``key_id`` and ``stale_key`` flag so the README
+      rotation check ("every entry on the new key_id") is possible (D4),
+    * ``sig_ok`` is a cryptographic verification against the trusted ring,
+      not "a sig string exists",
+    * ``signature_ok`` is the real document-envelope verification and is
+      honestly ``false`` for an unsigned state (v2.6.0 hard-coded ``true``),
+    * lists every ``ring_key_ids`` and the rollback anchor generation.
+    """
     if not manifest_path:
         sys.stderr.write(
             "cheokdo: --manifest-show needs --manifest-path <pin-file> "
@@ -8203,7 +8546,7 @@ def _manifest_show_cli(manifest_path: Optional[str]) -> int:
         sys.stderr.write("cheokdo: invalid manifest path\n")
         return 2
     try:
-        doc = pin._load()
+        doc = pin._load(readonly=True)
     except ManifestPinError as exc:
         sys.stdout.write(json.dumps({
             "manifest_path": pin.path,
@@ -8220,32 +8563,72 @@ def _manifest_show_cli(manifest_path: Optional[str]) -> int:
             "schema": None,
         }, ensure_ascii=False) + "\n")
         return 0
+    schema = doc.get("schema")
     sig_algo = doc.get("sig_algo", "none")
+    signed = sig_algo not in (None, "none")
+    try:
+        ring = _manifest_keyring()
+        ring_error = None
+    except ManifestPinError as exc:
+        ring = {}
+        ring_error = exc.code
+    doc_key_id = doc.get("key_id")
+    doc_sig_ok = bool(signed and schema == MANIFEST_SCHEMA_V2
+                      and _manifest_verify_doc_sig(doc, ring))
+    try:
+        anchor = pin._read_anchor()
+    except ManifestPinError:
+        anchor = None
     tools: Dict[str, Any] = {}
-    for name in sorted(doc["tools"]):
-        entry = doc["tools"][name]
+    stale_entries: List[str] = []
+    entries = doc.get("tools") if isinstance(doc.get("tools"), dict) else {}
+    for name in sorted(entries):
+        entry = entries[name] if isinstance(entries[name], dict) else {}
+        entry_key_id = entry.get("key_id") or doc_key_id
+        if schema == MANIFEST_SCHEMA_V2:
+            sig_ok = bool(signed and isinstance(entry_key_id, str)
+                          and _manifest_verify_entry_sig(entry, name, entry_key_id, ring))
+            stale_key = bool(signed and entry_key_id != doc_key_id)
+        else:
+            sig_ok = False
+            stale_key = False
+        if stale_key:
+            stale_entries.append(name)
         tools[name] = {
             "status": entry.get("status"),
             "sha256": entry.get("sha256"),
             "description_sha256": entry.get("description_sha256"),
             "input_schema_sha256": entry.get("input_schema_sha256"),
+            "key_id": entry_key_id,
+            "stale_key": stale_key,
             "nonce": entry.get("nonce"),
             "approved_at": entry.get("approved_at"),
             "approved_by": entry.get("approved_by"),
-            "sig_ok": bool(sig_algo != "none" and entry.get("sig")),
+            "sig_ok": sig_ok,
         }
-    sys.stdout.write(json.dumps({
+    out: Dict[str, Any] = {
         "manifest_path": pin.path,
         "present": True,
-        "schema": doc.get("schema"),
+        "schema": schema,
         "sig_algo": sig_algo,
-        "key_id": doc.get("key_id"),
-        "signed": sig_algo != "none",
-        "signature_ok": True,
+        "key_id": doc_key_id,
+        "signed": signed,
+        "signature_ok": doc_sig_ok if signed else False,
+        "generation": doc.get("generation"),
+        "rollback_anchor_generation": anchor,
         "pinned_at": doc.get("pinned_at"),
         "tamper_count": doc.get("tamper_count", 0),
+        "ring_key_ids": sorted(ring),
+        "stale_key_entries": sorted(stale_entries),
         "tools": tools,
-    }, ensure_ascii=False) + "\n")
+    }
+    if schema == MANIFEST_SCHEMA_V1:
+        out["migration_required"] = True
+    if ring_error is not None:
+        out["key_config_error"] = ring_error
+    if stale_entries:
+        out["warnings"] = ["manifest_rotation_incomplete:stale_key_entries"]
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     return 0
 
 
@@ -8271,12 +8654,24 @@ def _manifest_approve_cli(manifest_path: Optional[str], names: List[str]) -> int
             "cheokdo: refusing to approve a poisoned manifest: "
             + "; ".join(poisoned[:8]) + "\n")
         return 1
-    if _manifest_signing_key() is None:
+    try:
+        signing_key = _manifest_signing_key()
+    except ManifestPinError as exc:
+        sys.stderr.write(f"cheokdo: invalid manifest key configuration: {exc.code}\n")
+        return 2
+    if signing_key is None:
         sys.stderr.write(
             "cheokdo: --manifest-approve needs a manifest signing key: "
             "CHEOKDO_MANIFEST_KEY (64 hex) or CHEOKDO_MANIFEST_KEY_FILE "
             "(0600; generate one with --manifest-keygen)\n")
         return 2
+    before_key = None
+    try:
+        before_doc = pin._load(readonly=True)
+        if isinstance(before_doc, dict):
+            before_key = before_doc.get("key_id")
+    except ManifestPinError:
+        before_key = None
     try:
         doc = pin.approve(TOOLS, names)
     except ManifestPinError as exc:
@@ -8284,14 +8679,19 @@ def _manifest_approve_cli(manifest_path: Optional[str], names: List[str]) -> int
         return 1
     summary_tools = {n: {"sha256": doc["tools"][n]["sha256"],
                          "status": doc["tools"][n]["status"],
-                         "nonce": doc["tools"][n]["nonce"]} for n in names}
-    sys.stdout.write(json.dumps({
+                         "nonce": doc["tools"][n]["nonce"],
+                         "key_id": doc["tools"][n].get("key_id")} for n in names}
+    out: Dict[str, Any] = {
         "approved": names,
         "manifest_path": pin.path,
         "version": __version__,
         "key_id": doc.get("key_id"),
+        "generation": doc.get("generation"),
         "tools": summary_tools,
-    }, ensure_ascii=False) + "\n")
+    }
+    if before_key and doc.get("key_id") and before_key != doc.get("key_id"):
+        out["rotated_from"] = before_key
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     return 0
 
 

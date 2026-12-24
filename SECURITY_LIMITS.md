@@ -881,6 +881,82 @@ Details and tests: `docs/cheokdo-v2.6.0-per-tool-manifest.md`,
 
 ---
 
+## 3.11 v2.6.1 — blind v7 repair (D1~D9: v1 downgrade, fail-closed key config, rollback anchor, envelope signature, rotation)
+
+v2.6.1 closes the 25 FN + 1 FP of the blind v7 red-team
+(`docs/cheokdo-v2.6.0-blind-v7.md`) on the v2.6.0 manifest surface.  The
+`verify_action` engine and policy version (`cheokdo-mcp-v2.4.4`) are unchanged.
+
+- **D1 no implicit v1 migration.** A `cheokdo-tool-manifest-1` file is refused
+  on read (`manifest_state_corrupt:v1_state_requires_explicit_repin`) whenever
+  any signing-key env var is set or a signed state was ever seen at that path
+  (rollback anchor present).  An attacker can no longer drop a v1 file to get
+  attacker-chosen hashes grandfathered and re-signed with the operator key.
+  `--manifest-repin` is the explicit operator migration path; a legacy
+  unsigned v1 file without a key still migrates in place.
+- **D2 key configuration fails closed.** A non-empty but unusable
+  `CHEOKDO_MANIFEST_KEY` (63 hex / non-hex), `CHEOKDO_MANIFEST_KEY_FILE`
+  (0644/0640, symlink, directory, missing, wrong size) or
+  `CHEOKDO_MANIFEST_TRUSTED_KEYS` (whitespace/commas only, bare hex, bad hex,
+  unknown algo, garbage Ed25519) raises `manifest_key_*` and the call fails
+  closed (`-32010`) — it never falls back to unsigned legacy mode.  A junk
+  entry next to one valid trusted key is still skipped (the source is usable).
+- **D3/D8 whole-document envelope + rollback anchor.** Every signed state
+  carries `generation` and `doc_sig` (`cheokdo-manifest-doc-v2.6.1`) over the
+  canonical whole document except `doc_sig` itself — so `tamper_count` /
+  `last_tamper_*` can no longer be zeroed without breaking the signature.  A
+  0600 sibling anchor file (`<pin>.anchor.json`) records the highest signed
+  generation seen; loading a signed state with a lower generation fails closed
+  (`manifest_state_corrupt:rollback_detected:…`), and a corrupt / loose /
+  symlinked anchor fails closed (`rollback anchor invalid`).
+- **D4 `--manifest-show` is read-only and real.** It never migrates or writes
+  the pin file, reports per-entry `key_id` + `stale_key`, verifies each entry
+  signature cryptographically (`sig_ok`) and the document envelope
+  (`signature_ok`, honest `false` when unsigned), and lists `ring_key_ids` /
+  `stale_key_entries` / `generation` / `rollback_anchor_generation`.
+- **D5/D6 rotation.** With `CHEOKDO_MANIFEST_TRUSTED_KEYS` listing keys in
+  rotation order (old, new), a key listed after the document's current
+  `key_id` is the rotation target: the naive order (old key still in
+  `CHEOKDO_MANIFEST_KEY`, dual trust listed) now re-signs with the NEW key
+  (summary `rotated_from`) and every entry is re-signed so the doc has one
+  key id.  A non-empty `CHEOKDO_MANIFEST_TRUSTED_KEYS` is the ONLY trust
+  source; the env key / key file are signing keys and must be members of the
+  trusted set to sign.
+- **D9 `previous[]` pruning.** `previous` is trimmed to the last 32 entries on
+  every write, so repeated approvals never brick the state at the 1,024 cap.
+
+**Residual limits (honest).**
+
+- **D3 local anchor only.** The anchor is a 0600 file next to the pin
+  (`<pin>.anchor.json`).  It blocks replaying a backup of the pin file alone,
+  but an attacker who can write BOTH files (same directory / same user) can
+  still roll them back together.  Full rollback protection needs a
+  host-external anchor (durable state DB, remote store, or a read-only
+  medium); the anchor is the "best effort inside the host" from the blind v7
+  repair direction.
+- **D7 inherent dual-trust window.** While both keys are trusted, a stolen old
+  private key can still sign new entries that verify; the mitigation is a
+  short window and prompt retirement of the old key from
+  `CHEOKDO_MANIFEST_TRUSTED_KEYS` (after retirement such a forge is rejected).
+  A future option is verification-only trusted entries that reject signatures
+  on entries approved after the rotation start time.
+- **Upgrade note.** A signed state written by v2.6.0 has per-entry signatures
+  only (no `doc_sig` / `generation`) and is refused by v2.6.1 as a downgraded
+  state; run `--manifest-repin` once after upgrading to sign the envelope.
+- **`--manifest-approve` rotation target heuristic.** "Newest = later in
+  `CHEOKDO_MANIFEST_TRUSTED_KEYS`".  List the new key AFTER the old one
+  (`old, new`) as the README runbook says; for Ed25519 only a private key
+  (key file) can sign, trusted public keys are verification-only.
+- **Unsigned legacy mode** (no key configured) is unchanged and still has no
+  tamper signature.
+
+Details and tests: `docs/cheokdo-v2.6.1-blind-v7-repair.md`,
+`tests/test_v261_blind_v7_repair.py`, blind v7 scorecard
+`benchmarks/results/blind_v7_v261.{json,md}` (v2.6.0 baseline kept at
+`blind_v7_v260.{json,md}`).
+
+---
+
 ## 4. Verification commands (reproducible)
 
 ```bash

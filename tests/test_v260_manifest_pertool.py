@@ -588,23 +588,29 @@ class MigrationAndCliTests(_ManifestBase):
         self.pin_path.write_text(json.dumps(doc), encoding="utf-8")
         os.chmod(self.pin_path, 0o600)
 
-    def test_v1_to_v2_migration_signed_grandfathered_and_show(self):
+    def test_v1_with_key_refused_until_explicit_repin_then_show(self):
+        """v2.6.1 D1: a v1 pin file is not migrated implicitly when a key is configured."""
         self._write_v1_doc(self.base_tools)
+        before = self.pin_path.read_bytes()
         resp = self._list(1)
-        self.assertNotIn("error", resp)
-        self.assertEqual(self._served(resp), ["cheokdo_verify_action", HELPER_NAME])
+        self.assertIn("error", resp)
+        self.assertEqual(resp["error"]["code"], -32010)
+        self.assertIn("v1_state_requires_explicit_repin", resp["error"]["message"])
+        # The read did not touch the v1 file (no implicit migration).
+        self.assertEqual(self.pin_path.read_bytes(), before)
+        # Explicit operator re-pin is the migration path.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(_manifest_repin_cli(str(self.pin_path)), 0)
         doc = json.loads(self.pin_path.read_text(encoding="utf-8"))
         self.assertEqual(doc["schema"], "cheokdo-tool-manifest-2")
         self.assertEqual(doc["sig_algo"], "hmac-sha256")
-        self.assertEqual(doc["tamper_count"], 3)
+        self.assertEqual(doc["key_id"],
+                         "hmac-sha256:" + hashlib.sha256(bytes.fromhex(self.key_hex)).hexdigest()[:12])
         for entry in doc["tools"].values():
-            self.assertTrue(entry["grandfathered"])
             self.assertEqual(entry["status"], "approved")
-            self.assertEqual(entry["approved_at"], 1700000000)
-            self.assertEqual(entry["nonce"], 0)
             self.assertTrue(entry["sig"].startswith("hmac-sha256:"))
-        # Verdicts unchanged: a second call is still verified and served.
-        self.assertNotIn("error", self._list(2))
+            self.assertEqual(entry["nonce"], 0)
+        # Show: real envelope signature, per-entry key_id and real sig_ok.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = _manifest_show_cli(str(self.pin_path))
@@ -615,6 +621,10 @@ class MigrationAndCliTests(_ManifestBase):
         self.assertTrue(show["signature_ok"])
         self.assertEqual(show["tools"][HELPER_NAME]["status"], "approved")
         self.assertTrue(show["tools"][HELPER_NAME]["sig_ok"])
+        self.assertEqual(show["tools"][HELPER_NAME]["key_id"], doc["key_id"])
+        self.assertFalse(show["tools"][HELPER_NAME]["stale_key"])
+        # Verdicts unchanged: a second call is verified and served.
+        self.assertNotIn("error", self._list(2))
         # After migration a real change is still withheld.
         changed = copy.deepcopy(self.base_tools)
         changed[1]["description"] += " migration change"
@@ -677,11 +687,13 @@ class MigrationAndCliTests(_ManifestBase):
         os.chmod(key_file, 0o644)
         with mock.patch.dict(os.environ, {"CHEOKDO_MANIFEST_KEY": "",
                                           "CHEOKDO_MANIFEST_KEY_FILE": str(key_file)}):
-            # The loose key file is ignored -> no signing key configured.
+            # v2.6.1 D2: a configured but unusable key file fails closed; it
+            # never drops back to unsigned legacy mode.
             resp = self._list(1)
-            self.assertNotIn("error", resp)
-            doc = json.loads(self.pin_path.read_text(encoding="utf-8"))
-            self.assertEqual(doc["sig_algo"], "none")
+            self.assertIn("error", resp)
+            self.assertEqual(resp["error"]["code"], -32010)
+            self.assertIn("manifest_key_insecure_permissions", resp["error"]["message"])
+            self.assertFalse(self.pin_path.exists())
 
     def test_approve_multiple_via_cli_subprocess(self):
         # The subprocess runs the shipped single-tool manifest.
