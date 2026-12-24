@@ -195,8 +195,8 @@ class AuditLedger:
             return row
 
 
-def verify_ledger(path):
-    """Read only. Count verified rows and report the first suspect 1-based position."""
+def verify_ledger(path, *, checkpoint=None):
+    """Verify the chain, its local head and optionally a trusted snapshot head."""
     count, previous = 0, GENESIS
     try:
         ledger = AuditLedger(path)
@@ -210,7 +210,15 @@ def verify_ledger(path):
                 count, previous = seq, digest
             if not count:
                 raise LedgerError("empty ledger")
-            _check_head(ledger.head, count, previous, stream.tell())
+            size = stream.tell()
+            _check_head(ledger.head, count, previous, size)
+            if checkpoint is not None:
+                # A matching older log and local head can pass the first check.
+                # An independently retained head binds the exact snapshot.
+                try:
+                    _check_head(checkpoint, count, previous, size)
+                except LedgerError as exc:
+                    raise LedgerError(f"trusted snapshot: {exc}", exc.broken_seq) from exc
     except LedgerError as exc:
         broken = exc.broken_seq or count + 1
         return dict(ok=False, count=broken - 1, broken_seq=broken, error=str(exc))
@@ -222,8 +230,12 @@ def verify_ledger(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
-    commands.add_parser("verify").add_argument("file")
-    result = verify_ledger(parser.parse_args().file)
+    verify = commands.add_parser("verify")
+    verify.add_argument("file")
+    verify.add_argument("--checkpoint", type=Path, metavar="FILE",
+                        help="also require an exact match to a separately retained .head file")
+    args = parser.parse_args()
+    result = verify_ledger(args.file, checkpoint=args.checkpoint)
     print(_canonical(result).decode("utf-8"))
     return 0 if result["ok"] else 2
 

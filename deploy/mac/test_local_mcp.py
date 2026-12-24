@@ -113,7 +113,8 @@ class LocalClient(unittest.TestCase):
             config = json.loads(self.second.read_bytes())["mcpServers"]["nomos"]
             result = subprocess.run([config["command"], *config["args"]],
                                     input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
-                                    env=dict(os.environ, HOME=str(self.home)), text=True,
+                                    env=dict(os.environ, HOME=str(self.home), CHEOKDO_LEDGER_PATH="",
+                                             CHEOKDO_STATE_DB=str(self.home / "registration.db")), text=True,
                                     capture_output=True, timeout=10, check=True)
             tools = json.loads(result.stdout)["result"]["tools"]
             self.assertEqual([t["name"] for t in tools], ["cheokdo_verify_action"])

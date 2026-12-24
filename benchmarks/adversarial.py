@@ -11,6 +11,7 @@ import platform
 import random
 import subprocess
 import sys
+import tempfile
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -67,7 +68,11 @@ def read_response(line, rid, *, malformed=False):
 def run_stdio(case, frame):
     """Feed the real line reader one isolated session, including parse failures."""
     output = io.StringIO()
-    with patch.object(sys, "stdin", io.StringIO(frame + "\n")), redirect_stdout(output):
+    # Isolate trials, never authorize a fixture against the operator's database.
+    # All frames in a scenario use the same database. SQLite I/O stays timed.
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+        "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "state.db"), "CHEOKDO_LEDGER_PATH": "",
+    }), patch.object(sys, "stdin", io.StringIO(frame + "\n")), redirect_stdout(output):
         start = perf_counter_ns()
         try:
             server.main()

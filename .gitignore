@@ -4,6 +4,11 @@ __pycache__/
 .env
 *.log
 
+# Operator audit files from the v1 quickstart
+audit.jsonl
+audit.jsonl.head
+.cheokdo/
+
 # Local v2 state and key material
 *.db
 *.db-*
