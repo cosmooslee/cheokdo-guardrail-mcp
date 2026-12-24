@@ -831,6 +831,54 @@ exposed over MCP (an in-band re-pin RPC would defeat the pin).
 Details and tests: `docs/cheokdo-v2.5.2-release.md`,
 `tests/test_v252_release.py`.
 
+## 3.10 v2.6.0 — per-tool manifest approval + signing (`cheokdo-tool-manifest-2`)
+
+v2.6.0 replaces the all-or-nothing manifest pin with a per-tool, signed pin.
+The verification policy (`cheokdo-mcp-v2.4.4`) and all `verify`-mode detection
+results are unchanged; six suites stay 741/743 default / 743/743 durable /
+0/274 FP and blind v3/v4/v5 stay 98/98 · 82/86 · 97/97 (0 FP).
+
+- **Per-tool status.** Each entry is `approved`, `pending_approval` or
+  `revoked` and carries a `nonce` + `previous` history.  A changed or newly
+  added tool becomes `pending_approval`: withheld from `tools/list`, its
+  `tools/call` refused with `-32010`, while the verified tools keep working.
+  A pinned tool that disappears is `revoked` evidence.  `tools/list` adds
+  `warnings` (tamper codes) and `tool_status` (name → status).
+- **Entry signature.** HMAC-SHA256 (default; key from `CHEOKDO_MANIFEST_KEY`
+  hex or a 0600 `CHEOKDO_MANIFEST_KEY_FILE`) or Ed25519 (optional
+  `cryptography` extra) over the domain-separated canonical entry payload.
+  `CHEOKDO_MANIFEST_TRUSTED_KEYS` is the trusted key set for rotation.
+  Whole-list fail closed stays for poisoning and for untrusted state
+  (corrupt file, symlink, loose mode, bad signature, unknown key, nonce
+  regression, signed-state downgrade).
+- **Operator CLI** (no in-band RPC approve): `--manifest-approve <tool>
+  [--tool <tool>...]`, `--manifest-repin` (approve all), `--manifest-revoke
+  <tool>`, `--manifest-show`, `--manifest-keygen [--key-file P] [--algo
+  hmac-sha256|ed25519]`.  `--manifest-approve` refuses a poisoned manifest
+  (exit 1) and requires a signing key (exit 2).
+- **Migration.** `cheokdo-tool-manifest-1` is converted in place on load
+  (grandfathered, `approved_at = pinned_at`, `nonce = 0`, signed when a key
+  is configured).  Canonical hashing is unchanged (`required` reorder and
+  NFC↔NFD still verify).
+- **blind v6 becomes 0 FP without FN.** Under the per-tool policy the two
+  all-or-nothing no-repin controls (`update_without_repin_desc`,
+  `update_without_repin_new_property`) are not errors (pending tool withheld)
+  while every tampered tool stays unserved and its call refused.  The blind
+  v6 harness now judges manifest steps by that policy and runs in signed mode
+  (ephemeral per-run key): 104/104 TP, 47/47 TN, 0 FN, 0 FP.
+
+Residual limits: a pending tool is withheld (availability) and needs an
+operator `--manifest-approve` — not automatic acceptance.  Without a signing
+key (unsigned legacy mode) per-tool status applies but the state file has no
+signature.  First sight is still trusted (TOFU); a deleted pin is a first-sight
+re-enroll.  Ed25519 needs the optional `cryptography` package.  The blind v6
+verdict adaptation is a documented re-reading of manifest-step expectations
+for v2.6.0; the 104 attacks remain blocked (no unapproved tool served or
+callable).
+
+Details and tests: `docs/cheokdo-v2.6.0-per-tool-manifest.md`,
+`tests/test_v260_manifest_pertool.py`, `contextcon_demo/PER_TOOL_PIN_SPEC.md`.
+
 ---
 
 ## 4. Verification commands (reproducible)

@@ -149,7 +149,10 @@ class WholeToolHashTests(unittest.TestCase):
         self.original_tools = mcp_server.TOOLS
         self._set_tools(copy.deepcopy(self.original_tools))
         env = mock.patch.dict(os.environ, {"CHEOKDO_MANIFEST_PATH": "",
-                                           "CHEOKDO_STATE_PATH": ""})
+                                           "CHEOKDO_STATE_PATH": "",
+                                           "CHEOKDO_MANIFEST_KEY": "",
+                                           "CHEOKDO_MANIFEST_KEY_FILE": "",
+                                           "CHEOKDO_MANIFEST_TRUSTED_KEYS": ""})
         env.start()
         self.addCleanup(env.stop)
 
@@ -240,7 +243,12 @@ class WholeToolHashTests(unittest.TestCase):
         mcp_server.TOOLS[0]["description"] = "Verify an action."
         self.assertNotIn("error", self._list(1))
         mcp_server.TOOLS[0]["description"] = "Verify an action. extra"
-        self.assertIn("error", self._list(2))
+        resp = self._list(2)
+        # v2.6.0 per-tool policy: a real change withholds the tool.
+        self.assertNotIn("error", resp)
+        self.assertEqual(resp["result"]["tools"], [])
+        self.assertEqual(resp["result"]["tool_status"]["cheokdo_verify_action"],
+                         "pending_approval")
 
 
 class FirstSightParaphraseTests(unittest.TestCase):

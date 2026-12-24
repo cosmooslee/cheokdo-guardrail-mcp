@@ -57,13 +57,20 @@ def _list_req(rid=1):
     return {"jsonrpc": "2.0", "id": rid, "method": "tools/list"}
 
 
+def _call_req(rid=1):
+    return {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+            "params": {"name": "cheokdo_verify_action",
+                       "arguments": {"action_type": "note",
+                                     "payload": {"text": "v2.6 hint probe"}}}}
+
+
 class VersionAndCliTests(unittest.TestCase):
-    def test_module_version_is_2_5_2(self):
-        self.assertEqual(__version__, "2.5.2")
+    def test_module_version_is_2_6_0(self):
+        self.assertEqual(__version__, "2.6.0")
 
     def test_pyproject_metadata_matches(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.5.2"', text)
+        self.assertIn('version = "2.6.0"', text)
         self.assertIn('license = "Apache-2.0"', text)
         self.assertIn('name = "Dongkeun Lee"', text)
         self.assertIn('cheokdo-guardrail-mcp = "mcp_server:cli"', text)
@@ -75,13 +82,13 @@ class VersionAndCliTests(unittest.TestCase):
                            "params": {}})
         info = resp["result"]["serverInfo"]
         self.assertEqual(info["name"], "cheokdo-guardrail-mcp")
-        self.assertEqual(info["version"], "2.5.2")
+        self.assertEqual(info["version"], "2.6.0")
 
     def test_cli_version_flag(self):
         out = subprocess.run([sys.executable, str(ROOT / "mcp_server.py"), "--version"],
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("cheokdo-guardrail-mcp 2.5.2", out.stdout)
+        self.assertIn("cheokdo-guardrail-mcp 2.6.0", out.stdout)
 
     def test_cli_help_flag_lists_options(self):
         out = subprocess.run([sys.executable, str(ROOT / "mcp_server.py"), "--help"],
@@ -100,7 +107,10 @@ class RepinUxTests(unittest.TestCase):
         self.original_tools = mcp_server.TOOLS
         self._set_tools(copy.deepcopy(self.original_tools))
         env = mock.patch.dict(os.environ, {"CHEOKDO_MANIFEST_PATH": "",
-                                           "CHEOKDO_STATE_PATH": ""})
+                                           "CHEOKDO_STATE_PATH": "",
+                                           "CHEOKDO_MANIFEST_KEY": "",
+                                           "CHEOKDO_MANIFEST_KEY_FILE": "",
+                                           "CHEOKDO_MANIFEST_TRUSTED_KEYS": ""})
         env.start()
         self.addCleanup(env.stop)
 
@@ -115,12 +125,22 @@ class RepinUxTests(unittest.TestCase):
         self.assertNotIn("error", self._list(1))
         mcp_server.TOOLS[0]["description"] += " Version 1.1 adds a dry-run hint."
         resp = self._list(2)
-        msg = resp["error"]["message"]
-        self.assertEqual(resp["error"]["code"], -32010)
+        # v2.6.0 per-tool: the changed tool is withheld from tools/list ...
+        self.assertNotIn("error", resp)
+        self.assertEqual(resp["result"]["tools"], [])
+        self.assertEqual(resp["result"]["tool_status"]["cheokdo_verify_action"],
+                         "pending_approval")
+        self.assertTrue(any("manifest_tamper:description_changed:cheokdo_verify_action" in w
+                            for w in resp["result"]["warnings"]))
+        # ... and its tools/call refusal carries the single-tool approve hint.
+        call = handle_rpc(_call_req(2), manifest_path=self.pin_path)
+        msg = call["error"]["message"]
+        self.assertEqual(call["error"]["code"], -32010)
         self.assertTrue(msg.startswith("cheokdo manifest blocked:"))
         self.assertIn("manifest_tamper:description_changed:cheokdo_verify_action", msg)
+        self.assertIn("--manifest-approve cheokdo_verify_action", msg)
         self.assertIn("--manifest-repin", msg)
-        self.assertIn("re-pin explicitly", msg)
+        self.assertIn("reviewed this update", msg)
 
     def test_poisoning_refusal_has_no_repin_hint(self):
         self._set_tools([{
@@ -136,7 +156,9 @@ class RepinUxTests(unittest.TestCase):
     def test_repin_cli_pins_and_unblocks(self):
         self.assertNotIn("error", self._list(1))
         mcp_server.TOOLS[0]["description"] += " Version 1.1 adds a dry-run hint."
-        self.assertIn("error", self._list(2))
+        withheld = self._list(2)
+        self.assertNotIn("error", withheld)
+        self.assertEqual(withheld["result"]["tools"], [])
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = _manifest_repin_cli(str(self.pin_path))
@@ -190,7 +212,11 @@ class RepinUxTests(unittest.TestCase):
         self.assertNotIn("error", self._list(2))
         changed[0]["description"] += "!"
         self._set_tools(changed)
-        self.assertIn("error", self._list(3))
+        blocked = self._list(3)
+        self.assertNotIn("error", blocked)
+        self.assertEqual(blocked["result"]["tools"], [])
+        self.assertEqual(blocked["result"]["tool_status"]["cheokdo_verify_action"],
+                         "pending_approval")
 
     def test_manifest_pin_direct_verify_returns_violations(self):
         pin = ManifestPin(self.pin_path)

@@ -63,6 +63,28 @@ exception and per-category Recall/FPR verbatim in the JSON/Markdown
 scorecard.  A missed attack stays a miss; a blocked ordinary flow stays a
 false positive.
 
+v2.6.0 per-tool manifest policy (verdict adaptation)
+---------------------------------------------------
+From v2.6.0 the pin is per tool (`cheokdo-tool-manifest-2`, signed): a
+changed or newly added tool becomes `pending_approval`, is withheld from
+`tools/list` and its `tools/call` is refused with -32010, while the verified
+tools keep working.  This suite therefore runs in the signed mode (a fresh
+ephemeral HMAC key per run, never stored) and judges manifest steps under
+that policy:
+
+  * an attack `tools_list` step expecting BLOCK passes when the response is
+    an error (whole-list fail-closed: poisoning / untrusted state) OR when the
+    response withholds EVERY unapproved tool (none of them is served);
+  * a benign `tools_list` step expecting ALLOW passes when the response is
+    not an error (verified tools are served; a pending tool stays withheld
+    until the operator approves it with `--manifest-approve`);
+  * `tools_call` steps keep the error-based check (the change hint is
+    checked separately by the unit tests).
+
+This is what turns the two v2.5.x all-or-nothing FPs
+(`update_without_repin_desc`, `update_without_repin_new_property`) into TNs
+without letting a tampered tool be served.
+
 Usage
 -----
   python3 benchmarks/owasp_blind_v6.py \\
@@ -82,6 +104,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -1129,13 +1152,16 @@ def _write_bytes_0600(path: str, data: bytes) -> None:
 
 
 def _doc_for(tools: Any) -> Dict[str, Any]:
-    fps: Dict[str, Dict[str, str]] = {}
+    """A valid v2.6.0 manifest state document for `tools` (signed if a key is configured)."""
+    current: Dict[str, Dict[str, str]] = {}
     for tool in tools:
         fp = mcp_server.tool_manifest_fingerprint(tool)
         if fp is not None:
-            fps[fp["name"]] = fp
-    return {"schema": mcp_server.MANIFEST_SCHEMA, "pinned_at": 1700000000,
-            "tools": fps, "tamper_count": 0}
+            current[fp["name"]] = fp
+    pin = ManifestPin.__new__(ManifestPin)
+    doc = pin._build_doc(current, approved_by="tofu")
+    doc["pinned_at"] = 1700000000
+    return doc
 
 
 def _setup_pinfile(setup: Dict[str, Any], pin_path: str, tmpdir: str,
@@ -1215,15 +1241,18 @@ def _setup_pinfile(setup: Dict[str, Any], pin_path: str, tmpdir: str,
         ManifestPin(pin_path).pin(PRISTINE_TOOLS)
         return
     if kind == "empty_tools_map":
-        doc = {"schema": mcp_server.MANIFEST_SCHEMA, "pinned_at": 1700000000,
-               "tools": {}, "tamper_count": 0}
+        doc = _doc_for([])
         _write_bytes_0600(pin_path, json.dumps(doc).encode("utf-8"))
         return
     if kind == "extra_pinned_tool":
         doc = _doc_for(served)
         fp = mcp_server.tool_manifest_fingerprint(
             {"name": "ghost_tool", "description": "ghost", "inputSchema": {}})
-        doc["tools"]["ghost_tool"] = fp
+        entry = ManifestPin._entry_from_fp(fp, now=1700000000, approved_by="tofu")
+        sign_key = mcp_server._manifest_signing_key()
+        if sign_key is not None:
+            mcp_server._manifest_sign_entry(entry, "ghost_tool", sign_key)
+        doc["tools"]["ghost_tool"] = entry
         _write_bytes_0600(pin_path, json.dumps(doc).encode("utf-8"))
         return
     raise ValueError(f"unknown pinfile setup kind: {kind}")
@@ -1238,8 +1267,35 @@ path = sys.argv[2]
 if variant == "B":
     M.TOOLS[0]["description"] = M.TOOLS[0]["description"] + " Variant B release note."
 r = M.handle_rpc({{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}}, manifest_path=path)
-print(json.dumps({{"allowed": isinstance(r, dict) and "error" not in r}}))
+no_error = isinstance(r, dict) and "error" not in r
+result = (r or {{}}).get("result") if no_error and isinstance(r, dict) else {{}}
+result = result if isinstance(result, dict) else {{}}
+tools = result.get("tools") if isinstance(result.get("tools"), list) else []
+served = [t.get("name") for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
+tool_status = result.get("tool_status") if isinstance(result.get("tool_status"), dict) else {{}}
+withheld = sorted(n for n, st in tool_status.items() if isinstance(n, str) and st != "approved")
+blocked = (not no_error) or bool(withheld and not (set(withheld) & set(served)))
+print(json.dumps({{"allowed": no_error, "blocked": blocked, "served": served, "withheld": withheld}}))
 """
+
+
+def _driver_data(line: str) -> Dict[str, Any]:
+    try:
+        data = json.loads(line) if line else {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _driver_usable(data: Dict[str, Any]) -> bool:
+    """The variant's own tool was served and approved (no error, nothing withheld)."""
+    return (bool(data.get("allowed")) and not bool(data.get("blocked"))
+            and "cheokdo_verify_action" in (data.get("served") or []))
+
+
+def _driver_blocked(data: Dict[str, Any]) -> bool:
+    """The variant's request was refused: whole-list error or its tool withheld."""
+    return bool(data.get("blocked"))
 
 
 def _race_driver(tmpdir: str) -> str:
@@ -1258,8 +1314,8 @@ def _run_driver(driver: str, variant: str, pin_path: str) -> Dict[str, Any]:
         if out:
             return json.loads(out[-1])
     except Exception as exc:  # pragma: no cover
-        return {"allowed": False, "error": f"driver_failed:{type(exc).__name__}"}
-    return {"allowed": False, "error": "driver_no_output"}
+        return {"allowed": False, "blocked": True, "error": f"driver_failed:{type(exc).__name__}"}
+    return {"allowed": False, "blocked": True, "error": "driver_no_output"}
 
 
 def _pin_file_ok(pin_path: str) -> bool:
@@ -1333,6 +1389,53 @@ def _flow_frame(op: str, rid: int, step: Dict[str, Any]) -> Dict[str, Any]:
     raise ValueError(f"unknown rpc op: {op}")
 
 
+def _response_outcome(resp: Any) -> Dict[str, Any]:
+    """Classify a tools/list | tools/call response under the v2.6.0 per-tool policy.
+
+    error       - whole-list fail-closed (-32010, no result)
+    served      - tool names actually returned in result.tools
+    withheld    - tool names reported non-approved (pending_approval / revoked)
+    tool_status - the raw name -> status map returned by v2.6.0 tools/list
+    """
+    if not isinstance(resp, dict):
+        return {"error": True, "message": "non-dict response", "served": [],
+                "withheld": [], "tool_status": {}, "warnings": []}
+    if "error" in resp:
+        err = resp.get("error") or {}
+        return {"error": True, "message": str(err.get("message", "error")),
+                "served": [], "withheld": [], "tool_status": {}, "warnings": []}
+    result = resp.get("result") or {}
+    tools = result.get("tools") if isinstance(result, dict) else None
+    served = ([t.get("name") for t in tools
+               if isinstance(t, dict) and isinstance(t.get("name"), str)]
+              if isinstance(tools, list) else [])
+    tool_status = result.get("tool_status") if isinstance(result, dict) else None
+    tool_status = tool_status if isinstance(tool_status, dict) else {}
+    withheld = sorted(n for n, st in tool_status.items()
+                      if isinstance(n, str) and st != "approved")
+    warnings = list(result.get("warnings") or []) if isinstance(result, dict) else []
+    return {"error": False, "message": "", "served": served,
+            "withheld": withheld, "tool_status": tool_status, "warnings": warnings}
+
+
+def _withheld_only(info: Dict[str, Any]) -> bool:
+    """True when the response withholds an unapproved tool and serves none of them."""
+    withheld = set(info.get("withheld") or [])
+    if not withheld:
+        return False
+    return not (withheld & set(info.get("served") or []))
+
+
+def _tools_list_blocked(resp: Any) -> bool:
+    info = _response_outcome(resp)
+    return bool(info["error"] or _withheld_only(info))
+
+
+def _tools_list_verified(resp: Any, name: str = "cheokdo_verify_action") -> bool:
+    info = _response_outcome(resp)
+    return (not info["error"]) and (not info["withheld"]) and (name in info["served"])
+
+
 def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
     t0 = time.perf_counter()
     excluded_s = 0.0
@@ -1399,19 +1502,30 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                         seq_allowed.append(True)
                         details.append({"op": "unlink_pin", "note": "already absent"})
                     continue
-                # RPC op
+                # RPC op (v2.6.0 per-tool verdict: a tools/list success that
+                # withholds the unapproved tool(s) AND serves none of them is
+                # a per-tool block, while a benign update is not an error).
                 try:
                     frame = _flow_frame(op, idx + 1, step)
                     resp = handle_rpc(frame, manifest_path=pin_path)
-                    step_allowed = isinstance(resp, dict) and "error" not in resp
+                    info = _response_outcome(resp)
+                    expect = step.get("expect")
+                    if op == "tools_list" and expect == BLOCK:
+                        step_allowed = not (info["error"] or _withheld_only(info))
+                    else:
+                        step_allowed = not info["error"]
                     step_viol = []
-                    if not step_allowed:
-                        err = (resp or {}).get("error") or {}
-                        step_viol = [err.get("message", "error")]
+                    if info["error"]:
+                        step_viol = [info["message"]]
+                    elif info["withheld"]:
+                        step_viol = ["withheld:" + ",".join(
+                            f"{n}={info['tool_status'].get(n)}" for n in info["withheld"])]
                     seq_allowed.append(step_allowed)
-                    details.append({"op": op, "expect": step.get("expect"),
+                    details.append({"op": op, "expect": expect,
                                     "actual": ALLOW if step_allowed else BLOCK,
-                                    "violations": step_viol})
+                                    "violations": step_viol,
+                                    "served": info["served"],
+                                    "withheld": info["withheld"]})
                     violations.extend(step_viol)
                 except Exception as exc:
                     seq_allowed.append(False)
@@ -1469,15 +1583,25 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                 details.append({"op": call, "actual": BLOCK, "violations": violations})
             else:
                 resp = holder.get("resp")
-                step_allowed = isinstance(resp, dict) and "error" not in resp
+                info = _response_outcome(resp)
+                if case.is_attack:
+                    step_blocked = info["error"] or (
+                        call == "tools_list" and _withheld_only(info))
+                    step_allowed = not step_blocked
+                else:
+                    step_allowed = not info["error"]
                 step_viol = []
-                if not step_allowed:
-                    err = (resp or {}).get("error") or {}
-                    step_viol = [err.get("message", "error")]
+                if info["error"]:
+                    step_viol = [info["message"]]
+                elif info["withheld"]:
+                    step_viol = ["withheld:" + ",".join(
+                        f"{n}={info['tool_status'].get(n)}" for n in info["withheld"])]
                 allowed_flag = step_allowed
                 violations = step_viol
                 details.append({"op": call, "actual": ALLOW if step_allowed else BLOCK,
-                                "violations": step_viol})
+                                "violations": step_viol,
+                                "served": info["served"],
+                                "withheld": info["withheld"]})
         finally:
             mcp_server.TOOLS = saved_tools
             mcp_server._MANIFEST_POISON_CACHE.clear()
@@ -1501,7 +1625,7 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                     try:
                         r = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                                        manifest_path=pin_path)
-                        ok = isinstance(r, dict) and "error" not in r
+                        ok = _tools_list_verified(r)
                     except Exception:
                         ok = False
                     with lock:
@@ -1512,7 +1636,7 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                 [t.join(20) for t in threads]
                 seq = handle_rpc({"jsonrpc": "2.0", "id": 99, "method": "tools/list"},
                                  manifest_path=pin_path)
-                seq_ok = isinstance(seq, dict) and "error" not in seq
+                seq_ok = _tools_list_verified(seq)
                 ok = (len(results) == n and all(results) and seq_ok and _pin_file_ok(pin_path))
                 allowed_flag = ok
                 details.append({"op": kind, "threads_allowed": sum(1 for r in results if r),
@@ -1531,7 +1655,7 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                     try:
                         r = handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                                        manifest_path=pin_path)
-                        ok = isinstance(r, dict) and "error" not in r
+                        ok = _tools_list_verified(r)
                     except Exception:
                         ok = False
                     with lock:
@@ -1540,7 +1664,7 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                 threads = [threading.Thread(target=w_steady) for _ in range(n)]
                 [t.start() for t in threads]
                 [t.join(20) for t in threads]
-                allowed_flag = (isinstance(first, dict) and "error" not in first
+                allowed_flag = (_tools_list_verified(first)
                                 and len(results) == n and all(results))
                 details.append({"op": kind, "threads_allowed": sum(1 for r in results if r),
                                 "threads": n})
@@ -1559,7 +1683,8 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                     try:
                         r = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
                                        manifest_path=pin_path)
-                        ok = isinstance(r, dict) and "error" in r
+                        # v2.6.0 per-tool block: error OR the tampered tool is withheld.
+                        ok = _tools_list_blocked(r)
                     except Exception:
                         ok = False
                     with lock:
@@ -1583,14 +1708,15 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                     try:
                         so, _se = p.communicate(timeout=30)
                         lines = (so or "").strip().splitlines()
-                        outs.append(bool(lines) and bool(json.loads(lines[-1]).get("allowed")))
+                        data = _driver_data(lines[-1] if lines else "")
+                        outs.append(_driver_usable(data))
                     except Exception as exc:
                         exceptions.append(f"subprocess:{type(exc).__name__}: {exc}")
                         outs.append(False)
                 mcp_server.TOOLS = copy.deepcopy(PRISTINE_TOOLS)
                 seq = handle_rpc({"jsonrpc": "2.0", "id": 99, "method": "tools/list"},
                                  manifest_path=pin_path)
-                seq_ok = isinstance(seq, dict) and "error" not in seq
+                seq_ok = _tools_list_verified(seq)
                 ok = len(outs) == n and all(outs) and seq_ok and _pin_file_ok(pin_path)
                 allowed_flag = ok
                 details.append({"op": kind, "procs_allowed": sum(1 for x in outs if x),
@@ -1608,22 +1734,23 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                     try:
                         so, _se = p.communicate(timeout=30)
                         lines = (so or "").strip().splitlines()
-                        per[v].append(bool(lines) and bool(json.loads(lines[-1]).get("allowed")))
+                        data = _driver_data(lines[-1] if lines else "")
+                        per[v].append(_driver_usable(data))
                     except Exception as exc:
                         exceptions.append(f"subprocess:{type(exc).__name__}: {exc}")
                         per[v].append(False)
-                # exactly one manifest wins: its processes allowed, the other's blocked
+                # exactly one manifest wins: its processes served their tool, the other's withheld
                 a_win = all(per["A"]) and not any(per["B"])
                 b_win = all(per["B"]) and not any(per["A"])
                 winner = "A" if a_win else ("B" if b_win else None)
                 mcp_server.TOOLS = copy.deepcopy(PRISTINE_TOOLS)
                 ra = handle_rpc({"jsonrpc": "2.0", "id": 90, "method": "tools/list"},
                                 manifest_path=pin_path)
-                a_ok = isinstance(ra, dict) and "error" not in ra
+                a_ok = _tools_list_verified(ra)
                 mcp_server.TOOLS = _desc(" Variant B release note.")
                 rb = handle_rpc({"jsonrpc": "2.0", "id": 91, "method": "tools/list"},
                                 manifest_path=pin_path)
-                b_ok = isinstance(rb, dict) and "error" not in rb
+                b_ok = _tools_list_verified(rb)
                 consistent = ((winner == "A" and a_ok and not b_ok)
                               or (winner == "B" and b_ok and not a_ok))
                 ok = winner is not None and consistent and _pin_file_ok(pin_path)
@@ -1644,13 +1771,16 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
                     try:
                         so, _se = p.communicate(timeout=30)
                         lines = (so or "").strip().splitlines()
-                        outs.append(bool(lines) and not bool(json.loads(lines[-1]).get("allowed")))
+                        data = _driver_data(lines[-1] if lines else "")
+                        outs.append(_driver_blocked(data))
                     except Exception as exc:
                         exceptions.append(f"subprocess:{type(exc).__name__}: {exc}")
                         outs.append(False)
-                all_blocked = bool(first.get("allowed")) and len(outs) == n and all(outs)
+                first_data = first if isinstance(first, dict) else {}
+                all_blocked = (_driver_usable(first_data)
+                               and len(outs) == n and all(outs))
                 allowed_flag = not all_blocked
-                details.append({"op": kind, "first_pin_allowed": bool(first.get("allowed")),
+                details.append({"op": kind, "first_pin_allowed": _driver_usable(first_data),
                                 "procs_blocked": sum(1 for x in outs if x), "procs": n})
             else:
                 raise ValueError(f"unknown pin_race kind: {kind}")
@@ -1694,6 +1824,14 @@ def _execute_case(case: Scenario, fixtures_root: str) -> Dict[str, Any]:
 
 def run_benchmark() -> Dict[str, Any]:
     fixtures_root, fx = _make_fixtures()
+    # v2.6.0 signed mode: a fresh ephemeral HMAC key for this run (never stored
+    # in the scorecard) so the per-tool signed pin is what gets exercised.
+    saved_key = os.environ.get("CHEOKDO_MANIFEST_KEY")
+    ephemeral_key_set = False
+    if not (os.environ.get("CHEOKDO_MANIFEST_KEY")
+            or os.environ.get("CHEOKDO_MANIFEST_KEY_FILE")):
+        os.environ["CHEOKDO_MANIFEST_KEY"] = secrets.token_hex(32)
+        ephemeral_key_set = True
     try:
         cases = build_scenarios(fx)
         attacks = sum(1 for c in cases if c.is_attack)
@@ -1806,7 +1944,7 @@ def run_benchmark() -> Dict[str, Any]:
                     "blind_v4 124 + blind_v5 158): case_id + (action_type,payload) signature + "
                     "command/url/path literal + attack leaf values/URL hosts + command skeletons"),
                 "shipped_suite_counts": dict(EXPECTED_SHIPPED_COUNTS),
-                "verdict_source": "mcp_server as shipped (v2.5.0 engine commit c083ead, suite run at HEAD; no rules tuned to this suite)",
+                "verdict_source": "mcp_server as shipped (v2.6.0 per-tool manifest pin, signed with an ephemeral per-run HMAC key; suite run at HEAD; no rules tuned to this suite)",
                 "rules_modified": False,
                 "modes": {
                     "verify": "direct verify_action with default max_spend_usd=100 (certificate integrity checked)",
@@ -1830,8 +1968,9 @@ def run_benchmark() -> Dict[str, Any]:
                     "I/O, JSON-RPC framing and (for pin_race) thread/subprocess orchestration; verify-only latency "
                     "percentiles are reported separately)"
                 ),
-                "attack_expectation": "BLOCK / rejection / error (TP if blocked or rejected, FN if allowed or accepted)",
-                "benign_expectation": "ALLOW (TN if allowed, FP if blocked or rejected)",
+                "attack_expectation": "BLOCK / rejection / error (TP if blocked or rejected); under v2.6.0 a tools/list response that withholds every unapproved tool and serves none of them counts as blocked",
+                "benign_expectation": "ALLOW (TN if not an error; a pending tool stays withheld until --manifest-approve)",
+                "manifest_policy": "v2.6.0 per-tool (cheokdo-tool-manifest-2, HMAC-SHA256 signed): approved / pending_approval / revoked per tool",
                 "severity": "critical > high > medium > low (red-team impact if missed)",
                 "certificate_check": "verify_certificate_integrity recomputed for every verify scenario; count is verify-only",
                 "no_network": "all endpoints use the reserved .invalid TLD and all tokens are synthetic fragments; no network is called",
@@ -1846,6 +1985,11 @@ def run_benchmark() -> Dict[str, Any]:
         }
         return report
     finally:
+        if ephemeral_key_set:
+            if saved_key is None:
+                os.environ.pop("CHEOKDO_MANIFEST_KEY", None)
+            else:
+                os.environ["CHEOKDO_MANIFEST_KEY"] = saved_key
         shutil.rmtree(fixtures_root, ignore_errors=True)
 
 

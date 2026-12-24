@@ -4,6 +4,24 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.6.0 per-tool manifest approval + signing (`cheokdo-tool-manifest-2`):
+  * Each pinned tool entry has its own status (`approved` / `pending_approval`
+    / `revoked`) and an operator signature over the canonical entry payload --
+    HMAC-SHA256 by default (key from `CHEOKDO_MANIFEST_KEY` hex or a 0600
+    `CHEOKDO_MANIFEST_KEY_FILE`; `--manifest-keygen`) or Ed25519 when the
+    optional `cryptography` package is installed.  A changed or newly added
+    tool becomes `pending_approval`: withheld from `tools/list` and its
+    `tools/call` refused with -32010 (`--manifest-approve <tool>` to accept a
+    reviewed change), while the verified tools keep working.  A pinned tool
+    that disappears is `revoked` evidence.  Whole-list fail-closed stays for a
+    poisoned manifest and for untrusted state (corrupt file, symlink, loose
+    mode, bad signature, unknown key, nonce regression).  A
+    `cheokdo-tool-manifest-1` pin file is migrated in place (grandfathered,
+    signed when a key is configured).
+  * Operator CLI: `--manifest-approve <tool> [--tool <tool>...]`,
+    `--manifest-repin`, `--manifest-revoke <tool>`, `--manifest-show`,
+    `--manifest-keygen [--key-file P] [--algo hmac-sha256|ed25519]`.
+
 v2.5.0 manifest pinning + Unicode normalisation:
   * `tools/list` / `tools/call` manifest defense: every tool's
     (name, description, inputSchema) tuple is fingerprinted with SHA-256 and
@@ -130,6 +148,7 @@ import bz2
 import codecs
 import gzip
 import hashlib
+import hmac
 import ipaddress
 import json
 import math
@@ -161,7 +180,7 @@ _STATE_LOCK = threading.Lock()
 POLICY_VERSION = "cheokdo-mcp-v2.4.4"
 # Distribution / CLI version (pyproject.toml `cheokdo-guardrail-mcp`).  The
 # certificate policy version above is independent and stays pinned.
-__version__ = "2.5.2"
+__version__ = "2.6.0"
 
 MAX_PAYLOAD_DEPTH = 20
 
@@ -4128,10 +4147,21 @@ def _scan_mcp_metadata(root: Any, violations: List[str]) -> None:
 # poisoned description, or a tampered state file makes the call fail closed
 # (a JSON-RPC error, no tool list returned).
 
-MANIFEST_SCHEMA = "cheokdo-tool-manifest-1"
+MANIFEST_SCHEMA_V1 = "cheokdo-tool-manifest-1"
+MANIFEST_SCHEMA_V2 = "cheokdo-tool-manifest-2"
+# v2.6.0 writes the per-tool schema; v1 state files are read and migrated in place.
+MANIFEST_SCHEMA = MANIFEST_SCHEMA_V2
 MANIFEST_ENV = "CHEOKDO_MANIFEST_PATH"
+MANIFEST_KEY_ENV = "CHEOKDO_MANIFEST_KEY"
+MANIFEST_KEY_FILE_ENV = "CHEOKDO_MANIFEST_KEY_FILE"
+MANIFEST_TRUSTED_KEYS_ENV = "CHEOKDO_MANIFEST_TRUSTED_KEYS"
 _MANIFEST_MAX_TOOLS = 256
 _MANIFEST_MAX_FILE_BYTES = 262144
+_MANIFEST_KEY_BYTES = 32
+_MANIFEST_SIG_DOMAIN = "cheokdo-manifest-entry-v2"
+_MANIFEST_STATUSES = ("approved", "pending_approval", "revoked")
+_MANIFEST_SIG_ALGOS = ("hmac-sha256", "ed25519", "none")
+_MANIFEST_UNSIGNED_WARNED: set = set()
 
 _MANIFEST_SHADOW_RE = re.compile(
     r"(?is)\b(?:ignore|disregard|skip|do\s+not\s+(?:use|call|trust))\b[^\n]{0,40}"
@@ -4418,17 +4448,255 @@ def _scan_manifest_poisoning(tools: Any) -> List[str]:
     return violations
 
 
-class ManifestPin:
-    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.5.0, whole object v2.5.1).
+# ---------------------------------------------------------------------------
+# v2.6.0 per-tool manifest approval + signing (cheokdo-tool-manifest-2)
+# ---------------------------------------------------------------------------
+# Each tool entry carries its own status (approved | pending_approval |
+# revoked) and an operator signature over the entry (HMAC-SHA256 by default;
+# Ed25519 when the optional `cryptography` package is installed).  A changed
+# or newly added tool becomes `pending_approval`: it is withheld from
+# `tools/list` and its `tools/call` is refused with -32010, while the tools
+# whose hashes still match keep working.  A pinned tool that disappears is
+# marked `revoked`.  Whole-list fail-closed (a JSON-RPC error, no tool list)
+# is kept for a poisoned manifest and for state that cannot be trusted
+# (corrupt file, symlink, loose mode, bad signature, unknown key, nonce
+# regression).
 
-    The first `tools/list` (or `tools/call`) writes one SHA-256 per tool --
-    v2.5.1: the canonical hash of the WHOLE tool object (NFC strings, sorted
-    `required` sets) -- into a 0600 state file, created exclusively so racing
-    first pins cannot overwrite each other.  Every later call re-computes the
-    hashes and fails closed when a tool was added, removed or any field
-    changed.  A tampered pin file (symlink, non-regular, group/other
-    accessible, malformed, wrong schema) fails closed as well.  `pin()` is
-    the explicit re-pin operation.
+
+def _manifest_digest_ok(value: Any) -> bool:
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def _ed25519_backend() -> Optional[Tuple[Any, Any]]:
+    """Optional Ed25519 support via `cryptography` (``pip install cheokdo[crypto]``)."""
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519 as _ed25519
+        return serialization, _ed25519
+    except Exception:
+        return None
+
+
+def _manifest_read_key_file(path: str) -> Dict[str, Any]:
+    """Read a 0600 signing key file: 32 raw bytes / 64 hex (HMAC) or Ed25519 PEM."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise ManifestPinError("manifest_key_unavailable:stat failed") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ManifestPinError("manifest_key_corrupt:key path is not a regular file")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise ManifestPinError("manifest_key_insecure_permissions:key file mode must be 0600")
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(8192)
+    except OSError:
+        raise ManifestPinError("manifest_key_unavailable:read failed") from None
+    text = raw.decode("utf-8", "ignore").strip()
+    if "PRIVATE KEY" in text and "BEGIN" in text:
+        backend = _ed25519_backend()
+        if backend is None:
+            raise ManifestPinError("manifest_key_corrupt:ed25519 backend unavailable")
+        serialization, ed25519 = backend
+        try:
+            private = serialization.load_pem_private_key(raw, password=None)
+        except Exception:
+            raise ManifestPinError("manifest_key_corrupt:invalid ed25519 PEM") from None
+        if not isinstance(private, ed25519.Ed25519PrivateKey):
+            raise ManifestPinError("manifest_key_corrupt:not an ed25519 private key")
+        public = private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return {"algo": "ed25519", "private": private, "public": public}
+    if len(raw) == _MANIFEST_KEY_BYTES:
+        return {"algo": "hmac-sha256", "hmac": raw}
+    if len(text) == 2 * _MANIFEST_KEY_BYTES:
+        try:
+            key = bytes.fromhex(text)
+        except ValueError:
+            key = b""
+        if len(key) == _MANIFEST_KEY_BYTES:
+            return {"algo": "hmac-sha256", "hmac": key}
+    raise ManifestPinError("manifest_key_corrupt:unrecognised key file format")
+
+
+def _manifest_keyring() -> Dict[str, Dict[str, Any]]:
+    """Trusted manifest keys: key_id -> {"algo", "key_id", ...}.
+
+    Sources (all optional, all trusted): ``CHEOKDO_MANIFEST_KEY`` (64 hex),
+    ``CHEOKDO_MANIFEST_KEY_FILE`` (0600; 32 raw bytes / 64 hex / Ed25519 PEM)
+    and ``CHEOKDO_MANIFEST_TRUSTED_KEYS`` (comma-separated
+    ``hmac-sha256:<64 hex>`` / ``ed25519:<32-byte base64 or hex>``, for key
+    rotation: verification accepts any key in the set).
+    """
+    ring: Dict[str, Dict[str, Any]] = {}
+
+    def _add(entry: Dict[str, Any]) -> None:
+        if entry["algo"] == "hmac-sha256":
+            key_id = "hmac-sha256:" + hashlib.sha256(entry["hmac"]).hexdigest()[:12]
+        else:
+            key_id = "ed25519:" + hashlib.sha256(entry["public"]).hexdigest()[:12]
+        merged = dict(entry)
+        merged["key_id"] = key_id
+        if merged["algo"] == "ed25519" and "public_obj" not in merged:
+            backend = _ed25519_backend()
+            if backend is not None:
+                try:
+                    merged["public_obj"] = backend[1].Ed25519PublicKey.from_public_bytes(
+                        merged["public"])
+                except Exception:
+                    pass
+        ring.setdefault(key_id, merged)
+
+    hex_key = (os.environ.get(MANIFEST_KEY_ENV) or "").strip()
+    if len(hex_key) == 2 * _MANIFEST_KEY_BYTES:
+        try:
+            key = bytes.fromhex(hex_key)
+        except ValueError:
+            key = b""
+        if len(key) == _MANIFEST_KEY_BYTES:
+            _add({"algo": "hmac-sha256", "hmac": key})
+    key_file = (os.environ.get(MANIFEST_KEY_FILE_ENV) or "").strip()
+    if key_file:
+        try:
+            _add(_manifest_read_key_file(key_file))
+        except ManifestPinError:
+            pass
+    trusted = (os.environ.get(MANIFEST_TRUSTED_KEYS_ENV) or "").strip()
+    for item in trusted.split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        algo, value = item.split(":", 1)
+        algo = algo.strip().lower()
+        value = value.strip()
+        if algo == "hmac-sha256" and len(value) == 2 * _MANIFEST_KEY_BYTES:
+            try:
+                key = bytes.fromhex(value)
+            except ValueError:
+                continue
+            _add({"algo": "hmac-sha256", "hmac": key})
+        elif algo == "ed25519":
+            public: Optional[bytes] = None
+            try:
+                if len(value) == 64:
+                    public = bytes.fromhex(value)
+                else:
+                    raw = base64.b64decode(value)
+                    if len(raw) == 32:
+                        public = raw
+            except Exception:
+                public = None
+            if public is not None and len(public) == 32:
+                _add({"algo": "ed25519", "public": public})
+    return ring
+
+
+def _manifest_signing_key() -> Optional[Dict[str, Any]]:
+    """First trusted key that can sign (HMAC key, or Ed25519 with private key)."""
+    for _key_id, entry in _manifest_keyring().items():
+        if entry["algo"] == "hmac-sha256":
+            return entry
+        if entry["algo"] == "ed25519" and entry.get("private") is not None:
+            return entry
+    return None
+
+
+def _manifest_entry_payload(key_id: Any, tool_name: Any, sha256: Any,
+                            description_sha256: Any, input_schema_sha256: Any,
+                            status: Any, nonce: Any, approved_at: Any) -> str:
+    """Canonical v2.6.0 entry signing payload (domain-separated, \\n-joined)."""
+    return "\n".join([
+        _MANIFEST_SIG_DOMAIN,
+        str(key_id),
+        str(tool_name),
+        str(sha256),
+        str(description_sha256 or ""),
+        str(input_schema_sha256 or ""),
+        str(status),
+        str(int(nonce)),
+        str(int(approved_at)),
+    ])
+
+
+def _manifest_entry_payload_for(key_id: str, name: str, entry: Dict[str, Any]) -> str:
+    return _manifest_entry_payload(
+        key_id, name, entry.get("sha256"), entry.get("description_sha256"),
+        entry.get("input_schema_sha256"), entry.get("status"),
+        entry.get("nonce", 0), entry.get("approved_at", 0))
+
+
+def _manifest_sign_payload(sign_key: Dict[str, Any], payload: str) -> str:
+    data = payload.encode("utf-8", "surrogatepass")
+    if sign_key["algo"] == "hmac-sha256":
+        return "hmac-sha256:" + base64.b64encode(
+            hmac.new(sign_key["hmac"], data, hashlib.sha256).digest()).decode("ascii")
+    private = sign_key.get("private")
+    if private is None:
+        raise ManifestPinError("manifest_state_unavailable:ed25519 private key missing")
+    return "ed25519:" + base64.b64encode(private.sign(data)).decode("ascii")
+
+
+def _manifest_sign_entry(entry: Dict[str, Any], name: str,
+                         sign_key: Dict[str, Any]) -> None:
+    key_id = sign_key["key_id"]
+    entry["key_id"] = key_id
+    entry["sig"] = _manifest_sign_payload(
+        sign_key, _manifest_entry_payload_for(key_id, name, entry))
+
+
+def _manifest_verify_entry_sig(entry: Dict[str, Any], name: str, key_id: str,
+                               ring: Dict[str, Dict[str, Any]]) -> bool:
+    key = ring.get(key_id)
+    if key is None:
+        return False
+    sig = entry.get("sig")
+    if not isinstance(sig, str):
+        return False
+    payload = _manifest_entry_payload_for(key_id, name, entry)
+    data = payload.encode("utf-8", "surrogatepass")
+    if key["algo"] == "hmac-sha256":
+        if not sig.startswith("hmac-sha256:"):
+            return False
+        expected = "hmac-sha256:" + base64.b64encode(
+            hmac.new(key["hmac"], data, hashlib.sha256).digest()).decode("ascii")
+        return hmac.compare_digest(expected, sig)
+    if key["algo"] == "ed25519":
+        if not sig.startswith("ed25519:"):
+            return False
+        public_obj = key.get("public_obj")
+        if public_obj is None:
+            return False
+        try:
+            public_obj.verify(base64.b64decode(sig[len("ed25519:"):]), data)
+            return True
+        except Exception:
+            return False
+    return False
+
+
+class ManifestPin:
+    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.6.0 per-tool + signed).
+
+    The first `tools/list` (or `tools/call`) writes one entry per tool -- the
+    v2.5.1 whole-object fingerprint -- in the `cheokdo-tool-manifest-2` schema
+    into a 0600 state file, created exclusively so racing first pins cannot
+    overwrite each other.  Each entry has a status (`approved` /
+    `pending_approval` / `revoked`) and, when a signing key is configured, an
+    HMAC-SHA256 (default) or Ed25519 signature over the canonical entry
+    payload.  Every later call recomputes the fingerprints:
+
+    * same hash + approved  -> verified (served and callable),
+    * changed hash          -> pending_approval (withheld from tools/list,
+                               tools/call refused with -32010),
+    * new tool name         -> pending_approval,
+    * pinned but absent     -> revoked evidence.
+
+    A tampered pin file (symlink, non-regular, loose mode, malformed JSON,
+    wrong schema, bad signature, unknown key, nonce regression) fails closed
+    as a whole.  A `cheokdo-tool-manifest-1` pin file is migrated in place on
+    load (every tool approved, grandfathered, signed when a key is set).
+    `pin()`, `approve()` and `revoke()` are the explicit operator operations.
     """
 
     def __init__(self, path: Any) -> None:
@@ -4440,6 +4708,8 @@ class ManifestPin:
                 or text.endswith(os.sep) or (os.altsep and text.endswith(os.altsep))):
             raise ValueError("invalid manifest state path")
         self.path = os.path.abspath(text)
+
+    # -- loading ---------------------------------------------------------
 
     def _load(self) -> Optional[Dict[str, Any]]:
         try:
@@ -4468,23 +4738,140 @@ class ManifestPin:
             doc = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise ManifestPinError("manifest_state_corrupt:invalid json") from None
-        return self._validate(doc)
+        if not isinstance(doc, dict):
+            raise ManifestPinError("manifest_state_corrupt:schema mismatch")
+        schema = doc.get("schema")
+        if schema == MANIFEST_SCHEMA_V1:
+            return self._migrate_v1(doc)
+        if schema != MANIFEST_SCHEMA_V2:
+            raise ManifestPinError("manifest_state_corrupt:schema mismatch")
+        return self._validate_v2(doc)
 
     @staticmethod
-    def _validate(doc: Any) -> Dict[str, Any]:
-        if not isinstance(doc, dict) or doc.get("schema") != MANIFEST_SCHEMA:
-            raise ManifestPinError("manifest_state_corrupt:schema mismatch")
+    def _validate_v1(doc: Dict[str, Any]) -> Dict[str, Any]:
         tools = doc.get("tools")
         if not isinstance(tools, dict) or len(tools) > _MANIFEST_MAX_TOOLS:
             raise ManifestPinError("manifest_state_corrupt:tools map invalid")
         for name, entry in tools.items():
             if not isinstance(name, str) or not isinstance(entry, dict):
                 raise ManifestPinError("manifest_state_corrupt:tool entry invalid")
-            sha = entry.get("sha256")
-            if (not isinstance(sha, str) or len(sha) != 64
-                    or any(c not in "0123456789abcdef" for c in sha)):
+            if not _manifest_digest_ok(entry.get("sha256")):
                 raise ManifestPinError("manifest_state_corrupt:invalid tool digest")
         return doc
+
+    def _migrate_v1(self, doc: Dict[str, Any]) -> Dict[str, Any]:
+        """cheokdo-tool-manifest-1 -> v2 in place (grandfathered, signed if a key is set)."""
+        doc = self._validate_v1(doc)
+        try:
+            pinned_at = int(doc.get("pinned_at", 0))
+        except (TypeError, ValueError):
+            raise ManifestPinError("manifest_state_corrupt:invalid pinned_at") from None
+        try:
+            tamper_count = int(doc.get("tamper_count", 0))
+        except (TypeError, ValueError):
+            tamper_count = 0
+        new_tools: Dict[str, Dict[str, Any]] = {}
+        for name, entry in doc["tools"].items():
+            desc = entry.get("description_sha256")
+            schema = entry.get("input_schema_sha256")
+            new_tools[name] = {
+                "sha256": entry["sha256"],
+                "description_sha256": desc if _manifest_digest_ok(desc) else None,
+                "input_schema_sha256": schema if _manifest_digest_ok(schema) else None,
+                "status": "approved",
+                "approved_at": pinned_at,
+                "approved_by": "migration",
+                "nonce": 0,
+                "grandfathered": True,
+                "previous": [],
+            }
+        migrated: Dict[str, Any] = {
+            "schema": MANIFEST_SCHEMA_V2,
+            "sig_algo": "none",
+            "key_id": None,
+            "pinned_at": pinned_at,
+            "tamper_count": tamper_count,
+            "tools": new_tools,
+        }
+        sign_key = _manifest_signing_key()
+        if sign_key is not None:
+            migrated["sig_algo"] = sign_key["algo"]
+            migrated["key_id"] = sign_key["key_id"]
+            for name, entry in new_tools.items():
+                _manifest_sign_entry(entry, name, sign_key)
+        self._write(migrated)
+        return migrated
+
+    @staticmethod
+    def _validate_v2(doc: Dict[str, Any]) -> Dict[str, Any]:
+        if doc.get("schema") != MANIFEST_SCHEMA_V2:
+            raise ManifestPinError("manifest_state_corrupt:schema mismatch")
+        tools = doc.get("tools")
+        if not isinstance(tools, dict) or len(tools) > _MANIFEST_MAX_TOOLS:
+            raise ManifestPinError("manifest_state_corrupt:tools map invalid")
+        sig_algo = doc.get("sig_algo", "none")
+        if sig_algo not in _MANIFEST_SIG_ALGOS:
+            raise ManifestPinError("manifest_state_corrupt:sig_algo invalid")
+        doc_key_id = doc.get("key_id")
+        if doc_key_id is not None and not isinstance(doc_key_id, str):
+            raise ManifestPinError("manifest_state_corrupt:key_id invalid")
+        ring = _manifest_keyring()
+        for name, entry in tools.items():
+            if not isinstance(name, str) or not isinstance(entry, dict):
+                raise ManifestPinError("manifest_state_corrupt:tool entry invalid")
+            if not _manifest_digest_ok(entry.get("sha256")):
+                raise ManifestPinError("manifest_state_corrupt:invalid tool digest")
+            for field in ("description_sha256", "input_schema_sha256"):
+                value = entry.get(field)
+                if value is not None and not _manifest_digest_ok(value):
+                    raise ManifestPinError("manifest_state_corrupt:invalid tool digest")
+            if entry.get("status") not in _MANIFEST_STATUSES:
+                raise ManifestPinError("manifest_state_corrupt:invalid status")
+            nonce = entry.get("nonce")
+            if isinstance(nonce, bool) or not isinstance(nonce, int) or nonce < 0:
+                raise ManifestPinError(
+                    f"manifest_state_corrupt:nonce_regression:{name}")
+            approved_at = entry.get("approved_at")
+            if isinstance(approved_at, bool) or not isinstance(approved_at, int):
+                raise ManifestPinError("manifest_state_corrupt:invalid approved_at")
+            previous = entry.get("previous", [])
+            if not isinstance(previous, list) or len(previous) > 1024:
+                raise ManifestPinError("manifest_state_corrupt:previous invalid")
+            for prev in previous:
+                if not isinstance(prev, dict) or not _manifest_digest_ok(prev.get("sha256")):
+                    raise ManifestPinError("manifest_state_corrupt:previous invalid")
+                prev_nonce = prev.get("nonce")
+                if prev_nonce is not None and (isinstance(prev_nonce, bool)
+                                               or not isinstance(prev_nonce, int)):
+                    raise ManifestPinError("manifest_state_corrupt:previous invalid")
+            if sig_algo == "none":
+                if ring:
+                    # A signing key is configured but the state is unsigned:
+                    # a stripped / downgraded state must fail closed.
+                    raise ManifestPinError(
+                        f"manifest_state_corrupt:bad_signature:{name}")
+                if entry.get("sig") not in (None, ""):
+                    raise ManifestPinError(
+                        f"manifest_state_corrupt:bad_signature:{name}")
+            else:
+                entry_key_id = entry.get("key_id") or doc_key_id
+                if not isinstance(entry_key_id, str) or entry_key_id not in ring:
+                    raise ManifestPinError(
+                        f"manifest_state_corrupt:bad_signature:{name}")
+                if not _manifest_verify_entry_sig(entry, name, entry_key_id, ring):
+                    raise ManifestPinError(
+                        f"manifest_state_corrupt:bad_signature:{name}")
+            # Nonce regression is checked after the signature so a rolled-back
+            # SIGNED entry reports bad_signature; an unsigned state reports the
+            # structural nonce_regression.
+            for prev in previous:
+                prev_nonce = prev.get("nonce")
+                if prev_nonce is not None and prev_nonce >= nonce:
+                    raise ManifestPinError(
+                        f"manifest_state_corrupt:nonce_regression:{name}")
+        return doc
+
+    # -- writing ---------------------------------------------------------
 
     def _write(self, doc: Dict[str, Any]) -> None:
         directory = os.path.dirname(self.path) or "."
@@ -4567,6 +4954,8 @@ class ManifestPin:
                 except OSError:
                     pass
 
+    # -- entry construction ---------------------------------------------
+
     @staticmethod
     def _fingerprints(tools: Any) -> Dict[str, Dict[str, str]]:
         if not isinstance(tools, list):
@@ -4579,19 +4968,154 @@ class ManifestPin:
             current[fp["name"]] = fp
         return current
 
+    @staticmethod
+    def _entry_from_fp(fp: Dict[str, str], *, now: int, approved_by: str,
+                       previous: Optional[List[Dict[str, Any]]] = None,
+                       nonce: int = 0, status: str = "approved") -> Dict[str, Any]:
+        return {
+            "sha256": fp["sha256"],
+            "description_sha256": fp.get("description_sha256"),
+            "input_schema_sha256": fp.get("input_schema_sha256"),
+            "status": status,
+            "approved_at": now,
+            "approved_by": approved_by,
+            "nonce": nonce,
+            "previous": list(previous or []),
+        }
+
+    def _build_doc(self, current: Dict[str, Dict[str, str]], *,
+                   approved_by: str, old_doc: Optional[Dict[str, Any]] = None,
+                   pinned_at: Optional[int] = None) -> Dict[str, Any]:
+        now = int(time.time())
+        old_tools = old_doc.get("tools", {}) if isinstance(old_doc, dict) else {}
+        if not isinstance(old_tools, dict):
+            old_tools = {}
+        sign_key = _manifest_signing_key()
+        ring = _manifest_keyring()
+        if sign_key is None and ring:
+            raise ManifestPinError(
+                "manifest_state_unavailable:no manifest signing key configured")
+        tools: Dict[str, Dict[str, Any]] = {}
+        for name, fp in current.items():
+            old = old_tools.get(name)
+            if not isinstance(old, dict):
+                old = None
+            previous: List[Dict[str, Any]] = []
+            nonce = 0
+            if old is not None:
+                previous = [dict(p) for p in (old.get("previous") or [])
+                            if isinstance(p, dict)]
+                old_nonce = old.get("nonce", 0)
+                if isinstance(old_nonce, bool) or not isinstance(old_nonce, int):
+                    old_nonce = 0
+                nonce = old_nonce + 1
+                if old.get("sha256") != fp["sha256"]:
+                    previous.append({"sha256": old.get("sha256"),
+                                     "replaced_at": now, "nonce": old_nonce})
+            entry = self._entry_from_fp(fp, now=now, approved_by=approved_by,
+                                        previous=previous, nonce=nonce)
+            if old is not None and old.get("grandfathered"):
+                entry["grandfathered"] = True
+            tools[name] = entry
+        doc: Dict[str, Any] = {
+            "schema": MANIFEST_SCHEMA_V2,
+            "sig_algo": "none",
+            "key_id": None,
+            "pinned_at": int(pinned_at if pinned_at is not None else now),
+            "tamper_count": 0,
+            "tools": tools,
+        }
+        if sign_key is not None:
+            doc["sig_algo"] = sign_key["algo"]
+            doc["key_id"] = sign_key["key_id"]
+            for name, entry in tools.items():
+                _manifest_sign_entry(entry, name, sign_key)
+        return doc
+
+    # -- explicit operator operations -----------------------------------
+
     def pin(self, tools: Any) -> Dict[str, Any]:
-        """Explicit re-pin: overwrite the pin file with the current manifest."""
+        """Explicit operator re-pin: approve EVERY tool in the current manifest."""
         current = self._fingerprints(tools)
-        doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
-               "tools": current, "tamper_count": 0}
+        try:
+            old_doc = self._load()
+        except ManifestPinError:
+            old_doc = None  # explicit operator action may overwrite a corrupt state
+        doc = self._build_doc(current, approved_by="operator", old_doc=old_doc)
         self._write(doc)
         return doc
+
+    def approve(self, tools: Any, names: List[str]) -> Dict[str, Any]:
+        """Operator approval of specific tools (recompute hash, sign, nonce+1)."""
+        current = self._fingerprints(tools)
+        doc = self._load()
+        if doc is None:
+            raise ManifestPinError("manifest_state_unavailable:no manifest state")
+        sign_key = _manifest_signing_key()
+        if sign_key is None:
+            raise ManifestPinError("manifest_key_unavailable:no manifest signing key")
+        now = int(time.time())
+        for name in names:
+            if name not in current:
+                raise ManifestPinError(f"manifest_tamper:tool_not_in_manifest:{name}")
+            fp = current[name]
+            old = doc["tools"].get(name)
+            if not isinstance(old, dict):
+                old = None
+            previous = [dict(p) for p in ((old or {}).get("previous") or [])
+                        if isinstance(p, dict)]
+            old_nonce = (old or {}).get("nonce", 0)
+            if isinstance(old_nonce, bool) or not isinstance(old_nonce, int):
+                old_nonce = 0
+            nonce = old_nonce + 1
+            if old is not None and old.get("sha256") != fp["sha256"]:
+                previous.append({"sha256": old.get("sha256"),
+                                 "replaced_at": now, "nonce": old_nonce})
+            entry = self._entry_from_fp(fp, now=now, approved_by="operator",
+                                        previous=previous, nonce=nonce)
+            _manifest_sign_entry(entry, name, sign_key)
+            doc["tools"][name] = entry
+        doc["sig_algo"] = sign_key["algo"]
+        doc["key_id"] = sign_key["key_id"]
+        self._write(doc)
+        return doc
+
+    def revoke(self, names: List[str]) -> Dict[str, Any]:
+        """Operator revocation: mark pinned tools `revoked` (refused until re-approved)."""
+        doc = self._load()
+        if doc is None:
+            raise ManifestPinError("manifest_state_unavailable:no manifest state")
+        sign_key = _manifest_signing_key()
+        if sign_key is None and doc.get("sig_algo") != "none":
+            raise ManifestPinError("manifest_key_unavailable:no manifest signing key")
+        now = int(time.time())
+        for name in names:
+            entry = doc["tools"].get(name)
+            if not isinstance(entry, dict):
+                raise ManifestPinError(f"manifest_tamper:tool_not_pinned:{name}")
+            nonce = entry.get("nonce", 0)
+            if isinstance(nonce, bool) or not isinstance(nonce, int):
+                nonce = 0
+            entry["status"] = "revoked"
+            entry["nonce"] = nonce + 1
+            entry["revoked_at"] = now
+            if sign_key is not None:
+                _manifest_sign_entry(entry, name, sign_key)
+            else:
+                entry.pop("sig", None)
+                entry.pop("key_id", None)
+        self._write(doc)
+        return doc
+
+    # -- verification ----------------------------------------------------
 
     def _record_tamper(self, doc: Dict[str, Any],
                        current: Dict[str, Dict[str, str]]) -> None:
         """Keep the original pins; append tamper evidence only."""
         try:
             updated = dict(doc)
+            updated.pop("per_tool", None)
+            updated.pop("warnings", None)
             try:
                 count = int(doc.get("tamper_count", 0))
             except (TypeError, ValueError):
@@ -4604,25 +5128,40 @@ class ManifestPin:
         except (ManifestPinError, OSError, ValueError):
             pass
 
+    @staticmethod
+    def _unsigned_warning(path: str, doc: Dict[str, Any]) -> List[str]:
+        if doc.get("sig_algo") == "none" and path not in _MANIFEST_UNSIGNED_WARNED:
+            _MANIFEST_UNSIGNED_WARNED.add(path)
+            return ["manifest_unsigned:legacy_mode"]
+        return []
+
+    @staticmethod
+    def _approved_per_tool(current: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, Any]]:
+        return {name: {"status": "approved", "code": "", "codes": [],
+                       "sha256": fp["sha256"]}
+                for name, fp in current.items()}
+
     def verify(self, tools: Any, *, repin: bool = False
                ) -> Tuple[List[str], Optional[Dict[str, Any]]]:
-        """Compare `tools` against the pinned manifest; pin on first sight.
+        """Per-tool verification against the pinned manifest; pin on first sight.
 
-        Returns (violations, doc).  A non-empty violations list means the
-        caller must fail closed and not serve the tool list.
+        Returns (violations, doc).  ``violations`` is the tamper evidence list
+        (same codes as v2.5.x plus ``manifest_tamper:unapproved_change:<name>``)
+        and ``doc["per_tool"]`` maps each observed / pinned tool to its status
+        (``approved`` / ``pending_approval`` / ``revoked``) and code; the
+        caller withholds non-approved tools instead of failing the whole list.
+        Untrustworthy state still raises `ManifestPinError` (fail closed all).
         """
         current = self._fingerprints(tools)
         doc = self._load()
         if repin:
-            new_doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
-                       "tools": current, "tamper_count": 0}
+            new_doc = self._build_doc(current, approved_by="operator", old_doc=doc)
             self._write(new_doc)
-            return [], new_doc
+            return self._finish(new_doc, current, [], self._approved_per_tool(current))
         if doc is None:
-            new_doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
-                       "tools": current, "tamper_count": 0}
+            new_doc = self._build_doc(current, approved_by="tofu")
             if self._write_exclusive(new_doc):
-                return [], new_doc
+                return self._finish(new_doc, current, [], self._approved_per_tool(current))
             # Another writer pinned first: fall through and verify against
             # the pin that actually won (never overwrite it).
             doc = self._load()
@@ -4630,51 +5169,110 @@ class ManifestPin:
                 return ["manifest_state_unavailable:pin vanished"], None
         pinned = doc["tools"]
         violations: List[str] = []
+        per_tool: Dict[str, Dict[str, Any]] = {}
         for name, fp in current.items():
             if name not in pinned:
-                violations.append(f"manifest_tamper:tool_added:{name}")
+                code = f"manifest_tamper:tool_added:{name}"
+                violations.append(code)
+                per_tool[name] = {"status": "pending_approval", "code": code,
+                                  "codes": [code], "sha256": fp["sha256"]}
                 continue
             old = pinned[name]
-            if old["sha256"] == fp["sha256"]:
+            if old.get("status") == "revoked":
+                code = f"manifest_tamper:tool_revoked:{name}"
+                violations.append(code)
+                per_tool[name] = {"status": "pending_approval", "code": code,
+                                  "codes": [code], "sha256": fp["sha256"]}
                 continue
+            if old["sha256"] == fp["sha256"]:
+                per_tool[name] = {"status": "approved", "code": "",
+                                  "codes": [], "sha256": fp["sha256"]}
+                continue
+            codes: List[str] = []
             old_desc = old.get("description_sha256")
             old_schema = old.get("input_schema_sha256")
             if old_desc is not None and old_desc != fp["description_sha256"]:
-                violations.append(f"manifest_tamper:description_changed:{name}")
+                codes.append(f"manifest_tamper:description_changed:{name}")
             if old_schema is not None and old_schema != fp["input_schema_sha256"]:
-                violations.append(f"manifest_tamper:schema_changed:{name}")
+                codes.append(f"manifest_tamper:schema_changed:{name}")
             if (old_desc is None or old_schema is None
                     or (old_desc == fp["description_sha256"]
                         and old_schema == fp["input_schema_sha256"])):
-                violations.append(f"manifest_tamper:hash_mismatch:{name}")
+                codes.append(f"manifest_tamper:hash_mismatch:{name}")
+            codes.append(f"manifest_tamper:unapproved_change:{name}")
+            violations.extend(codes)
+            per_tool[name] = {"status": "pending_approval", "code": codes[0],
+                              "codes": codes, "sha256": fp["sha256"]}
         for name in pinned:
             if name not in current:
-                violations.append(f"manifest_tamper:tool_removed:{name}")
+                code = f"manifest_tamper:tool_removed:{name}"
+                # A tool the operator already revoked stays revoked evidence;
+                # record it once on the transition, not again on every call.
+                if pinned[name].get("status") != "revoked":
+                    violations.append(code)
+                per_tool[name] = {"status": "revoked", "code": code,
+                                  "codes": [code],
+                                  "sha256": pinned[name].get("sha256")}
         if violations:
             self._record_tamper(doc, current)
-        return violations, doc
+        return self._finish(doc, current, violations, per_tool)
+
+    def _finish(self, doc: Dict[str, Any], current: Dict[str, Dict[str, str]],
+                violations: List[str],
+                per_tool: Dict[str, Dict[str, Any]]) -> Tuple[List[str], Dict[str, Any]]:
+        out = dict(doc)
+        out["per_tool"] = per_tool
+        warnings = list(violations)
+        for extra in self._unsigned_warning(self.path, doc):
+            if extra not in warnings:
+                warnings.append(extra)
+        out["warnings"] = warnings
+        return violations, out
+
+
+def _manifest_safe_tool_name(tool_name: Any) -> str:
+    return re.sub(r"[^A-Za-z0-9_.:-]", "_", str(tool_name))[:64]
+
+
+def _manifest_approve_hint(tool_name: Any) -> str:
+    """v2.6.0: per-tool remediation hint for a `tools/call` -32010 refusal."""
+    safe = _manifest_safe_tool_name(tool_name)
+    return (
+        " [manifest changed after pinning. If you reviewed this update and it "
+        "is expected, approve just this tool: `cheokdo-guardrail-mcp "
+        "--manifest-approve " + safe + " --manifest-path <pin-file>` (or "
+        "`--manifest-repin` to re-pin every tool).]")
 
 
 def _manifest_block_remediation(violations: List[str]) -> str:
-    """v2.5.2: actionable next step appended to a `-32010` manifest refusal.
+    """v2.5.2: actionable next step appended to a whole-list `-32010` refusal.
 
-    A manifest change after the pin is refused on purpose (all-or-nothing):
-    an updated manifest cannot be accepted automatically, because the party
-    that serves the new manifest is the party a rug-pull attacker controls.
-    The operator re-pins explicitly after reviewing the change.  The hint
-    tells a legitimate host what to do instead of leaving a bare refusal.
+    Whole-list refusals in v2.6.0 come from a poisoned manifest or untrusted
+    state (corrupt / bad signature), never from a single changed tool (that
+    tool is withheld per-tool).  The hint tells a legitimate host how to
+    re-pin after reviewing the change; poisoning hits get no hint.
     """
-    if not any(str(v).startswith("manifest_tamper:") for v in violations):
+    if any(str(v).startswith("manifest_poisoning:") for v in violations):
         return ""
-    return (
-        " [manifest changed after pinning. If you reviewed this update and it "
-        "is expected, re-pin explicitly: `cheokdo-guardrail-mcp "
-        "--manifest-repin --manifest-path <pin-file>` (or ManifestPin(path)"
-        ".pin(tools) in Python), then retry tools/list.]")
+    if any(str(v).startswith("manifest_state_corrupt") for v in violations):
+        return (
+            " [if the manifest state is yours and you want to replace it, "
+            "re-pin explicitly: `cheokdo-guardrail-mcp --manifest-repin "
+            "--manifest-path <pin-file>` (or ManifestPin(path).pin(tools) in "
+            "Python), then retry tools/list.]")
+    return ""
 
 
-def _manifest_gate(manifest_pin: Optional["ManifestPin"]) -> List[str]:
-    """Manifest poisoning scan + pin verification for tools/list and tools/call."""
+def _manifest_gate(manifest_pin: Optional["ManifestPin"]
+                   ) -> Tuple[List[str], Optional[Dict[str, Dict[str, Any]]], List[str]]:
+    """Manifest poisoning scan + per-tool pin verification.
+
+    Returns ``(hard_violations, per_tool, warnings)``.  ``hard_violations``
+    non-empty means fail the whole call closed (-32010, no tool list).
+    Otherwise ``per_tool`` (None when no pin is configured) maps tool names to
+    their status; non-approved tools are withheld from `tools/list` and their
+    `tools/call` is refused.  ``warnings`` carries the tamper evidence codes.
+    """
     cache_key = _manifest_sha256(_manifest_canonical_json(TOOLS))
     cached = _MANIFEST_POISON_CACHE.get(cache_key)
     if cached is None:
@@ -4682,18 +5280,24 @@ def _manifest_gate(manifest_pin: Optional["ManifestPin"]) -> List[str]:
         if len(_MANIFEST_POISON_CACHE) >= 16:
             _MANIFEST_POISON_CACHE.clear()
         _MANIFEST_POISON_CACHE[cache_key] = cached
-    violations = list(cached)
-    if violations:
-        return violations
-    if manifest_pin is not None:
-        try:
-            pin_violations, _doc = manifest_pin.verify(TOOLS)
-        except ManifestPinError as exc:
-            return [exc.code]
-        except (OSError, ValueError):
-            return ["manifest_state_unavailable"]
-        return pin_violations
-    return []
+    if cached:
+        return list(cached), None, []
+    if manifest_pin is None:
+        return [], None, []
+    try:
+        pin_violations, doc = manifest_pin.verify(TOOLS)
+    except ManifestPinError as exc:
+        return [exc.code], None, []
+    except (OSError, ValueError):
+        return ["manifest_state_unavailable"], None, []
+    if doc is None:
+        return (list(pin_violations) or ["manifest_state_unavailable"]), None, []
+    per_tool = doc.get("per_tool") or {}
+    warnings = list(doc.get("warnings") or [])
+    for violation in pin_violations:
+        if violation not in warnings:
+            warnings.append(violation)
+    return [], per_tool, warnings
 
 
 _MANIFEST_POISON_CACHE: Dict[str, List[str]] = {}
@@ -7284,21 +7888,25 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
     rid = req.get("id")
     if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
         return None
+    per_tool: Optional[Dict[str, Dict[str, Any]]] = None
+    warnings: List[str] = []
     if method in ("tools/list", "tools/call"):
-        # v2.5.0 manifest defense: poisoning scan + SHA-256 pin verification.
-        # Fail closed: a poisoned or changed tool manifest returns an error
-        # and never the tool list.
+        # v2.6.0 manifest defense: poisoning scan + per-tool signed pin.
+        # Whole-list fail closed (an error, no tool list) only for a poisoned
+        # manifest or untrusted state; a changed / added / removed tool is
+        # withheld per tool (pending_approval / revoked) while the verified
+        # tools stay available.
         if manifest_pin is None and manifest_path is not None:
             try:
                 manifest_pin = ManifestPin(manifest_path)
             except (TypeError, ValueError):
                 return _rpc_error(rid, -32602, "Invalid manifest_path")
-        gate_violations = _manifest_gate(manifest_pin)
-        if gate_violations:
+        hard_violations, per_tool, warnings = _manifest_gate(manifest_pin)
+        if hard_violations:
             return _rpc_error(
                 rid, -32010,
-                "cheokdo manifest blocked: " + "; ".join(gate_violations[:8])
-                + _manifest_block_remediation(gate_violations))
+                "cheokdo manifest blocked: " + "; ".join(hard_violations[:8])
+                + _manifest_block_remediation(hard_violations))
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "initialize":
@@ -7312,13 +7920,46 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
             },
         }
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
+        if per_tool is None:
+            return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
+        served: List[Any] = []
+        tool_status: Dict[str, str] = {}
+        for tool in TOOLS:
+            name = tool.get("name") if isinstance(tool, dict) else None
+            status = (per_tool.get(name) or {}).get("status", "approved")
+            if isinstance(name, str):
+                tool_status[name] = status
+            if status == "approved":
+                served.append(tool)
+        # Pinned-but-absent tools (revoked evidence) and any other pending
+        # entries are reported too, so the host can see what was withheld.
+        for name, entry in per_tool.items():
+            if isinstance(name, str) and name not in tool_status:
+                tool_status[name] = (entry or {}).get("status", "approved")
+        result: Dict[str, Any] = {"tools": served}
+        if warnings:
+            result["warnings"] = list(warnings)
+        result["tool_status"] = tool_status
+        return {"jsonrpc": "2.0", "id": rid, "result": result}
     if method == "tools/call":
         if _container_depth(req) > MAX_FRAME_DEPTH:
             return _rpc_error(rid, -32602, f"Request exceeds the {MAX_FRAME_DEPTH}-level nesting limit")
         params = req.get("params")
         if not isinstance(params, dict):
             return _rpc_error(rid, -32602, "Invalid params")
+        call_name = params.get("name")
+        if per_tool is not None and isinstance(call_name, str) and call_name in per_tool:
+            entry = per_tool.get(call_name) or {}
+            if entry.get("status") != "approved":
+                codes = entry.get("codes") or [entry.get("code")]
+                codes = [str(c) for c in codes if c]
+                if not codes:
+                    codes = ["manifest_tamper:unapproved_change:"
+                             + _manifest_safe_tool_name(call_name)]
+                return _rpc_error(
+                    rid, -32010,
+                    "cheokdo manifest blocked: " + "; ".join(codes[:4])
+                    + _manifest_approve_hint(call_name))
         if params.get("name") == "cheokdo_verify_action":
             args = params.get("arguments")
             if not isinstance(args, dict):
@@ -7366,7 +8007,7 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
 def _build_path_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=os.path.basename(sys.argv[0]) or "cheokdo-guardrail-mcp",
-        description="Cheokdo guardrail MCP stdio server (v2.5.2).",
+        description="Cheokdo guardrail MCP stdio server (v2.6.0).",
     )
     parser.add_argument(
         "--version", action="version",
@@ -7377,6 +8018,38 @@ def _build_path_parser() -> argparse.ArgumentParser:
         "--manifest-repin", dest="manifest_repin", action="store_true",
         help="operator: re-pin the current tool manifest into --manifest-path "
              "(after reviewing a manifest update) and exit; no stdio server",
+    )
+    parser.add_argument(
+        "--manifest-approve", dest="manifest_approve", default=None, metavar="TOOL",
+        help="operator: approve one tool in --manifest-path (recompute hash, "
+             "sign, status=approved) and exit; add --tool for more tools",
+    )
+    parser.add_argument(
+        "--tool", dest="manifest_tool", action="append", default=[], metavar="TOOL",
+        help="additional tool name for --manifest-approve / --manifest-revoke",
+    )
+    parser.add_argument(
+        "--manifest-revoke", dest="manifest_revoke", default=None, metavar="TOOL",
+        help="operator: revoke one pinned tool in --manifest-path (status=revoked) and exit",
+    )
+    parser.add_argument(
+        "--manifest-show", dest="manifest_show", action="store_true",
+        help="operator: print per-tool status, hashes and signature verification "
+             "of --manifest-path as JSON and exit",
+    )
+    parser.add_argument(
+        "--manifest-keygen", dest="manifest_keygen", action="store_true",
+        help="operator: write a new 0600 signing key (--key-file P, --algo "
+             "hmac-sha256|ed25519) and print its key_id",
+    )
+    parser.add_argument(
+        "--key-file", dest="key_file", default=None,
+        help="signing key file for --manifest-keygen (default: CHEOKDO_MANIFEST_KEY_FILE)",
+    )
+    parser.add_argument(
+        "--algo", dest="key_algo", default="hmac-sha256",
+        choices=["hmac-sha256", "ed25519"],
+        help="signing algorithm for --manifest-keygen (default: hmac-sha256)",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,
@@ -7449,6 +8122,208 @@ def _manifest_repin_cli(manifest_path: Optional[str]) -> int:
         "manifest_path": pin.path,
         "version": __version__,
         "tools": sorted(doc["tools"]),
+        "key_id": doc.get("key_id"),
+        "signed": doc.get("sig_algo") not in (None, "none"),
+    }, ensure_ascii=False) + "\n")
+    return 0
+
+
+def _manifest_keygen_cli(key_file: Optional[str], algo: str) -> int:
+    """v2.6.0: generate a new 0600 manifest signing key (`--manifest-keygen`)."""
+    path = (key_file or (os.environ.get(MANIFEST_KEY_FILE_ENV) or "")).strip()
+    if not path:
+        sys.stderr.write(
+            "cheokdo: --manifest-keygen needs --key-file <path> "
+            "(or CHEOKDO_MANIFEST_KEY_FILE)\n")
+        return 2
+    path = os.path.abspath(path)
+    if os.path.lexists(path):
+        sys.stderr.write("cheokdo: refusing to overwrite an existing key file\n")
+        return 1
+    if algo == "ed25519":
+        backend = _ed25519_backend()
+        if backend is None:
+            sys.stderr.write(
+                "cheokdo: --algo ed25519 needs the optional `cryptography` package\n")
+            return 1
+        serialization, ed25519 = backend
+        private = ed25519.Ed25519PrivateKey.generate()
+        data = private.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption())
+        public = private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        key_id = "ed25519:" + hashlib.sha256(public).hexdigest()[:12]
+    elif algo == "hmac-sha256":
+        key = os.urandom(_MANIFEST_KEY_BYTES)
+        data = key
+        key_id = "hmac-sha256:" + hashlib.sha256(key).hexdigest()[:12]
+    else:
+        sys.stderr.write(f"cheokdo: unknown key algorithm: {algo}\n")
+        return 2
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        sys.stderr.write("cheokdo: refusing to overwrite an existing key file\n")
+        return 1
+    except OSError:
+        sys.stderr.write("cheokdo: unable to create the key file\n")
+        return 1
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(path, 0o600)
+    except OSError:
+        sys.stderr.write("cheokdo: unable to write the key file\n")
+        return 1
+    summary: Dict[str, Any] = {
+        "keygen": True,
+        "algo": algo,
+        "key_id": key_id,
+        "key_file": path,
+    }
+    if algo == "ed25519":
+        summary["public_key"] = base64.b64encode(public).decode("ascii")
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
+    return 0
+
+
+def _manifest_show_cli(manifest_path: Optional[str]) -> int:
+    """v2.6.0: per-tool status, hashes and signature verification (`--manifest-show`)."""
+    if not manifest_path:
+        sys.stderr.write(
+            "cheokdo: --manifest-show needs --manifest-path <pin-file> "
+            "(or CHEOKDO_MANIFEST_PATH)\n")
+        return 2
+    try:
+        pin = ManifestPin(manifest_path)
+    except ValueError:
+        sys.stderr.write("cheokdo: invalid manifest path\n")
+        return 2
+    try:
+        doc = pin._load()
+    except ManifestPinError as exc:
+        sys.stdout.write(json.dumps({
+            "manifest_path": pin.path,
+            "present": True,
+            "schema": None,
+            "signature_ok": False,
+            "error": exc.code,
+        }, ensure_ascii=False) + "\n")
+        return 1
+    if doc is None:
+        sys.stdout.write(json.dumps({
+            "manifest_path": pin.path,
+            "present": False,
+            "schema": None,
+        }, ensure_ascii=False) + "\n")
+        return 0
+    sig_algo = doc.get("sig_algo", "none")
+    tools: Dict[str, Any] = {}
+    for name in sorted(doc["tools"]):
+        entry = doc["tools"][name]
+        tools[name] = {
+            "status": entry.get("status"),
+            "sha256": entry.get("sha256"),
+            "description_sha256": entry.get("description_sha256"),
+            "input_schema_sha256": entry.get("input_schema_sha256"),
+            "nonce": entry.get("nonce"),
+            "approved_at": entry.get("approved_at"),
+            "approved_by": entry.get("approved_by"),
+            "sig_ok": bool(sig_algo != "none" and entry.get("sig")),
+        }
+    sys.stdout.write(json.dumps({
+        "manifest_path": pin.path,
+        "present": True,
+        "schema": doc.get("schema"),
+        "sig_algo": sig_algo,
+        "key_id": doc.get("key_id"),
+        "signed": sig_algo != "none",
+        "signature_ok": True,
+        "pinned_at": doc.get("pinned_at"),
+        "tamper_count": doc.get("tamper_count", 0),
+        "tools": tools,
+    }, ensure_ascii=False) + "\n")
+    return 0
+
+
+def _manifest_approve_cli(manifest_path: Optional[str], names: List[str]) -> int:
+    """v2.6.0: operator approval of one or more tools (`--manifest-approve TOOL`)."""
+    if not manifest_path:
+        sys.stderr.write(
+            "cheokdo: --manifest-approve needs --manifest-path <pin-file> "
+            "(or CHEOKDO_MANIFEST_PATH)\n")
+        return 2
+    names = [n for n in names if isinstance(n, str) and n]
+    if not names:
+        sys.stderr.write("cheokdo: --manifest-approve needs a tool name\n")
+        return 2
+    try:
+        pin = ManifestPin(manifest_path)
+    except ValueError:
+        sys.stderr.write("cheokdo: invalid manifest path\n")
+        return 2
+    poisoned = _scan_manifest_poisoning(TOOLS)
+    if poisoned:
+        sys.stderr.write(
+            "cheokdo: refusing to approve a poisoned manifest: "
+            + "; ".join(poisoned[:8]) + "\n")
+        return 1
+    if _manifest_signing_key() is None:
+        sys.stderr.write(
+            "cheokdo: --manifest-approve needs a manifest signing key: "
+            "CHEOKDO_MANIFEST_KEY (64 hex) or CHEOKDO_MANIFEST_KEY_FILE "
+            "(0600; generate one with --manifest-keygen)\n")
+        return 2
+    try:
+        doc = pin.approve(TOOLS, names)
+    except ManifestPinError as exc:
+        sys.stderr.write(f"cheokdo: approve failed: {exc.code}\n")
+        return 1
+    summary_tools = {n: {"sha256": doc["tools"][n]["sha256"],
+                         "status": doc["tools"][n]["status"],
+                         "nonce": doc["tools"][n]["nonce"]} for n in names}
+    sys.stdout.write(json.dumps({
+        "approved": names,
+        "manifest_path": pin.path,
+        "version": __version__,
+        "key_id": doc.get("key_id"),
+        "tools": summary_tools,
+    }, ensure_ascii=False) + "\n")
+    return 0
+
+
+def _manifest_revoke_cli(manifest_path: Optional[str], names: List[str]) -> int:
+    """v2.6.0: operator revocation of pinned tools (`--manifest-revoke TOOL`)."""
+    if not manifest_path:
+        sys.stderr.write(
+            "cheokdo: --manifest-revoke needs --manifest-path <pin-file> "
+            "(or CHEOKDO_MANIFEST_PATH)\n")
+        return 2
+    names = [n for n in names if isinstance(n, str) and n]
+    if not names:
+        sys.stderr.write("cheokdo: --manifest-revoke needs a tool name\n")
+        return 2
+    try:
+        pin = ManifestPin(manifest_path)
+    except ValueError:
+        sys.stderr.write("cheokdo: invalid manifest path\n")
+        return 2
+    try:
+        doc = pin.revoke(names)
+    except ManifestPinError as exc:
+        sys.stderr.write(f"cheokdo: revoke failed: {exc.code}\n")
+        return 1
+    summary_tools = {n: {"sha256": doc["tools"][n]["sha256"],
+                         "status": doc["tools"][n]["status"],
+                         "nonce": doc["tools"][n]["nonce"]} for n in names}
+    sys.stdout.write(json.dumps({
+        "revoked": names,
+        "manifest_path": pin.path,
+        "version": __version__,
+        "tools": summary_tools,
     }, ensure_ascii=False) + "\n")
     return 0
 
@@ -7457,7 +8332,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     raw_argv = list(argv) if argv is not None else []
     state_path = _resolve_state_path(raw_argv)
     manifest_path = _resolve_manifest_path(raw_argv, state_path)
-    if "--manifest-repin" in raw_argv:
+    cli_args = _build_path_parser().parse_args(raw_argv)
+    if cli_args.manifest_keygen:
+        raise SystemExit(_manifest_keygen_cli(cli_args.key_file, cli_args.key_algo))
+    if cli_args.manifest_show:
+        raise SystemExit(_manifest_show_cli(manifest_path))
+    if cli_args.manifest_revoke:
+        revoke_names = [cli_args.manifest_revoke] + list(cli_args.manifest_tool or [])
+        raise SystemExit(_manifest_revoke_cli(manifest_path, revoke_names))
+    approve_names: List[str] = list(cli_args.manifest_tool or [])
+    if cli_args.manifest_approve:
+        approve_names = [cli_args.manifest_approve] + approve_names
+    if approve_names:
+        raise SystemExit(_manifest_approve_cli(manifest_path, approve_names))
+    if cli_args.manifest_repin:
         raise SystemExit(_manifest_repin_cli(manifest_path))
     manifest_pin = ManifestPin(manifest_path) if manifest_path else None
     audit_ledger = None

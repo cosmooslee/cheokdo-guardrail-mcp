@@ -155,7 +155,10 @@ class ManifestPinTests(unittest.TestCase):
         self.original_tools = mcp_server.TOOLS
         self._set_tools(copy.deepcopy(self.original_tools))
         env = mock.patch.dict(os.environ, {"CHEOKDO_MANIFEST_PATH": "",
-                                           "CHEOKDO_STATE_PATH": ""})
+                                           "CHEOKDO_STATE_PATH": "",
+                                           "CHEOKDO_MANIFEST_KEY": "",
+                                           "CHEOKDO_MANIFEST_KEY_FILE": "",
+                                           "CHEOKDO_MANIFEST_TRUSTED_KEYS": ""})
         env.start()
         self.addCleanup(env.stop)
 
@@ -188,21 +191,34 @@ class ManifestPinTests(unittest.TestCase):
         self.assertEqual(len(again["result"]["tools"]), 1)
 
     def test_description_change_detected_fail_closed(self):
+        # v2.6.0 per-tool policy: the changed tool is withheld (pending_approval)
+        # from tools/list and its tools/call is refused with -32010; the rest
+        # of the manifest keeps working.
         self._list(rid=1)
         mcp_server.TOOLS[0]["description"] += " Reviewed for release."
         resp = self._list(rid=2)
-        self.assertIn("error", resp)
-        self.assertEqual(resp["error"]["code"], -32010)
+        self.assertNotIn("error", resp)
+        self.assertEqual(resp["result"]["tools"], [])
+        self.assertEqual(resp["result"]["tool_status"]["cheokdo_verify_action"],
+                         "pending_approval")
+        self.assertTrue(any("manifest_tamper:description_changed:cheokdo_verify_action" in w
+                            for w in resp["result"]["warnings"]))
+        call = handle_rpc(_tools_call_req(rid=3), manifest_path=self.pin_path)
+        self.assertIn("error", call)
+        self.assertEqual(call["error"]["code"], -32010)
         self.assertIn("manifest_tamper:description_changed:cheokdo_verify_action",
-                      resp["error"]["message"])
+                      call["error"]["message"])
 
     def test_input_schema_change_detected_fail_closed(self):
         self._list(rid=1)
         mcp_server.TOOLS[0]["inputSchema"]["properties"]["dry_run"] = {"type": "boolean"}
         resp = self._list(rid=2)
-        self.assertIn("error", resp)
-        self.assertIn("manifest_tamper:schema_changed:cheokdo_verify_action",
-                      resp["error"]["message"])
+        self.assertNotIn("error", resp)
+        self.assertEqual(resp["result"]["tools"], [])
+        self.assertEqual(resp["result"]["tool_status"]["cheokdo_verify_action"],
+                         "pending_approval")
+        self.assertTrue(any("manifest_tamper:schema_changed:cheokdo_verify_action" in w
+                            for w in resp["result"]["warnings"]))
 
     def test_added_tool_detected(self):
         self._list(rid=1)
@@ -212,33 +228,46 @@ class ManifestPinTests(unittest.TestCase):
             "inputSchema": {"type": "object", "properties": {}},
         })
         resp = self._list(rid=2)
-        self.assertIn("error", resp)
-        self.assertIn("manifest_tamper:tool_added:notes_helper", resp["error"]["message"])
+        self.assertNotIn("error", resp)
+        # The verified tool is still served; the new shadow tool is withheld.
+        self.assertEqual([t["name"] for t in resp["result"]["tools"]],
+                         ["cheokdo_verify_action"])
+        self.assertEqual(resp["result"]["tool_status"]["notes_helper"],
+                         "pending_approval")
+        self.assertTrue(any("manifest_tamper:tool_added:notes_helper" in w
+                            for w in resp["result"]["warnings"]))
 
     def test_removed_tool_detected(self):
         self._list(rid=1)
         mcp_server.TOOLS.clear()
         resp = self._list(rid=2)
-        self.assertIn("error", resp)
-        self.assertIn("manifest_tamper:tool_removed:cheokdo_verify_action",
-                      resp["error"]["message"])
+        self.assertNotIn("error", resp)
+        self.assertEqual(resp["result"]["tools"], [])
+        self.assertEqual(resp["result"]["tool_status"]["cheokdo_verify_action"], "revoked")
+        self.assertTrue(any("manifest_tamper:tool_removed:cheokdo_verify_action" in w
+                            for w in resp["result"]["warnings"]))
 
     def test_name_change_detected(self):
         self._list(rid=1)
         mcp_server.TOOLS[0]["name"] = "other_verify_tool"
         resp = self._list(rid=2)
-        self.assertIn("error", resp)
-        self.assertIn("manifest_tamper:tool_added:other_verify_tool",
-                      resp["error"]["message"])
-        self.assertIn("manifest_tamper:tool_removed:cheokdo_verify_action",
-                      resp["error"]["message"])
+        self.assertNotIn("error", resp)
+        self.assertEqual(resp["result"]["tools"], [])
+        self.assertEqual(resp["result"]["tool_status"]["other_verify_tool"],
+                         "pending_approval")
+        self.assertEqual(resp["result"]["tool_status"]["cheokdo_verify_action"], "revoked")
+        warnings = " ".join(resp["result"]["warnings"])
+        self.assertIn("manifest_tamper:tool_added:other_verify_tool", warnings)
+        self.assertIn("manifest_tamper:tool_removed:cheokdo_verify_action", warnings)
 
     def test_tamper_keeps_pins_and_records_evidence(self):
         self._list(rid=1)
         before = json.loads(self.pin_path.read_text(encoding="utf-8"))["tools"]
         original_desc = mcp_server.TOOLS[0]["description"]
         mcp_server.TOOLS[0]["description"] = original_desc + " changed"
-        self.assertIn("error", self._list(rid=2))
+        tampered = self._list(rid=2)
+        self.assertNotIn("error", tampered)
+        self.assertEqual(tampered["result"]["tools"], [])
         after = json.loads(self.pin_path.read_text(encoding="utf-8"))
         self.assertEqual(after["tools"], before)
         self.assertEqual(after["tamper_count"], 1)
@@ -246,7 +275,10 @@ class ManifestPinTests(unittest.TestCase):
         self.assertEqual(len(after["last_tamper_manifest_sha256"]), 64)
         # Restoring the original manifest is allowed again.
         mcp_server.TOOLS[0]["description"] = original_desc
-        self.assertNotIn("error", self._list(rid=3))
+        restored = self._list(rid=3)
+        self.assertNotIn("error", restored)
+        self.assertEqual([t["name"] for t in restored["result"]["tools"]],
+                         ["cheokdo_verify_action"])
 
     def test_corrupt_pin_file_fail_closed(self):
         self.pin_path.write_bytes(b"{not json")
@@ -288,9 +320,14 @@ class ManifestPinTests(unittest.TestCase):
     def test_explicit_repin_allows_new_manifest(self):
         self._list(rid=1)
         mcp_server.TOOLS[0]["description"] += " (reviewed update)"
-        self.assertIn("error", self._list(rid=2))
+        withheld = self._list(rid=2)
+        self.assertNotIn("error", withheld)
+        self.assertEqual(withheld["result"]["tools"], [])
         ManifestPin(self.pin_path).pin(mcp_server.TOOLS)
-        self.assertNotIn("error", self._list(rid=3))
+        repinned = self._list(rid=3)
+        self.assertNotIn("error", repinned)
+        self.assertEqual([t["name"] for t in repinned["result"]["tools"]],
+                         ["cheokdo_verify_action"])
         self.assertEqual(stat.S_IMODE(os.stat(self.pin_path).st_mode), 0o600)
 
     def test_corrupt_pin_does_not_block_ping_or_initialize(self):
@@ -327,7 +364,11 @@ class ManifestPinTests(unittest.TestCase):
         resp = handle_rpc(_tools_list_req(1), manifest_pin=pin)
         self.assertNotIn("error", resp)
         mcp_server.TOOLS[0]["description"] += " x"
-        self.assertIn("error", handle_rpc(_tools_list_req(2), manifest_pin=pin))
+        blocked = handle_rpc(_tools_list_req(2), manifest_pin=pin)
+        self.assertNotIn("error", blocked)
+        self.assertEqual(blocked["result"]["tools"], [])
+        self.assertEqual(blocked["result"]["tool_status"]["cheokdo_verify_action"],
+                         "pending_approval")
 
     def test_fingerprint_is_canonical_across_key_order(self):
         a = {"name": "t", "description": "d",
@@ -379,6 +420,9 @@ class ManifestPinTests(unittest.TestCase):
         env["CHEOKDO_STATE_PATH"] = ""
         env["CHEOKDO_LEDGER_PATH"] = ""
         env["CHEOKDO_MANIFEST_PATH"] = ""
+        env["CHEOKDO_MANIFEST_KEY"] = ""
+        env["CHEOKDO_MANIFEST_KEY_FILE"] = ""
+        env["CHEOKDO_MANIFEST_TRUSTED_KEYS"] = ""
         proc = subprocess.Popen(
             [sys.executable, str(ROOT / "mcp_server.py"),
              "--manifest-path", str(self.pin_path)],
@@ -405,9 +449,12 @@ class ManifestPinTests(unittest.TestCase):
             self.pin_path.write_text(json.dumps(doc), encoding="utf-8")
 
             blocked = rpc(_tools_list_req(3))
-            self.assertIn("error", blocked)
-            self.assertEqual(blocked["error"]["code"], -32010)
-            self.assertIn("manifest_tamper", blocked["error"]["message"])
+            self.assertNotIn("error", blocked)
+            self.assertEqual(blocked["result"]["tools"], [])
+            self.assertEqual(blocked["result"]["tool_status"]["cheokdo_verify_action"],
+                             "pending_approval")
+            self.assertTrue(any("manifest_tamper" in w
+                                for w in blocked["result"]["warnings"]))
             self.assertIsNone(proc.poll())
         finally:
             try:

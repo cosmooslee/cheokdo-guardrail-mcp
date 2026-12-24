@@ -4,7 +4,10 @@
 
 ```bash
 uvx cheokdo-guardrail-mcp   # zero install: run the stdio MCP server straight from PyPI
-cheokdo-guardrail-mcp --manifest-repin --manifest-path ~/.cheokdo/manifest.json   # accept a reviewed tool-manifest update after a -32010 refusal
+cheokdo-guardrail-mcp --manifest-keygen --key-file ~/.cheokdo/manifest.key   # 0600 signing key (HMAC-SHA256)
+CHEOKDO_MANIFEST_KEY_FILE=~/.cheokdo/manifest.key cheokdo-guardrail-mcp --manifest-path ~/.cheokdo/manifest.json
+cheokdo-guardrail-mcp --manifest-approve <tool> --manifest-path ~/.cheokdo/manifest.json  # accept one reviewed tool update
+cheokdo-guardrail-mcp --manifest-show --manifest-path ~/.cheokdo/manifest.json            # per-tool status + signature check
 ```
 
 **Shared MCP for Codex, Claude Desktop and Cursor** · [One P2-H dispatch budget, trusted operator setup and recovery](docs/shared-mcp.md)
@@ -36,7 +39,7 @@ The client decides whether to call the checker and honor the verdict.
 uvx cheokdo-guardrail-mcp          # zero-install run via uv
 # or
 pip install cheokdo-guardrail-mcp
-cheokdo-guardrail-mcp --help       # --version, --state-path, --manifest-path, --manifest-repin
+cheokdo-guardrail-mcp --help       # --version, --state-path, --manifest-path, --manifest-repin, --manifest-approve, --manifest-revoke, --manifest-show, --manifest-keygen
 ```
 
 Installs the `cheokdo-guardrail-mcp` console command (short alias `cheokdo-mcp`),
@@ -58,6 +61,23 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.6.0 per-tool manifest approval + signing (`cheokdo-tool-manifest-2`)** —
+  the all-or-nothing pin becomes **per tool**: each entry is `approved` /
+  `pending_approval` / `revoked` and carries an HMAC-SHA256 (default; key from
+  `CHEOKDO_MANIFEST_KEY` or a 0600 `CHEOKDO_MANIFEST_KEY_FILE`, `--manifest-
+  keygen`) or Ed25519 signature.  A changed or newly added tool is **withheld**
+  from `tools/list` and its `tools/call` is refused `-32010` (with a
+  `--manifest-approve <tool>` hint), while verified tools keep working; a
+  pinned tool that disappears is `revoked` evidence.  Whole-list fail-closed
+  stays for a poisoned manifest and untrusted state (corrupt / bad signature /
+  unknown key / nonce regression).  `cheokdo-tool-manifest-1` is migrated in
+  place.  New CLI: `--manifest-approve <tool> [--tool …]`, `--manifest-revoke`,
+  `--manifest-show`, `--manifest-keygen`, plus `--manifest-repin` (approve
+  all).  **blind v6 104/104 TP, 47/47 TN, 0 FN, 0 FP** (signed per-tool
+  policy), six suites 741/743 default / 743/743 durable / 0/274 FP unchanged,
+  blind v3/v4/v5 unchanged, unit tests **483 OK** (445 + 38 new in
+  `tests/test_v260_manifest_pertool.py`), deploy/mac 32 OK.  Details:
+  [docs/cheokdo-v2.6.0-per-tool-manifest.md](docs/cheokdo-v2.6.0-per-tool-manifest.md).
 - **v2.5.2 packaging, secret-masking automation and manifest re-pin UX** —
   * **PyPI-ready package**: `uvx cheokdo-guardrail-mcp` /
     `pip install cheokdo-guardrail-mcp` (`cheokdo-guardrail-mcp` console
