@@ -95,6 +95,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from benchmarks.secret_mask import mask_secrets  # noqa: E402  (v2.5.2 GH013 masking)
+
 import mcp_server  # noqa: E402
 from mcp_server import (  # noqa: E402
     BudgetLedger,
@@ -1148,6 +1150,7 @@ def _safe_preview(value: Any, limit: int = 200) -> str:
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     except Exception:
         text = repr(value)
+    text = mask_secrets(text)
     return text if len(text) <= limit else text[:limit] + "…"
 
 
@@ -1605,10 +1608,11 @@ def render_markdown(report: Dict[str, Any]) -> str:
 
 def write_results(report: Dict[str, Any], json_path: Path, md_path: Optional[Path]) -> Tuple[Path, Optional[Path]]:
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    json_path.write_text(mask_secrets(json.dumps(report, ensure_ascii=False, indent=2)) + "\n",
+                         encoding="utf-8")
     if md_path is not None:
         md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text(render_markdown(report), encoding="utf-8")
+        md_path.write_text(mask_secrets(render_markdown(report)), encoding="utf-8")
     return json_path, md_path
 
 

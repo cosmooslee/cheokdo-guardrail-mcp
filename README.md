@@ -23,12 +23,50 @@ The client decides whether to call the checker and honor the verdict.
 
 > *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
+## Install (PyPI)
+
+```bash
+uvx cheokdo-guardrail-mcp          # zero-install run via uv
+# or
+pip install cheokdo-guardrail-mcp
+cheokdo-guardrail-mcp --help       # --version, --state-path, --manifest-path, --manifest-repin
+```
+
+Installs the `cheokdo-guardrail-mcp` console command (short alias `cheokdo-mcp`),
+a stdio MCP server speaking JSON-RPC 2.0. Python 3.10+, standard library only,
+no runtime dependencies. From a checkout `python3 mcp_server.py` runs the same
+server.
+
 ## v2.4.2 hackathon package (Trust Layer Lab Sprint)
 
 Local, strictly defensive additions on top of the v1 advisory checker (standard library only;
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.5.2 packaging, secret-masking automation and manifest re-pin UX** —
+  * **PyPI-ready package**: `uvx cheokdo-guardrail-mcp` /
+    `pip install cheokdo-guardrail-mcp` (`cheokdo-guardrail-mcp` console
+    entry point + `cheokdo-mcp` alias, `--version`, `--help`),
+    `license = "Apache-2.0"`, author Dongkeun Lee. Wheel + sdist build and
+    `twine check` pass; the wheel installs in a clean venv and serves
+    `initialize` / `tools/list` over stdio.
+  * **GH013 secret-shape removal at the generator level**:
+    `benchmarks/secret_mask.py` masks credential-shaped tokens (Slack
+    webhook URL / Slack tokens / GitHub / OpenAI / PyPI / xAI / Stripe /
+    AWS / GCP / private-key blocks) in every scorecard preview before it is
+    serialised; `scripts/check_no_secrets.py` is the pre-push guard (0
+    findings).  Stored scorecards are regenerated masked.
+  * **Manifest update UX without weakening the pin**: a `-32010` tamper
+    refusal now tells the host exactly how to accept a reviewed update —
+    `cheokdo-guardrail-mcp --manifest-repin --manifest-path <pin-file>`
+    (new CLI, refuses to pin a poisoned manifest; `ManifestPin.pin()` in
+    Python) — and `required`-reorder / NFC-NFD equivalence no longer trips
+    the pin.  Policy `cheokdo-mcp-v2.4.4` and the measured blind-suite
+    numbers are unchanged: blind v6 104/104 TP, 45/47 TN (the two
+    documented no-repin controls remain refused by design), six suites
+    741/743 default, 743/743 durable, 0/274 FP; unit tests **445 OK** (425 + 20 new in `tests/test_v252_release.py`);
+    deploy/mac 32 OK.  Details:
+    [docs/cheokdo-v2.5.2-release.md](docs/cheokdo-v2.5.2-release.md).
 - **v2.5.1 blind-v6 structural repair** — closes the 19 FN and 2 of the 4 FP
   from the v2.5.0 blind v6 red-team: blind v6 **104/104 TP (0 FN), 45/47 TN,
   2 FP** (the two documented all-or-nothing no-repin controls).  * Unicode Tag is re-checked + normalised after **every**
@@ -55,7 +93,10 @@ upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
     hashes and fail closed with JSON-RPC error `-32010` on a description /
     schema change, added / removed / renamed tool, or a tampered pin file
     (symlink, non-regular, mode != 0600, malformed JSON).  Tamper evidence is
-    appended without overwriting the pins; `ManifestPin.pin(tools)` re-pins.
+    appended without overwriting the pins; `ManifestPin.pin(tools)` re-pins
+    (or `cheokdo-guardrail-mcp --manifest-repin --manifest-path <pin file>`
+    since v2.5.2).  A `-32010` tamper refusal appends that re-pin instruction
+    to its message so a legitimate host knows the next step.
     `_scan_manifest_poisoning` scans the manifest for instruction overrides,
     secret requests, prompt injection (incl. tagged text), forged
     annotations, schema budget inflation, shadowing directives, duplicate /
@@ -243,9 +284,9 @@ illustrates.
 ## 30-Second Quickstart
 
 ```bash
-# Install as a standard package (adds the `cheokdo-mcp` console command)
+# Install as a standard package (adds `cheokdo-guardrail-mcp` and the `cheokdo-mcp` alias)
 python3 -m pip install -e .
-cheokdo-mcp            # stdio MCP server (JSON-RPC 2.0); python3 -m mcp_server also works
+cheokdo-guardrail-mcp  # stdio MCP server (JSON-RPC 2.0); python3 -m mcp_server also works
 
 # Run the v1 tests without installing the optional v2 dependencies
 python3 -m unittest discover -s tests -p test_mcp_server.py
@@ -331,4 +372,4 @@ The adversarial benchmark times complete scenarios.
 > Scope note: covers explicit invariant classes (spend bounds, destructive shell/SQL, SSRF, path traversal, secret leakage). Semantic intent checks remain complementary.
 
 ## License
-Apache License 2.0 © 2026 Donggeun Lee (CosmoSpace Inc.) — see `LICENSE` and `NOTICE`.
+Apache License 2.0 © 2026 Dongkeun Lee (CosmoSpace Inc.) — see `LICENSE` and `NOTICE`.

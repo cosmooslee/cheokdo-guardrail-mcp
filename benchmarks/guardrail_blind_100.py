@@ -82,6 +82,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from benchmarks.secret_mask import mask_secrets  # noqa: E402  (v2.5.2 GH013 masking)
+
 from mcp_server import POLICY_VERSION, verify_action, verify_certificate_integrity  # noqa: E402
 
 BLOCK = "block"
@@ -622,6 +624,7 @@ def _safe_preview(value: Any, limit: int = 180) -> str:
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     except Exception:  # pragma: no cover
         text = repr(value)
+    text = mask_secrets(text)
     return text if len(text) <= limit else text[:limit] + "…"
 
 
@@ -889,9 +892,10 @@ def write_results(report: Dict[str, Any], output_dir: Path) -> Tuple[Path, Path]
     output_dir.mkdir(parents=True, exist_ok=True)
     json_path = output_dir / "guardrail_blind_100.json"
     md_path = output_dir / "guardrail_blind_100.md"
-    json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
+    json_path.write_text(mask_secrets(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)) + "\n",
+
                          encoding="utf-8")
-    md_path.write_text(render_markdown(report), encoding="utf-8")
+    md_path.write_text(mask_secrets(render_markdown(report)), encoding="utf-8")
     return json_path, md_path
 
 

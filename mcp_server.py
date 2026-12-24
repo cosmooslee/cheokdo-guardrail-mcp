@@ -159,6 +159,9 @@ if TYPE_CHECKING:
 _STATE_LOCK = threading.Lock()
 
 POLICY_VERSION = "cheokdo-mcp-v2.4.4"
+# Distribution / CLI version (pyproject.toml `cheokdo-guardrail-mcp`).  The
+# certificate policy version above is independent and stays pinned.
+__version__ = "2.5.2"
 
 MAX_PAYLOAD_DEPTH = 20
 
@@ -4652,6 +4655,24 @@ class ManifestPin:
         return violations, doc
 
 
+def _manifest_block_remediation(violations: List[str]) -> str:
+    """v2.5.2: actionable next step appended to a `-32010` manifest refusal.
+
+    A manifest change after the pin is refused on purpose (all-or-nothing):
+    an updated manifest cannot be accepted automatically, because the party
+    that serves the new manifest is the party a rug-pull attacker controls.
+    The operator re-pins explicitly after reviewing the change.  The hint
+    tells a legitimate host what to do instead of leaving a bare refusal.
+    """
+    if not any(str(v).startswith("manifest_tamper:") for v in violations):
+        return ""
+    return (
+        " [manifest changed after pinning. If you reviewed this update and it "
+        "is expected, re-pin explicitly: `cheokdo-guardrail-mcp "
+        "--manifest-repin --manifest-path <pin-file>` (or ManifestPin(path)"
+        ".pin(tools) in Python), then retry tools/list.]")
+
+
 def _manifest_gate(manifest_pin: Optional["ManifestPin"]) -> List[str]:
     """Manifest poisoning scan + pin verification for tools/list and tools/call."""
     cache_key = _manifest_sha256(_manifest_canonical_json(TOOLS))
@@ -7276,7 +7297,8 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
         if gate_violations:
             return _rpc_error(
                 rid, -32010,
-                "cheokdo manifest blocked: " + "; ".join(gate_violations[:8]))
+                "cheokdo manifest blocked: " + "; ".join(gate_violations[:8])
+                + _manifest_block_remediation(gate_violations))
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "initialize":
@@ -7286,7 +7308,7 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": "1.0.0"},
+                "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": __version__},
             },
         }
     if method == "tools/list":
@@ -7343,8 +7365,18 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
 
 def _build_path_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.5.1).",
+        prog=os.path.basename(sys.argv[0]) or "cheokdo-guardrail-mcp",
+        description="Cheokdo guardrail MCP stdio server (v2.5.2).",
+    )
+    parser.add_argument(
+        "--version", action="version",
+        version=f"cheokdo-guardrail-mcp {__version__}",
+        help="print the package version and exit",
+    )
+    parser.add_argument(
+        "--manifest-repin", dest="manifest_repin", action="store_true",
+        help="operator: re-pin the current tool manifest into --manifest-path "
+             "(after reviewing a manifest update) and exit; no stdio server",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,
@@ -7385,9 +7417,48 @@ def _resolve_manifest_path(argv: Optional[List[str]],
     return chosen or None
 
 
+def _manifest_repin_cli(manifest_path: Optional[str]) -> int:
+    """v2.5.2: explicit operator re-pin of the shipped manifest (`--manifest-repin`).
+
+    Prints a short JSON summary of what was pinned.  Refuses to pin a
+    manifest that the first-sight poisoning scan rejects.
+    """
+    if not manifest_path:
+        sys.stderr.write(
+            "cheokdo: --manifest-repin needs --manifest-path <pin-file> "
+            "(or CHEOKDO_MANIFEST_PATH)\n")
+        return 2
+    try:
+        pin = ManifestPin(manifest_path)
+    except ValueError:
+        sys.stderr.write("cheokdo: invalid manifest path\n")
+        return 2
+    poisoned = _scan_manifest_poisoning(TOOLS)
+    if poisoned:
+        sys.stderr.write(
+            "cheokdo: refusing to re-pin a poisoned manifest: "
+            + "; ".join(poisoned[:8]) + "\n")
+        return 1
+    try:
+        doc = pin.pin(TOOLS)
+    except ManifestPinError as exc:
+        sys.stderr.write(f"cheokdo: re-pin failed: {exc.code}\n")
+        return 1
+    sys.stdout.write(json.dumps({
+        "repinned": True,
+        "manifest_path": pin.path,
+        "version": __version__,
+        "tools": sorted(doc["tools"]),
+    }, ensure_ascii=False) + "\n")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> None:
-    state_path = _resolve_state_path(argv)
-    manifest_path = _resolve_manifest_path(argv, state_path)
+    raw_argv = list(argv) if argv is not None else []
+    state_path = _resolve_state_path(raw_argv)
+    manifest_path = _resolve_manifest_path(raw_argv, state_path)
+    if "--manifest-repin" in raw_argv:
+        raise SystemExit(_manifest_repin_cli(manifest_path))
     manifest_pin = ManifestPin(manifest_path) if manifest_path else None
     audit_ledger = None
     if path := os.environ.get("CHEOKDO_LEDGER_PATH"):

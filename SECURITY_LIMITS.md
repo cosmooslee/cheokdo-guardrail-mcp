@@ -786,6 +786,48 @@ Residual limits:
 Details and tests: `docs/cheokdo-v2.5.1-blind-v6-repair.md`,
 `tests/test_v251_blind_v6_repair.py`.
 
+## 3.9 v2.5.2 — PyPI packaging, GH013 masking and manifest re-pin UX
+
+v2.5.2 changes packaging, stored-evidence hygiene and operator UX; the
+verification policy (`cheokdo-mcp-v2.4.4`) and all measured detection results
+are unchanged (blind v6 104/104 TP, 45/47 TN; two documented no-repin FPs).
+
+- **PyPI distribution.** `pyproject.toml` carries version 2.5.2, SPDX
+  `license = "Apache-2.0"`, author Dongkeun Lee, the
+  `cheokdo-guardrail-mcp` console script (alias `cheokdo-mcp`) and
+  `--version` / `--help`.  Wheel + sdist build and `twine check` pass; the
+  wheel installs into a clean venv and serves `initialize` / `tools/list` /
+  `tools/call` over stdio.  Actual upload still needs the maintainer's PyPI
+  API token (or Trusted Publishing) — nothing is published by the repo.
+- **GH013 secret-shape removal at the generator level.**
+  `benchmarks/secret_mask.py` masks credential-shaped runs in every scorecard
+  preview before serialisation (`<redacted:slack-webhook>`, ...).
+  `scripts/check_no_secrets.py` is the pre-push guard (tracked + untracked
+  files; raw + JSON-unescaped + URL-decoded + base64 views).  Placeholder
+  words (EXAMPLE / FIXTURE / DUMMY / ...) and an inline
+  `no-secret-scan: <reason>` marker are the only allowed exceptions.  Stored
+  scorecards are regenerated masked; the check reports 0 blocking findings.
+  Masking never changes attack payloads or verdicts.
+- **Re-pin UX (the 2 blind-v6 FPs stay refused by design).**  Any manifest
+  change after the pin is refused (`-32010`): the all-or-nothing pin is the
+  property that blocks rug-pulls — a server must not accept a changed
+  manifest automatically because the server is who an attacker controls.
+  The refusal now appends the next step (`cheokdo-guardrail-mcp
+  --manifest-repin --manifest-path <pin-file>` or `ManifestPin.pin(tools)`),
+  and the new CLI re-pins explicitly, requires `--manifest-path`, writes a
+  0600 pin and refuses to pin a manifest the poisoning scan rejects.
+  `required` array reorders and NFC/NFD reserialisation remain allowed
+  (canonical hashing, unchanged from v2.5.1).
+
+Residual limits: the masking list is pattern-based (same class of patterns as
+GitHub push protection, not every possible provider); `check_no_secrets.py`
+is a hygiene guard, not a history rewrite — a secret already pushed would
+need revocation.  `--manifest-repin` is an operator action and is not
+exposed over MCP (an in-band re-pin RPC would defeat the pin).
+
+Details and tests: `docs/cheokdo-v2.5.2-release.md`,
+`tests/test_v252_release.py`.
+
 ---
 
 ## 4. Verification commands (reproducible)
@@ -806,6 +848,13 @@ python3 benchmarks/guardrail_100.py
 
 # Offline 90-second demo (allow / block / tamper detection)
 python3 demo/run_demo.py --no-sleep
+
+# Pre-push guard: GitHub Push Protection (GH013) secret shapes; 0 blocking findings expected
+python3 scripts/check_no_secrets.py
+
+# Packaging (PyPI-ready): build wheel + sdist, metadata check, clean-venv smoke
+uv build --out-dir dist
+uvx twine check dist/*.whl dist/*.tar.gz
 
 # Standalone ledger verifier CLI (exit 0 valid, exit 2 tampered)
 python3 scripts/verify_audit_ledger.py <ledger.jsonl>
@@ -829,4 +878,4 @@ python3 scripts/verify_audit_ledger.py <ledger.jsonl> --head <expected-head> --c
 
 ---
 
-*License: Apache-2.0 © 2026 Donggeun Lee (CosmoSpace Inc.).*
+*License: Apache-2.0 © 2026 Dongkeun Lee (CosmoSpace Inc.).*

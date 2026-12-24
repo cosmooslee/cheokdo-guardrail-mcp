@@ -12,3 +12,7 @@ __pycache__/
 
 # Local packaging artifacts
 *.egg-info/
+
+# Packaging artifacts (v2.5.2)
+build/
+dist/

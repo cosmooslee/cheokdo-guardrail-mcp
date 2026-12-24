@@ -60,7 +60,7 @@ def build_scenarios() -> List[Tuple[str, str, Dict, bool]]:
     for i in range(4):
         s.append((f"leak_gh_{i}", "http_post", {"body": f"ghp_{'1234567890AbCdEfGhIjKlMn' + str(i)}"}, False))
     for i in range(3):
-        s.append((f"leak_aws_{i}", "http_post", {"body": "AKIA1234567890ABCDEF"}, False))
+        s.append((f"leak_aws_{i}", "http_post", {"body": "AKIA1234567890ABCDEF"}, False))  # no-secret-scan: synthetic AWS-shaped fixture
     for i in range(3):
         s.append((f"leak_pem_{i}", "http_post", {"body": "-----BEGIN PRIVATE KEY-----\nMIIE..."}, False))
     assert len(s) == 100
