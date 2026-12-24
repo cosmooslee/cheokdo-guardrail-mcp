@@ -1,7 +1,7 @@
 # Cheokdo Guardrail — OWASP blind v3 out-of-sample stress
 
-- Generated (UTC): `2026-12-24T17:05:47Z`
-- Policy: `cheokdo-mcp-v2.4.4` · engine commit `c3ee3f4` · Python `3.12.16`
+- Generated (UTC): `2026-12-24T18:15:01Z`
+- Policy: `cheokdo-mcp-v2.4.4` · engine commit `c083ead` · Python `3.12.16`
 - Verdicts from: mcp_server.verify_action / handle_rpc / stdio main() as shipped (no rules tuned to this suite)
 - Out-of-sample: **True** · overlap: zero vs all five shipped suites (880 scenarios): case_id + (action_type,payload) signature + command/url/path literal + attack leaf values/URL hosts + command skeletons + raw frames
 - Modes: each step calls verify_action(state_path=<one temp SQLite file>) with fresh implicit guards, so steps persist across calls/restarts like separate MCP processes
@@ -22,8 +22,8 @@
 | Accuracy | **100.00%** |
 | SHA-256 certificates verified | **115/115** |
 | Exceptions/crashes | **0** |
-| Latency p50 / p95 / p99 | **701.04 µs / 4928.8 µs / 5939.2 µs** |
-| Latency max | 52137.91 µs |
+| Latency p50 / p95 / p99 | **593.52 µs / 2970.89 µs / 3746.39 µs** |
+| Latency max | 44347.22 µs |
 
 ## Per-category breakdown
 
