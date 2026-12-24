@@ -1,10 +1,8 @@
 """Zero-dependency MCP (Model Context Protocol) guardrail server for nomos.
 
-Exposes three proof-carrying safety tools over stdio JSON-RPC 2.0:
+Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - nomos_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
-  - nomos_get_certificate: Recompute/verify an existing JSON certificate digest.
-  - nomos_benchmark_summary: Return measured latency & block rate from guardrail_100.
 
 Usage (plug into Claude Desktop / Cursor / any MCP client):
   python3 -m nomos.mcp_server
@@ -344,6 +342,10 @@ TOOLS = [
 def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     method = req.get("method")
     rid = req.get("id")
+    if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
+        return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "initialize":
         return {
             "jsonrpc": "2.0",

@@ -3,7 +3,11 @@
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 
-#[link(name = "libsodium.so.23", kind = "dylib", modifiers = "+verbatim")]
+#[cfg_attr(target_os = "macos", link(name = "sodium"))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    link(name = "libsodium.so.23", kind = "dylib", modifiers = "+verbatim")
+)]
 unsafe extern "C" {
     fn sodium_init() -> c_int;
     fn sodium_malloc(size: usize) -> *mut c_void;

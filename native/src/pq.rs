@@ -1,6 +1,6 @@
 //! A single libpq session with bounded waits for live dispatch. Each statement is an independent commit.
 //! No retries, reconnects or libpq error text cross this boundary.
-use std::ffi::{c_char, c_int, c_short, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_short, c_void, CStr, CString};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -15,8 +15,13 @@ const PGRES_COMMAND_OK: c_int = 1;
 const PGRES_TUPLES_OK: c_int = 2;
 const PGRES_FATAL_ERROR: c_int = 7;
 
-// Link the versioned Linux runtime directly, including on minimal worker images.
-#[link(name = "libpq.so.5", kind = "dylib", modifiers = "+verbatim")]
+// Darwin resolves the dylib install name from the local libpq installation.
+// Keep the versioned Linux runtime usable without development symlinks.
+#[cfg_attr(target_os = "macos", link(name = "pq"))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    link(name = "libpq.so.5", kind = "dylib", modifiers = "+verbatim")
+)]
 extern "C" {
     fn PQconnectdb(dsn: *const c_char) -> *mut Conn;
     fn PQfinish(conn: *mut Conn);
@@ -69,7 +74,7 @@ extern "C" {
     fn PQgetlength(row: *const Row, tuple: c_int, field: c_int) -> c_int;
 }
 
-// Linux poll(2). A socket can be readable while the client still
+// poll(2). A socket can be readable while the client still
 // has output buffered, e.g. when the server is delivering notices.
 #[repr(C)]
 struct PollFd {
@@ -78,8 +83,14 @@ struct PollFd {
     revents: c_short,
 }
 
+// nfds_t remains 32 bits on 64-bit Darwin.
+#[cfg(target_os = "macos")]
+type Nfds = std::ffi::c_uint;
+#[cfg(not(target_os = "macos"))]
+type Nfds = std::ffi::c_ulong;
+
 unsafe extern "C" {
-    fn poll(fds: *mut PollFd, count: c_ulong, timeout_ms: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, count: Nfds, timeout_ms: c_int) -> c_int;
 }
 
 const READ: c_short = 1;
