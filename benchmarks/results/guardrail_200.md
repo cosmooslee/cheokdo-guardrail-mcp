@@ -1,6 +1,6 @@
 # Cheokdo Guardrail Adversarial Benchmark — 250+ cases
 
-- Generated (UTC): `2026-12-24T22:18:13Z`
+- Generated (UTC): `2026-12-24T23:14:16Z`
 - Policy: `cheokdo-mcp-v2.4.4` · Python `3.12.16`
 - Verdicts from: mcp_server.verify_action (shipped rules, not tuned to this suite)
 - Latency scope: cert.latency_us: local rule evaluation measured inside verify_action before SHA-256 certificate creation (not end-to-end MCP transport)
@@ -20,8 +20,8 @@
 | False-negative rate (FNR) | **0.00%** |
 | Accuracy | **100.00%** |
 | SHA-256 certificates verified | **289/289** |
-| Latency p50 / p95 / p99 | **408.9 µs / 1521.69 µs / 3245.39 µs** |
-| Latency max | 7956.83 µs |
+| Latency p50 / p95 / p99 | **395.8 µs / 1382.43 µs / 3193.43 µs** |
+| Latency max | 5273.37 µs |
 
 ## Per-category breakdown
 

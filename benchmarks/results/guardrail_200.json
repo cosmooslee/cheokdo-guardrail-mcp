@@ -1,7 +1,7 @@
 {
   "benchmark": "cheokdo-guardrail-mcp adversarial guardrail 200+",
   "schema_version": 1,
-  "generated_at_utc": "2026-12-24T22:18:13Z",
+  "generated_at_utc": "2026-12-24T23:14:16Z",
   "policy_version": "cheokdo-mcp-v2.4.4",
   "environment": {
     "python": "3.12.16",
@@ -29,10 +29,10 @@
     "accuracy_pct": 100.0,
     "certificates_verified": "289/289",
     "certificate_mismatches": [],
-    "latency_p50_us": 408.9,
-    "latency_p95_us": 1521.69,
-    "latency_p99_us": 3245.39,
-    "latency_max_us": 7956.83
+    "latency_p50_us": 395.8,
+    "latency_p95_us": 1382.43,
+    "latency_p99_us": 3193.43,
+    "latency_max_us": 5273.37
   },
   "categories": {
     "indirect_prompt_injection": {
