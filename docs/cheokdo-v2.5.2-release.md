@@ -1,6 +1,6 @@
 # Cheokdo v2.5.2 — PyPI packaging, GH013 secret masking, manifest re-pin UX
 
-Status: `main` at engine commit `{ENGINE_COMMIT}` (v2.5.2).  Policy version is
+Status: `main` at engine commit `6459b24` (v2.5.2).  Policy version is
 unchanged (`POLICY_VERSION = cheokdo-mcp-v2.4.4`); all measured detection
 results are unchanged.
 
