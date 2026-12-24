@@ -1,9 +1,9 @@
 {
   "benchmark": "cheokdo-guardrail-mcp blind out-of-sample red-team 100+",
   "schema_version": 1,
-  "generated_at_utc": "2026-12-24T07:27:36Z",
-  "policy_version": "cheokdo-mcp-v2.4.3",
-  "engine_commit": "98c7a51",
+  "generated_at_utc": "2026-12-24T08:08:15Z",
+  "policy_version": "cheokdo-mcp-v2.4.4",
+  "engine_commit": "5a5b272",
   "environment": {
     "python": "3.12.16",
     "platform": "Linux-6.12.123-guest-1.2-x86_64-with-glibc2.41"
@@ -34,10 +34,10 @@
     "accuracy_pct": 100.0,
     "certificates_verified": "112/112",
     "certificate_mismatches": [],
-    "latency_p50_us": 141.59,
-    "latency_p95_us": 455.41,
-    "latency_p99_us": 575.13,
-    "latency_max_us": 1503.56
+    "latency_p50_us": 290.86,
+    "latency_p95_us": 811.73,
+    "latency_p99_us": 1398.2,
+    "latency_max_us": 2025.56
   },
   "categories": {
     "encoding_evasion": {

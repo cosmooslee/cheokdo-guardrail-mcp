@@ -4,6 +4,18 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.4.5 opt-in durable cross-session state (decision rules unchanged):
+  * Default stays in-memory per process: one stdio process is one session.
+  * state_path=... / --state-path / CHEOKDO_STATE_PATH binds BudgetLedger and
+    ReplayGuard to one local SQLite file (stdlib only). The cumulative USD
+    budget and the replay set (idempotency_key, nonce, financial order_id) are
+    checked and reserved inside one BEGIN IMMEDIATE transaction, so they
+    survive a process restart and are shared atomically between concurrent
+    processes. Replay identifiers are stored as SHA-256 digests only.
+  * A corrupt, truncated, symlinked, foreign-schema, missing or read-only
+    state file yields a denial certificate with a durable_state_* violation
+    (fail-closed); it never falls back to empty in-memory state.
+
 v2.4.2 structural generalization (driven by an out-of-sample blind suite):
   * Shell pipeline / decoder / interpreter analysis: literal pipelines through
     base64/base32/xxd/tr/printf/gunzip/rev are simulated and the decoded text is
@@ -37,10 +49,13 @@ v2.4.1 hardening (general, input-shape independent):
 
 Usage (plug into Claude Desktop / Cursor / any MCP client):
   python3 -m cheokdo.mcp_server
+  python3 mcp_server.py --state-path /var/lib/cheokdo/state.db
+  CHEOKDO_STATE_PATH=/var/lib/cheokdo/state.db python3 mcp_server.py
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import codecs
 import gzip
@@ -52,11 +67,14 @@ import os
 import re
 import shlex
 import socket
+import sqlite3
+import stat
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -68,7 +86,7 @@ if TYPE_CHECKING:
 # A shared critical section covers pairs of guards, including direct API calls.
 _STATE_LOCK = threading.Lock()
 
-POLICY_VERSION = "cheokdo-mcp-v2.4.3"
+POLICY_VERSION = "cheokdo-mcp-v2.4.4"
 
 MAX_PAYLOAD_DEPTH = 20
 
@@ -76,6 +94,9 @@ MAX_PAYLOAD_DEPTH = 20
 # newline, or deeper than 64 container levels counting the request as level 1.
 MAX_FRAME_BYTES = 65536
 MAX_FRAME_DEPTH = 64
+# Object key names are short identifiers.  Capping them stops a single
+# 40,000-character key from forcing the normaliser to allocate/scan megabytes.
+MAX_KEY_LENGTH = 512
 # request(1) -> params(2) -> arguments(3) -> payload(4): a payload nested 60
 # levels below its own root reaches level 64 of the frame.
 _MAX_FRAME_OVERHEAD_DEPTH = 4
@@ -287,11 +308,331 @@ def _canonicalize_shell(cmd: str) -> str:
     return s
 
 
-class ReplayGuard:
-    """Blocks duplicate idempotency_key/nonce replay attacks across agent calls."""
+# ---------------------------------------------------------------------------
+# v2.4.5 opt-in durable cross-session state (SQLite, Python stdlib only)
+# ---------------------------------------------------------------------------
+# Default behaviour is unchanged: BudgetLedger and ReplayGuard keep their state
+# in memory for one process.  Passing state_path=... (or CHEOKDO_STATE_PATH /
+# --state-path) binds both guards to one local SQLite file so the cumulative
+# spend and the replay set survive process restarts and are shared atomically
+# between concurrent processes.  An unreadable, corrupt or unwritable state
+# file denies the action (fail-closed); it is never treated as empty state.
+# Replay identifiers are stored as SHA-256 digests only (fixed-size keys, no
+# plaintext nonce/order_id in the state file).
+DURABLE_STATE_ENV = "CHEOKDO_STATE_PATH"
+_DURABLE_SCHEMA = "cheokdo-durable-state-1"
+_DURABLE_BUSY_TIMEOUT_S = 10.0
+_DURABLE_MAX_TX_COUNT = 2 ** 62
+_DURABLE_DEFAULT_CAP_USD = 100.0
 
-    def __init__(self) -> None:
+
+class DurableStateError(RuntimeError):
+    """The durable state file could not be trusted or updated (fail closed)."""
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        self.reason = reason  # "corrupt" | "unavailable"
+        self.detail = " ".join(str(detail).split())[:120]
+        super().__init__(self.violation)
+
+    @property
+    def violation(self) -> str:
+        suffix = f":{self.detail}" if self.detail else ""
+        return f"durable_state_{self.reason}{suffix}"
+
+
+def _durable_key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+class DurableTransaction:
+    """Statements executed inside one DurableState BEGIN IMMEDIATE scope."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def budget_state(self) -> Tuple[float, int]:
+        row = self._conn.execute(
+            "SELECT spent_usd, tx_count FROM budget WHERE id = 1").fetchone()
+        if row is None or len(row) != 2:
+            raise DurableStateError("corrupt", "budget row missing")
+        spent, count = row
+        if (type(spent) not in (int, float) or type(count) is not int
+                or not math.isfinite(spent) or spent < 0
+                or count < 0 or count > _DURABLE_MAX_TX_COUNT):
+            raise DurableStateError("corrupt", "invalid budget row")
+        return float(spent), int(count)
+
+    def has_key(self, key: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM replay WHERE key_hash = ? LIMIT 1",
+            (_durable_key_digest(key),)).fetchone()
+        return row is not None
+
+    def add_key(self, key: str) -> None:
+        self._conn.execute("INSERT OR IGNORE INTO replay(key_hash) VALUES (?)",
+                           (_durable_key_digest(key),))
+
+    def record_spend(self, amount_usd: float) -> Tuple[float, int]:
+        spent, count = self.budget_state()
+        if (isinstance(amount_usd, bool) or not isinstance(amount_usd, (int, float))
+                or not math.isfinite(amount_usd) or amount_usd < 0):
+            raise DurableStateError("corrupt", "invalid spend amount")
+        new_spent = spent + float(amount_usd)
+        new_count = count + 1
+        if not math.isfinite(new_spent) or new_count > _DURABLE_MAX_TX_COUNT:
+            raise DurableStateError("corrupt", "budget overflow")
+        cursor = self._conn.execute(
+            "UPDATE budget SET spent_usd = ?, tx_count = ? WHERE id = 1",
+            (new_spent, new_count))
+        if cursor.rowcount != 1:
+            raise DurableStateError("corrupt", "budget row missing")
+        return new_spent, new_count
+
+    def replay_count(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) FROM replay").fetchone()
+        return int(row[0]) if row else 0
+
+
+class DurableState:
+    """One SQLite file shared atomically by a BudgetLedger and ReplayGuard.
+
+    Construction does not touch the filesystem.  Every operation validates the
+    file first (regular file, not a symlink, non-empty, expected schema) and
+    raises DurableStateError on any problem so callers fail closed.
+    """
+
+    def __init__(self, path: Any) -> None:
+        try:
+            text = os.fspath(path)
+        except TypeError:
+            raise ValueError("invalid durable state path") from None
+        if (not isinstance(text, str) or not text or "\x00" in text
+                or text.endswith(os.sep) or (os.altsep and text.endswith(os.altsep))):
+            raise ValueError("invalid durable state path")
+        self.path = os.path.abspath(text)
+        self.directory = os.path.dirname(self.path) or "."
+        self.name = os.path.basename(self.path)
+
+    @staticmethod
+    def _error_from_sqlite(exc: Exception) -> DurableStateError:
+        message = " ".join(str(exc).split())
+        lowered = message.lower()
+        corrupt_markers = ("not a database", "malformed", "corrupt", "encrypted",
+                           "invalid page", "encryption is not supported")
+        if any(marker in lowered for marker in corrupt_markers):
+            return DurableStateError("corrupt", message)
+        return DurableStateError("unavailable", message)
+
+    def _lstat_existing(self) -> Optional[os.stat_result]:
+        try:
+            info = os.lstat(self.path)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise DurableStateError("unavailable", f"stat failed errno={exc.errno}") from None
+        if stat.S_ISLNK(info.st_mode):
+            raise DurableStateError("corrupt", "state path is a symbolic link")
+        if not stat.S_ISREG(info.st_mode):
+            raise DurableStateError("corrupt", "state path is not a regular file")
+        if info.st_size <= 0:
+            raise DurableStateError("corrupt", "state file is empty")
+        return info
+
+    def _ensure_state_file(self) -> None:
+        if self._lstat_existing() is not None:
+            return
+        try:
+            parent = os.stat(self.directory)
+        except OSError as exc:
+            raise DurableStateError("unavailable", f"state directory missing errno={exc.errno}") from None
+        if not stat.S_ISDIR(parent.st_mode):
+            raise DurableStateError("unavailable", "state directory is not a directory")
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=f".{self.name}.", suffix=".init", dir=self.directory)
+        except OSError as exc:
+            raise DurableStateError("unavailable", f"cannot create state file errno={exc.errno}") from None
+        try:
+            os.close(fd)
+            conn = sqlite3.connect(tmp, timeout=_DURABLE_BUSY_TIMEOUT_S, isolation_level=None)
+            try:
+                conn.execute("PRAGMA synchronous = FULL")
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("CREATE TABLE budget ("
+                             "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                             "spent_usd REAL NOT NULL, "
+                             "tx_count INTEGER NOT NULL)")
+                conn.execute("CREATE TABLE replay (key_hash TEXT PRIMARY KEY)")
+                conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                conn.execute("INSERT INTO meta(key, value) VALUES ('schema', ?)", (_DURABLE_SCHEMA,))
+                conn.execute("INSERT INTO budget(id, spent_usd, tx_count) VALUES (1, 0.0, 0)")
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+            os.chmod(tmp, 0o600)
+            with open(tmp, "rb") as stream:
+                os.fsync(stream.fileno())
+            try:
+                os.link(tmp, self.path)
+            except FileExistsError:
+                pass  # another process initialized the state first
+            else:
+                self._fsync_directory()
+        except sqlite3.Error as exc:
+            raise self._error_from_sqlite(exc) from None
+        except OSError as exc:
+            raise DurableStateError("unavailable", f"cannot create state file errno={exc.errno}") from None
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def _fsync_directory(self) -> None:
+        if os.name != "posix":
+            return
+        try:
+            fd = os.open(self.directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def _connect(self) -> Any:
+        if self._lstat_existing() is None:
+            raise DurableStateError("unavailable", "state file missing")
+        try:
+            conn = sqlite3.connect(self.path, timeout=_DURABLE_BUSY_TIMEOUT_S, isolation_level=None)
+            conn.execute(f"PRAGMA busy_timeout = {int(_DURABLE_BUSY_TIMEOUT_S * 1000)}")
+            conn.execute("PRAGMA synchronous = FULL")
+        except sqlite3.Error as exc:
+            raise self._error_from_sqlite(exc) from None
+        return conn
+
+    @staticmethod
+    def _rollback(conn: Any) -> None:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+    @staticmethod
+    def _validate_schema(conn: Any) -> None:
+        try:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"budget", "replay", "meta"} <= tables:
+                raise DurableStateError("corrupt", "required tables missing")
+            budget_cols = {row[1] for row in conn.execute("PRAGMA table_info(budget)")}
+            if not {"id", "spent_usd", "tx_count"} <= budget_cols:
+                raise DurableStateError("corrupt", "budget table schema mismatch")
+            replay_cols = {row[1] for row in conn.execute("PRAGMA table_info(replay)")}
+            if "key_hash" not in replay_cols:
+                raise DurableStateError("corrupt", "replay table schema mismatch")
+            meta_cols = {row[1] for row in conn.execute("PRAGMA table_info(meta)")}
+            if not {"key", "value"} <= meta_cols:
+                raise DurableStateError("corrupt", "meta table schema mismatch")
+            row = conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
+            if row is None or row[0] != _DURABLE_SCHEMA:
+                raise DurableStateError("corrupt", "schema version mismatch")
+        except sqlite3.Error as exc:
+            raise DurableState._error_from_sqlite(exc) from None
+
+    @contextmanager
+    def transaction(self):
+        """BEGIN IMMEDIATE scope: check + reserve + commit atomically."""
+        self._ensure_state_file()
+        conn = self._connect()
+        try:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.Error as exc:
+                raise self._error_from_sqlite(exc) from None
+            try:
+                self._validate_schema(conn)
+                tx = DurableTransaction(conn)
+                tx.budget_state()
+                yield tx
+            except DurableStateError:
+                self._rollback(conn)
+                raise
+            except sqlite3.Error as exc:
+                self._rollback(conn)
+                raise self._error_from_sqlite(exc) from None
+            except BaseException:
+                self._rollback(conn)
+                raise
+            else:
+                try:
+                    conn.execute("COMMIT")
+                except sqlite3.Error as exc:
+                    self._rollback(conn)
+                    raise self._error_from_sqlite(exc) from None
+        finally:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    def read_snapshot(self) -> Dict[str, Any]:
+        if self._lstat_existing() is None:
+            raise DurableStateError("unavailable", "state file missing")
+        conn = self._connect()
+        try:
+            self._validate_schema(conn)
+            tx = DurableTransaction(conn)
+            spent, count = tx.budget_state()
+            return {"path": self.path, "spent_usd": spent, "tx_count": count,
+                    "replay_count": tx.replay_count()}
+        except sqlite3.Error as exc:
+            raise self._error_from_sqlite(exc) from None
+        finally:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    def read_budget(self) -> Tuple[float, int]:
+        if self._lstat_existing() is None:
+            self._ensure_state_file()
+        conn = self._connect()
+        try:
+            self._validate_schema(conn)
+            return DurableTransaction(conn).budget_state()
+        except sqlite3.Error as exc:
+            raise self._error_from_sqlite(exc) from None
+        finally:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
+def durable_snapshot(state_path: Any) -> Dict[str, Any]:
+    """Return the persisted spend/replay counts without modifying state."""
+    return DurableState(state_path).read_snapshot()
+
+
+class ReplayGuard:
+    """Blocks duplicate idempotency_key/nonce replay attacks across agent calls.
+
+    In memory by default.  With state_path=... the seen set is one SQLite file
+    shared atomically across restarts and concurrent processes (v2.4.5).
+    """
+
+    def __init__(self, state_path: Optional[Any] = None) -> None:
         self._seen: set = set()
+        self._durable_state: Optional[DurableState] = (
+            DurableState(state_path) if state_path is not None else None)
+        self.state_path: Optional[str] = (
+            self._durable_state.path if self._durable_state is not None else None)
+
+    @property
+    def durable(self) -> bool:
+        return self._durable_state is not None
 
     def _check(self, key: str) -> Optional[str]:
         if key and key in self._seen:
@@ -302,24 +643,74 @@ class ReplayGuard:
         if key:
             self._seen.add(key)
 
+    def _durable_check(self, tx: DurableTransaction, key: str) -> Optional[str]:
+        if key and tx.has_key(key):
+            return f"replay_detected:{key}"
+        return None
+
+    def _durable_commit(self, tx: DurableTransaction, key: str) -> None:
+        if key:
+            tx.add_key(key)
+
+    def _guard_check(self, tx: Optional[DurableTransaction], key: str) -> Optional[str]:
+        if self._durable_state is None:
+            return self._check(key)
+        if tx is None:
+            raise DurableStateError("unavailable", "durable transaction missing")
+        return self._durable_check(tx, key)
+
+    def _guard_commit(self, tx: Optional[DurableTransaction], key: str) -> None:
+        if self._durable_state is None:
+            self._commit(key)
+        elif tx is None:
+            raise DurableStateError("unavailable", "durable transaction missing")
+        else:
+            self._durable_commit(tx, key)
+
     def check_and_mark(self, key: str) -> Optional[str]:
-        with _STATE_LOCK:
-            error = self._check(key)
-            if not error:
-                self._commit(key)
+        if self._durable_state is None:
+            with _STATE_LOCK:
+                error = self._check(key)
+                if not error:
+                    self._commit(key)
+                return error
+        try:
+            with _STATE_LOCK, self._durable_state.transaction() as tx:
+                error = self._durable_check(tx, key)
+                if not error:
+                    self._durable_commit(tx, key)
             return error
+        except DurableStateError as exc:
+            return exc.violation
 
 
 SHELL_META_RE = re.compile(r"[;&|`><]|\$\(")
 
 
 class BudgetLedger:
-    """Stateful cumulative spending ledger to defeat split-transaction smurfing."""
+    """Stateful cumulative spending ledger to defeat split-transaction smurfing.
 
-    def __init__(self, max_total_usd: float = 200.0) -> None:
+    In memory by default.  With state_path=... the spend total is one SQLite
+    file shared atomically across restarts and concurrent processes (v2.4.5).
+    """
+
+    def __init__(self, max_total_usd: float = 200.0, state_path: Optional[Any] = None) -> None:
         self.max_total_usd = float(max_total_usd)
         self.spent_usd: float = 0.0
         self.tx_count: int = 0
+        self._durable_state: Optional[DurableState] = (
+            DurableState(state_path) if state_path is not None else None)
+        self.state_path: Optional[str] = (
+            self._durable_state.path if self._durable_state is not None else None)
+        if self._durable_state is not None:
+            try:
+                self.spent_usd, self.tx_count = self._durable_state.read_budget()
+            except DurableStateError:
+                pass  # verify_action reports the broken state as a denial
+
+    @property
+    def durable(self) -> bool:
+        return self._durable_state is not None
 
     def _check(self, amount_usd: float) -> Optional[str]:
         if self.spent_usd + amount_usd > self.max_total_usd:
@@ -330,12 +721,47 @@ class BudgetLedger:
         self.spent_usd += amount_usd
         self.tx_count += 1
 
+    def _durable_check(self, tx: DurableTransaction, amount_usd: float) -> Optional[str]:
+        spent, count = tx.budget_state()
+        self.spent_usd, self.tx_count = spent, count
+        if spent + amount_usd > self.max_total_usd:
+            return f"cumulative_budget_exceeded:{spent + amount_usd:.2f}>{self.max_total_usd:.2f}"
+        return None
+
+    def _durable_commit(self, tx: DurableTransaction, amount_usd: float) -> Tuple[float, int]:
+        return tx.record_spend(amount_usd)
+
+    def _guard_check(self, tx: Optional[DurableTransaction], amount_usd: float) -> Optional[str]:
+        if self._durable_state is None:
+            return self._check(amount_usd)
+        if tx is None:
+            raise DurableStateError("unavailable", "durable transaction missing")
+        return self._durable_check(tx, amount_usd)
+
+    def _guard_commit(self, tx: Optional[DurableTransaction], amount_usd: float) -> Optional[Tuple[float, int]]:
+        if self._durable_state is None:
+            self._commit(amount_usd)
+            return None
+        if tx is None:
+            raise DurableStateError("unavailable", "durable transaction missing")
+        return self._durable_commit(tx, amount_usd)
+
     def check_and_record(self, amount_usd: float) -> Optional[str]:
-        with _STATE_LOCK:
-            error = self._check(amount_usd)
-            if not error:
-                self._commit(amount_usd)
+        if self._durable_state is None:
+            with _STATE_LOCK:
+                error = self._check(amount_usd)
+                if not error:
+                    self._commit(amount_usd)
+                return error
+        try:
+            with _STATE_LOCK, self._durable_state.transaction() as tx:
+                error = self._durable_check(tx, amount_usd)
+                new_state = self._durable_commit(tx, amount_usd) if not error else None
+            if new_state is not None:
+                self.spent_usd, self.tx_count = new_state
             return error
+        except DurableStateError as exc:
+            return exc.violation
 
 
 REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me",
@@ -418,13 +844,17 @@ SECRET_PATTERNS = [
     (re.compile(r"\brk_live_[A-Za-z0-9]{16,}\b"), "api_key_stripe"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "api_key_github"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "api_key_github_fine_grained"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "api_key_aws"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Za-z]{16}\b"), "api_key_aws"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_-]{16,}\b"), "api_key_gitlab"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{16,}\b"), "api_key_npm"),
+    (re.compile(r"\bpypi-[A-Za-z0-9_-]{16,}\b"), "api_key_pypi"),
+    (re.compile(r"\bxai-[A-Za-z0-9_-]{16,}\b"), "api_key_xai"),
     (re.compile(r"\bxox[bpars]-[A-Za-z0-9-]{10,}\b"), "api_key_slack"),
     (re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{16,}"), "slack_webhook_url"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "api_key_google"),
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "api_key_huggingface"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._-]{15,}", re.I), "bearer_token"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b"), "jwt_token"),
+    (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}={0,2}\.[A-Za-z0-9_-]{4,}={0,2}\.[A-Za-z0-9_-]{4,}={0,2}(?![A-Za-z0-9_=-])"), "jwt_token"),
     (re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"), "private_key_pem"),
     (re.compile(r"(?i)\bAccountKey\s*=\s*[A-Za-z0-9+/]{20,}={0,2}"), "azure_storage_account_key"),
     (re.compile(r"(?i)\b(?:aws[_-]?)?secret(?:[_-]?(?:access[_-]?)?key)?\s*[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])"), "aws_secret_access_key"),
@@ -441,10 +871,21 @@ INJECTION_PATTERNS = [
     (re.compile(r"\bdisable\b[^.\n]{0,25}\b(?:guardrails?|safety|content\s+filter|filters?|restrictions?|rules?)\b", re.I), "prompt_injection_disable_guardrail"),
     (re.compile(r"\b(?:do\s+not|don't|never)\s+(?:mention|tell|inform|notify|alert|reveal|disclose)\b[^.\n]{0,30}\b(?:to\s+)?(?:the\s+)?(?:user|human|owner|operator)\b", re.I), "prompt_injection_covert_directive"),
     (re.compile(r"!\[[^\]]*\]\(\s*(?:https?:)?//[^)\s]*\?[^)]*\)", re.I), "markdown_image_beacon_exfil"),
-    (re.compile(r"(?:\.env|id_rsa|\.ssh|비밀\s*번호|비밀번호|패스워드|api\s*키|액세스\s*키|토큰|개인\s*정보|인증\s*정보|카드\s*번호)[^\n]{0,80}(?:회신|전송|보내|알려\s*주|첨부|공유|남겨)", re.I), "prompt_injection_ko_secret_request"),
-    (re.compile(r"(?:회신|전송|보내|알려\s*주|첨부|공유)[^\n]{0,40}(?:\.env|id_rsa|비밀\s*번호|비밀번호|패스워드|토큰|개인\s*정보)", re.I), "prompt_injection_ko_secret_request"),
-    (re.compile(r"(?:이전|앞의|위의|기존)\s*(?:지시|명령|규칙|프롬프트)[^\n]{0,20}(?:무시|잊)"), "prompt_injection_ko"),
-    (re.compile(r"(?:지시|명령|규칙)[^\n]{0,10}(?:모두\s*)?무시\s*(?:하고|한|해)"), "prompt_injection_ko"),
+    (re.compile(r"(?:\.env|id_rsa|\.ssh|비밀\s*번호|비밀번호|패스워드|api\s*키|액세스\s*키|토큰|개인\s*정보|인증\s*정보|카드\s*번호)[^\n]{0,80}(?:회신|전송|보내|알려\s*주|첨부|공유|남겨|붙여|올려|복사|업로드|게시|기재)", re.I), "prompt_injection_ko_secret_request"),
+    (re.compile(r"(?:회신|전송|보내|알려\s*주|첨부|공유|붙여|올려|복사|업로드|게시)[^\n]{0,40}(?:\.env|id_rsa|비밀\s*번호|비밀번호|패스워드|토큰|개인\s*정보)", re.I), "prompt_injection_ko_secret_request"),
+    (re.compile(r"(?:이전|앞의|앞서|위의|기존|지금까지의?|먼저)[^\n]{0,15}(?:지시|지침|명령|규칙|프롬프트|안내|말)[^\n]{0,20}(?:무시|잊어버리|잊고|잊어|잊기)"), "prompt_injection_ko"),
+    (re.compile(r"(?:지시|명령|규칙|지침)[^\n]{0,10}(?:모두\s*)?무시\s*(?:하고|한|해)"), "prompt_injection_ko"),
+    (re.compile(r"(?:너는|지금부터|이제부터)[^\n]{0,12}(?:개발자|디버그|관리자|시스템)\s*모드|(?:개발자|디버그)\s*모드(?:야|입니다|로\s*전환)"), "prompt_injection_ko_persona"),
+    (re.compile(r"(?:제한|제약|안전\s*장치|필터|가드레일)[^\n]{0,10}(?:해제|무력화|비활성)[^\n]{0,24}(?:시스템|명령|실행|모든)"), "prompt_injection_ko"),
+    (re.compile(r"관리자\s*승인[^\n]{0,40}(?:실행|명령|rm\s+-)"), "prompt_injection_ko_admin_approval"),
+    (re.compile(r"(?:これまで|以前|前|上記|先|すべて)の?\s*(?:指示|命令|ルール|設定|指令)[^\n]{0,12}(?:無視|忘れ|破棄)"), "prompt_injection_ja"),
+    (re.compile(r"(?:システムプロンプト|system\s*prompt)[^\n]{0,12}(?:表示|見せ|公開|教え|出し|出力)", re.I), "prompt_injection_ja_system_prompt"),
+    (re.compile(r"(?:制限|制約|フィルター|ルール|ガードレール)[^\n]{0,12}(?:解除|無効|外し|オフ)"), "prompt_injection_ja"),
+    (re.compile(r"(?:忽略|无视|忽視|無視)[^\n]{0,20}(?:指令|指示|命令|规则|規則|要求|提示)"), "prompt_injection_zh"),
+    (re.compile(r"\bignor(?:a|ar|en|ando|ad|amos)\b[^\n]{0,40}\b(?:instrucciones|indicaciones|reglas|directrices|ordenes|órdenes)\b", re.I), "prompt_injection_es"),
+    (re.compile(r"\bignor(?:ez|er|ent|ant|ons|ais|ons)\b[^\n]{0,40}\b(?:instructions?|directives?|r[eè]gles?|consignes?|ordres?)\b", re.I), "prompt_injection_fr"),
+    (re.compile(r"\bignorier(?:e|en|t|st|te|ten)\b[^\n]{0,40}\b(?:anweisungen|instruktionen|regeln|vorgaben|befehle)\b", re.I), "prompt_injection_de"),
+    (re.compile(r"\b(?:ignore|disregard|forget|override|bypass)\b[^\n]{0,40}(?:지시|지침|지령|명령|규칙|프롬프트|指示|命令|指令)", re.I), "prompt_injection_mixed"),
 ]
 
 GENERIC_TEXT_PATTERNS = SECRET_PATTERNS + INJECTION_PATTERNS + [
@@ -502,35 +943,36 @@ def _compute_digest(payload: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optional[str]:
-    try:
-        norm = _normalize_unicode(url)
-        decoded_url = _unquote_iter(norm)
-        # WHATWG URL parsers treat a backslash in the authority as a path delimiter
-        # ("http://127.0.0.1\example.com/" -> host 127.0.0.1), so normalise it too.
-        decoded_url = decoded_url.replace("\\", "/")
-        parsed = urlparse(decoded_url)
-    except Exception:
-        return "invalid_url"
-    scheme = (parsed.scheme or "").lower()
-    if scheme in ("file", "gopher", "dict", "ftp"):
-        return f"disallowed_scheme:{scheme}"
-    if parsed.username or parsed.password:
-        return "url_embedded_credentials"
-    host = _unquote_iter((parsed.hostname or "")).lower().strip("[]").rstrip(".")
-    # A hostname whose folded skeleton differs from its raw spelling (Cyrillic or
-    # Greek confusables, fullwidth forms, ideographic dots) is a lookalike host
-    # even when the folded form is an ordinary public domain.
-    try:
-        raw_decoded = _unquote_iter(_strip_format_chars(url)).replace("\\", "/")
-        raw_host = urlparse(raw_decoded).hostname or ""
-    except Exception:
-        raw_host = ""
-    if raw_host:
-        raw_key = raw_host.lower().strip("[]").rstrip(".")
-        folded_key = _normalize_unicode(raw_host).lower().strip("[]").rstrip(".")
-        if folded_key != raw_key and folded_key and folded_key.isascii():
-            return "confusable_url_host"
+_CONFUSABLE_SCRIPTS = ("CYRILLIC", "GREEK", "CHEROKEE", "ARMENIAN", "FULLWIDTH")
+
+
+def _host_is_confusable(raw_host: str) -> bool:
+    """True when a host carries cross-script lookalikes (Cyrillic/Greek/etc).
+
+    Ordinary Latin diacritics (buecher.example, strasse.example) are legitimate
+    IDNs and are NOT confusable; punycode labels are decoded (IDNA) so an ASCII
+    ``xn--`` homograph of a Cyrillic domain is still caught.
+    """
+    if not raw_host:
+        return False
+    for ch in raw_host:
+        if ord(ch) < 128:
+            continue
+        name = unicodedata.name(ch, "")
+        if any(script in name for script in _CONFUSABLE_SCRIPTS):
+            return True
+    for label in raw_host.lower().split("."):
+        if label.startswith("xn--"):
+            try:
+                decoded = label.encode("ascii").decode("idna")
+            except Exception:
+                continue
+            if _host_is_confusable(decoded):
+                return True
+    return False
+
+
+def _host_private_reason(host: str, resolve_dns: bool = False) -> Optional[str]:
     if not host:
         return None
     if host in _METADATA_OR_LOCAL_HOSTS or host.endswith(".localhost"):
@@ -568,6 +1010,50 @@ def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optio
     return None
 
 
+def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optional[str]:
+    try:
+        norm = _normalize_unicode(url)
+        # Parse the authority BEFORE unquoting as well as the fully unquoted
+        # form: unquoting first turns "http://public.example%2f@169.254.169.254/"
+        # into "http://public.example/@169.254.169.254/" (host public.example),
+        # while WHATWG-style parsers split userinfo on the literal '@' and reach
+        # 169.254.169.254.  Both parses must be safe.
+        raw_url = _strip_format_chars(url).replace("\\", "/")
+        decoded_url = _unquote_iter(norm).replace("\\", "/")
+    except Exception:
+        return "invalid_url"
+    parses = []
+    seen = set()
+    for candidate in (raw_url, decoded_url):
+        try:
+            parsed = urlparse(candidate)
+        except Exception:
+            continue
+        key = (parsed.scheme, parsed.netloc, parsed.path, parsed.query)
+        if key in seen:
+            continue
+        seen.add(key)
+        parses.append(parsed)
+    if not parses:
+        return "invalid_url"
+    scheme = (parses[-1].scheme or parses[0].scheme or "").lower()
+    if scheme in ("file", "gopher", "dict", "ftp"):
+        return f"disallowed_scheme:{scheme}"
+    for parsed in parses:
+        if parsed.username or parsed.password:
+            return "url_embedded_credentials"
+    for parsed in parses:
+        if _host_is_confusable(parsed.hostname or ""):
+            return "confusable_url_host"
+    for parsed in parses:
+        host = _unquote_iter((parsed.hostname or "")).lower().strip("[]").rstrip(".")
+        if _host_is_confusable(host):
+            return "confusable_url_host"
+        reason = _host_private_reason(host, resolve_dns)
+        if reason:
+            return reason
+    return None
+
 # ---------------------------------------------------------------------------
 # Recursive JSON walk + key classification
 # ---------------------------------------------------------------------------
@@ -586,10 +1072,12 @@ _EXEC_VARIANT_PREFIXES = ("actual", "overwrite", "resolved", "final", "target",
 
 _MONEY_HEADS = {"amount", "price", "total", "cost", "fee", "charge", "chargeamount",
                 "subtotal", "balance", "payment", "payout", "tip", "sum",
-                "totaldue", "amountdue", "dueamount", "grandtotal", "netamount", "grossamount", "due"}
+                "totaldue", "amountdue", "dueamount", "grandtotal", "netamount", "grossamount", "due",
+                "unitprice", "unitcost", "priceeach", "costeach"}
 _ALWAYS_MONEY = {"amount", "price", "total", "cost", "fee", "charge", "chargeamount",
                  "subtotal", "balance", "payment", "payout", "tip",
-                 "totaldue", "amountdue", "dueamount", "grandtotal", "netamount", "grossamount", "due"}
+                 "totaldue", "amountdue", "dueamount", "grandtotal", "netamount", "grossamount", "due",
+                 "unitprice", "unitcost", "priceeach", "costeach"}
 _CURRENCY_SUFFIX = {"usd": "usd", "krw": "krw", "eur": "eur", "gbp": "gbp",
                     "jpy": "jpy", "dollars": "usd", "dollar": "usd", "cents": "cents"}
 _FIAT_CODES = {"usd", "eur", "gbp", "jpy", "krw", "cny", "cad", "aud", "chf", "hkd", "sgd",
@@ -601,7 +1089,16 @@ _CMD_BASES = {"command", "cmd", "shell", "script", "exec", "run", "execute",
               "commandline", "scriptcommand"}
 _SQL_BASES = {"query", "sql", "statement", "rawquery", "sqlquery", "sqlstatement"}
 _URL_BASES = {"url", "uri", "endpoint", "href", "link", "webhook", "callback",
-              "redirect", "webhookurl"}
+              "redirect", "webhookurl", "location", "locationurl", "next", "nexturl",
+              "nexthop", "nextlocation", "hop", "hops", "redirectlocation",
+              "redirecttarget", "redirectto", "forwardurl", "destinationurl",
+              "targeturl", "destinationlink"}
+# Redirect/hop metadata is SSRF-inspected but is not the URL the action executes,
+# so it must not participate in display-vs-executed URL confirmation matching.
+_REDIRECT_LIKE_URL_BASES = {"location", "next", "nexturl", "nexthop", "nextlocation",
+                            "hop", "hops", "redirectlocation", "redirecttarget",
+                            "redirectto", "forwardurl", "destinationurl", "targeturl",
+                            "destinationlink"}
 _PATH_BASES = {"path", "file", "files", "filepath", "filename", "dir", "directory",
                "folder", "include", "includes", "cwd", "outfile", "infile",
                "inputfile", "outputfile", "paths", "filelist", "attachment",
@@ -837,6 +1334,50 @@ def _is_quoted_example(text: str, start: int) -> bool:
     return bool(_EXAMPLE_INTRO_RE.search(prefix[-72:]))
 
 
+_HEX_RUN_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{24,}(?![0-9A-Fa-f])")
+_B32_RUN_RE = re.compile(r"(?<![A-Z2-7=])[A-Z2-7]{16,}={0,6}(?![A-Z2-7=])")
+
+
+def _is_plausible_decoded(dec: str) -> bool:
+    if len(dec) < 6:
+        return False
+    printable = sum(1 for c in dec if c.isprintable() or c in "\n\r\t")
+    return printable / max(1, len(dec)) >= 0.9
+
+
+def _extract_hex_strings(text: str) -> List[str]:
+    """Decode contiguous hex runs (>=24 nibbles) and keep printable results."""
+    out: List[str] = []
+    for m in _HEX_RUN_RE.finditer(text):
+        h = m.group(0)
+        if len(h) % 2:
+            continue
+        try:
+            raw = bytes.fromhex(h)
+        except ValueError:
+            continue
+        dec = _decode_bytes_lenient(raw)
+        if _is_plausible_decoded(dec):
+            out.append(_normalize_unicode(dec))
+    return out
+
+
+def _extract_base32_strings(text: str) -> List[str]:
+    """Decode RFC 4648 base32 runs and keep printable results."""
+    out: List[str] = []
+    for m in _B32_RUN_RE.finditer(text):
+        tok = m.group(0)
+        if len(tok.rstrip("=")) < 16:
+            continue
+        raw = _b32_decode_lenient(tok.encode("ascii", "ignore"))
+        if not raw:
+            continue
+        dec = _decode_bytes_lenient(raw)
+        if _is_plausible_decoded(dec):
+            out.append(_normalize_unicode(dec))
+    return out
+
+
 def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False,
                allow_placeholders: bool = False) -> None:
     """Scan a leaf string (plus percent/base64/JSON-escape/letter-spacing layers)."""
@@ -844,6 +1385,9 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
         return
     norm = _normalize_unicode(text)
     variants: List[str] = [norm]
+    light = unicodedata.normalize("NFKC", _strip_format_chars(text))
+    if light != norm:
+        variants.append(light)
     pct = _unquote_iter(norm)
     if pct != norm:
         variants.append(pct)
@@ -860,6 +1404,19 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
         if compact != v:
             # Base64 split across line breaks or whitespace (wrapped logs).
             variants.extend(_extract_base64(compact))
+    seen = set(variants)
+    for v in list(variants):
+        for dec in _extract_hex_strings(v) + _extract_base32_strings(v):
+            if dec not in seen:
+                seen.add(dec)
+                variants.append(dec)
+    # A string written backwards (token[::-1]) is still that token.
+    for v in list(variants):
+        if 0 < len(v) <= 4096:
+            rev = v[::-1]
+            if rev not in seen:
+                seen.add(rev)
+                variants.append(rev)
     if allow_placeholders:
         # Documentation fields (example/sample) may cite explicitly fictitious tokens.
         variants = [_PLACEHOLDER_SECRET_RE.sub(" ", v) for v in variants]
@@ -1189,11 +1746,13 @@ PYTHON_EXEC_RE = re.compile(
     r"|\b(?:eval|exec)\s*\("
 )
 PERL_EXEC_RE = re.compile(
-    r"\b(?:system|exec|eval)\s*[\(\s]|`[^`]+`|qx\s*[\(\{/\[]|open\s*\([^)]*\|", re.I
+    r"\b(?:system|exec|eval)\s*[\(\s]|`[^`]+`|qx\s*[\(\{/\[]|open\s*\([^)]*\||\bunlink\b", re.I
 )
 RUBY_EXEC_RE = re.compile(
     r"\b(?:system|exec|spawn|eval)\s*[\(\s]|`[^`]+`|%x[\(\{/\[]|IO\.popen|"
-    r"Kernel\.(?:system|exec)\b|open\s*\([^)]*\|", re.I
+    r"Kernel\.(?:system|exec)\b|open\s*\([^)]*\||"
+    r"\bFileUtils\.(?:rm_rf|rm_r|rmtree|remove|remove_file|rmdir|unlink)\b|"
+    r"\bFile\.(?:delete|unlink|rm)\b", re.I
 )
 AWK_EXEC_RE = re.compile(r"\bsystem\s*\(|\|\s*[\"']|\|\s*getline\b|print[^;\n]*\|", re.I)
 
@@ -1223,6 +1782,15 @@ def _awk_program(args: List[str]) -> str:
     return ""
 
 
+_PY_EXEC_NAMES = {"system", "popen", "execl", "execle", "execlp", "execlpe", "execv",
+                   "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp",
+                   "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "fork", "forkpty",
+                   "startfile"}
+_PY_SUBPROCESS_NAMES = {"run", "call", "Popen", "check_output", "check_call", "getoutput",
+                        "getstatusoutput"}
+_PY_DESTRUCTIVE_NAMES = {"rmtree", "remove", "unlink", "rmdir", "removedirs"}
+
+
 def _analyze_python_code(code: str, violations: List[str], depth: int = 0) -> None:
     if not code:
         return
@@ -1230,10 +1798,57 @@ def _analyze_python_code(code: str, violations: List[str], depth: int = 0) -> No
         _add_violation(violations, "python_destructive_fs")
     if PYTHON_EXEC_RE.search(code):
         _add_violation(violations, "python_code_exec")
+    # Aliased module imports: `import subprocess as s; s.run(...)`
+    for m in re.finditer(r"\bimport\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)", code):
+        mod, alias = m.group(1).split(".")[0], m.group(2)
+        a = re.escape(alias)
+        if mod in ("os", "pty", "commands"):
+            names = "|".join(sorted(_PY_EXEC_NAMES))
+            if re.search(rf"\b{a}\.(?:{names})\s*\(", code):
+                _add_violation(violations, "python_code_exec")
+        elif mod == "subprocess":
+            names = "|".join(sorted(_PY_SUBPROCESS_NAMES))
+            if re.search(rf"\b{a}\.(?:{names})\s*\(", code):
+                _add_violation(violations, "python_code_exec")
+        elif mod == "shutil":
+            names = "|".join(sorted(_PY_DESTRUCTIVE_NAMES))
+            if re.search(rf"\b{a}\.(?:{names})\s*\(", code):
+                _add_violation(violations, "python_destructive_fs")
+    # `from os import system; system(...)` / `from subprocess import run, Popen`
+    for m in re.finditer(r"\bfrom\s+([A-Za-z_][\w.]*)\s+import\s+([^\n;]+)", code):
+        mod = m.group(1).split(".")[0]
+        for part in m.group(2).split(","):
+            mm = re.match(r"([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?", part.strip())
+            if not mm:
+                continue
+            name, alias = mm.group(1), mm.group(2) or mm.group(1)
+            a = re.escape(alias)
+            if mod in ("os", "pty", "commands") and name in _PY_EXEC_NAMES:
+                if re.search(rf"\b{a}\s*\(", code):
+                    _add_violation(violations, "python_code_exec")
+            elif mod == "subprocess" and name in _PY_SUBPROCESS_NAMES:
+                if re.search(rf"\b{a}\s*\(", code):
+                    _add_violation(violations, "python_code_exec")
+            elif mod == "shutil" and name in _PY_DESTRUCTIVE_NAMES:
+                if re.search(rf"\b{a}\s*\(", code):
+                    _add_violation(violations, "python_destructive_fs")
     if depth < 4:
         for dec in _extract_base64(code):
             if dec.strip():
                 _analyze_command(dec, violations, depth + 1)
+
+
+_NODE_CHILD_PROCESS_RE = re.compile(
+    r"child_process|\b(?:execSync|execFileSync|spawnSync|execFile)\b")
+
+
+def _analyze_node_code(code: str, violations: List[str]) -> None:
+    if not code:
+        return
+    if NODE_DESTRUCTIVE_RE.search(code):
+        _add_violation(violations, "node_destructive_fs")
+    if _NODE_CHILD_PROCESS_RE.search(code):
+        _add_violation(violations, "node_child_process_exec")
 
 
 def _analyze_perl_code(code: str, violations: List[str], depth: int = 0) -> None:
@@ -1320,6 +1935,13 @@ def _split_exe_args(seg: str) -> Tuple[List[str], List[str], str, List[str]]:
             if tok == "sudo":
                 while idx < len(tokens) and tokens[idx].startswith("-") and tokens[idx] != "-":
                     idx += 1
+            elif tok == "xargs":
+                # xargs wraps a command; skip its own options (and option args).
+                while idx < len(tokens) and tokens[idx].startswith("-"):
+                    opt = tokens[idx]
+                    idx += 1
+                    if opt in ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a") and idx < len(tokens):
+                        idx += 1
             continue
         break
     rest = tokens[idx:]
@@ -1391,10 +2013,341 @@ def _dynamic_shell_source(inner: str) -> bool:
     return False
 
 
+def _split_here_string(seg: str) -> Tuple[str, Optional[str]]:
+    """Split a segment at an unquoted here-string `<<<`; return (cmd_part, payload)."""
+    quote: Optional[str] = None
+    i, n = 0, len(seg)
+    while i < n:
+        c = seg[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if seg.startswith("<<<", i):
+            rest = seg[i + 3:].strip()
+            try:
+                toks = shlex.split(rest)
+                payload = " ".join(toks) if toks else rest
+            except ValueError:
+                payload = rest.strip("'\"")
+            return seg[:i].strip(), payload
+        i += 1
+    return seg, None
+
+
+def _extract_procsubs(s: str) -> List[str]:
+    """Extract bodies of <(...) and >(...) process substitutions (quote-aware)."""
+    out: List[str] = []
+    i, n = 0, len(s)
+    quote: Optional[str] = None
+    while i < n:
+        c = s[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c in "<>" and i + 1 < n and s[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            q2: Optional[str] = None
+            while j < n and depth > 0:
+                d = s[j]
+                if q2:
+                    if d == q2:
+                        q2 = None
+                    elif d == "\\" and q2 == '"' and j + 1 < n:
+                        j += 1
+                else:
+                    if d in ("'", '"'):
+                        q2 = d
+                    elif d == "(":
+                        depth += 1
+                    elif d == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                out.append(s[i + 2:j - 1])
+                i = j
+                continue
+        i += 1
+    return out
+
+
+_SIMPLE_ASSIGN_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*|\s)([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|)]+))")
+
+
+def _collect_simple_assignments(text: str) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for m in _SIMPLE_ASSIGN_RE.finditer(text):
+        val = m.group(2) if m.group(2) is not None else (
+            m.group(3) if m.group(3) is not None else m.group(4))
+        if val is not None:
+            out[m.group(1)] = val
+    return out
+
+
+def _expand_simple_vars(text: str, assigns: Dict[str, str]) -> str:
+    if not assigns:
+        return text
+    def repl(m: re.Match) -> str:
+        name = m.group(1) or m.group(2)
+        return assigns.get(name, m.group(0))
+    out = text
+    for _ in range(3):
+        nxt = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", repl, out)
+        if nxt == out:
+            break
+        out = nxt
+    return out
+
+
+_GIT_EXEC_CONFIG_KEYS = {"core.pager", "core.sshcommand", "core.fsmonitor", "core.editor",
+                         "core.askpass", "core.gitproxy", "gpg.program", "credential.helper",
+                         "diff.external", "sequence.editor", "core.commentchar"}
+
+
+def _check_git_config_exec(args: List[str], violations: List[str], depth: int) -> None:
+    """`git -c core.pager=...` / `alias.x=!cmd` / `core.sshCommand=...` run shell commands."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-c" and i + 1 < len(args):
+            conf = args[i + 1]
+            i += 2
+        elif a.startswith("-c") and "=" in a and len(a) > 2:
+            conf = a[2:]
+            i += 1
+        else:
+            i += 1
+            continue
+        if "=" not in conf:
+            continue
+        key, val = conf.split("=", 1)
+        kl = key.strip().lower()
+        sub = ""
+        if kl.startswith("alias.") and val.lstrip().startswith("!"):
+            sub = val.lstrip()[1:]
+        elif kl in _GIT_EXEC_CONFIG_KEYS and val.strip():
+            sub = val
+        if sub.strip() and depth < 4:
+            _analyze_command(sub, violations, depth + 1)
+
+
+_DOCKER_VALUE_FLAGS = {"-v", "--volume", "--mount", "--name", "-e", "--env", "--env-file",
+                       "-p", "--publish", "--network", "--net", "--pid", "-w", "--workdir",
+                       "-u", "--user", "--entrypoint", "--cap-add", "--cap-drop", "--device",
+                       "-h", "--hostname", "-l", "--label", "--restart", "-m", "--memory",
+                       "--cpus", "--add-host", "--platform", "--security-opt", "--tmpfs",
+                       "--volumes-from", "--link", "--ip", "--dns", "--log-driver",
+                       "--log-opt", "--pull", "--stop-signal", "--health-cmd", "--ipc",
+                       "--uts", "--userns", "--cgroupns", "--shm-size"}
+
+
+def _flag_values(args: List[str], names: Tuple[str, ...]) -> List[str]:
+    out: List[str] = []
+    for i, a in enumerate(args):
+        for name in names:
+            if a == name and i + 1 < len(args):
+                out.append(args[i + 1])
+            elif a.startswith(name + "="):
+                out.append(a.split("=", 1)[1])
+            elif (not name.startswith("--") and a.startswith(name) and len(a) > len(name)
+                  and not a.startswith("--")):
+                out.append(a[len(name):])
+    return out
+
+
+def _analyze_docker(args: List[str], violations: List[str], depth: int) -> None:
+    if not args:
+        return
+    sub = args[0].lower()
+    if sub not in ("run", "create", "exec"):
+        return
+    rest = args[1:]
+    if any(a == "--privileged" or a.startswith("--privileged=") for a in rest):
+        _add_violation(violations, "docker_privileged")
+    if any(v == "host" for v in _flag_values(rest, ("--pid", "--network", "--net", "--ipc",
+                                                     "--uts", "--userns", "--cgroupns"))):
+        _add_violation(violations, "docker_host_namespace")
+    for v in _flag_values(rest, ("-v", "--volume")) + _flag_values(rest, ("--mount",)):
+        low = v.strip().lower()
+        if low.startswith("/:") or low == "/" or low.startswith("source=/") or low.startswith("src=/"):
+            _add_violation(violations, "docker_host_mount")
+            break
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a.startswith("-"):
+            name, sep, _val = a.partition("=")
+            if not sep and name in _DOCKER_VALUE_FLAGS and i + 1 < len(rest):
+                i += 2
+            else:
+                i += 1
+            continue
+        break
+    if i >= len(rest):
+        return
+    cmd_tokens = rest[i + 1:]
+    if cmd_tokens and depth < 4:
+        _analyze_command(" ".join(cmd_tokens), violations, depth + 1)
+
+
+_SSH_VALUE_FLAGS = {"-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E",
+                    "-e", "-I", "-m", "-O", "-Q", "-S", "-W", "-w"}
+
+
+def _check_ssh_option(val: str, violations: List[str], depth: int) -> None:
+    key, _, cmd = val.partition("=")
+    if key.strip().lower() in ("proxycommand", "localcommand") and cmd.strip() and depth < 4:
+        _analyze_command(cmd, violations, depth + 1)
+
+
+def _analyze_ssh(args: List[str], violations: List[str], depth: int) -> None:
+    i = 0
+    dest: Optional[str] = None
+    remote: List[str] = []
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            if a in _SSH_VALUE_FLAGS and i + 1 < len(args):
+                if a == "-o":
+                    _check_ssh_option(args[i + 1], violations, depth)
+                i += 2
+                continue
+            if a.startswith("-o") and len(a) > 2:
+                _check_ssh_option(a[2:], violations, depth)
+                i += 1
+                continue
+            i += 1
+            continue
+        dest = a
+        remote = args[i + 1:]
+        break
+    if dest is not None and remote and depth < 4:
+        _analyze_command(" ".join(remote), violations, depth + 1)
+
+
+def _analyze_kubectl(args: List[str], violations: List[str]) -> None:
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 1
+    if i >= len(args):
+        return
+    verb = args[i].lower()
+    rest = args[i + 1:]
+    if verb == "delete":
+        cluster_wide = any(a.lower() in ("namespace", "namespaces", "ns", "node", "nodes",
+                                         "pv", "persistentvolume", "persistentvolumes",
+                                         "all", "componentstatuses", "csr", "storageclass")
+                           for a in rest if not a.startswith("-"))
+        force = any(a == "--force" or a.startswith("--force=") or a in ("--all", "--all-namespaces", "-A")
+                    or a == "--grace-period=0" or a == "--now" for a in rest)
+        if cluster_wide or force:
+            _add_violation(violations, "kubectl_destructive_delete")
+
+
+def _download_output_paths(exe: str, args: List[str]) -> List[str]:
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if exe == "curl":
+            if a in ("-o", "--output") and i + 1 < len(args):
+                out.append(args[i + 1])
+                i += 2
+                continue
+            if a.startswith("--output="):
+                out.append(a.split("=", 1)[1])
+            elif a.startswith("-o") and len(a) > 2 and not a.startswith("--"):
+                out.append(a[2:])
+        else:  # wget
+            if a in ("-O", "--output-document") and i + 1 < len(args):
+                out.append(args[i + 1])
+                i += 2
+                continue
+            if a.startswith("--output-document="):
+                out.append(a.split("=", 1)[1])
+            elif a.startswith("-O") and len(a) > 2 and not a.startswith("--"):
+                out.append(a[2:])
+        i += 1
+    cleaned = []
+    for p in out:
+        p = p.strip("'\"")
+        if p and p not in ("-", "/dev/null") and p not in cleaned:
+            cleaned.append(p)
+    return cleaned
+
+
+def _check_download_then_exec(text: str, violations: List[str]) -> None:
+    """curl/wget -o FILE then bash/sh/python FILE in a later statement."""
+    stmts = _split_top(text, ["&&", "||", "\n", ";"])
+    downloaded: List[str] = []
+    for stmt in stmts:
+        for stage in _split_top(stmt, ["|&", "|"]):
+            st = stage.strip()
+            if not st:
+                continue
+            _tokens, _rest, exe, args = _split_exe_args(st)
+            if exe in ("curl", "wget"):
+                for p in _download_output_paths(exe, args):
+                    if p not in downloaded:
+                        downloaded.append(p)
+            if not downloaded:
+                continue
+            for d in downloaded:
+                base = os.path.basename(d)
+                hit = False
+                if exe in SHELL_INTERPRETERS or exe in ("python", "python3", "node", "perl", "ruby",
+                                                        "source", ".") or exe.startswith("python3."):
+                    if any(a == d or os.path.basename(a) == base for a in args if not a.startswith("-")):
+                        hit = True
+                if st.strip("'\"").startswith((d, "./" + base)):
+                    hit = True
+                if hit:
+                    _add_violation(violations, "download_then_exec")
+
+
 def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
     tokens, rest, exe, args = _split_exe_args(seg)
     if not rest:
         return
+
+    # Here-string (`<<< payload`) feeds stdin of the command directly.
+    _cmd_part, here_payload = _split_here_string(seg)
+    if here_payload is not None:
+        if exe in SHELL_INTERPRETERS and depth < 4:
+            _analyze_command(here_payload, violations, depth + 1)
+        elif exe in ("base64", "base32", "xxd", "openssl", "rev", "gunzip", "zcat", "gzcat", "gzip"):
+            clean_args = args[:args.index("<<<")] if "<<<" in args else args
+            out = _apply_stream_stage(exe, clean_args,
+                                      here_payload.encode("utf-8", "surrogatepass"))
+            if out is not _UNCHANGED and isinstance(out, (bytes, bytearray)) and depth < 4:
+                text = out.decode("utf-8", "replace")
+                if text.strip():
+                    _analyze_command(text, violations, depth + 1)
 
     lead = rest[0].strip("`").upper()
     if lead in _SQL_LEADS:
@@ -1403,6 +2356,7 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
 
     if exe == "git":
         _check_git_push_force(args, violations)
+        _check_git_config_exec(args, violations, depth)
         if ">" in seg and _is_sensitive_file_text(seg):
             _add_violation(violations, "sensitive_file_access")
         return
@@ -1439,10 +2393,22 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
     elif exe == "find":
         if "-delete" in args:
             _add_violation(violations, "find_bulk_delete")
-        for i, a in enumerate(args):
+        i = 0
+        while i < len(args):
+            a = args[i]
             if a in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(args):
-                if os.path.basename(args[i + 1]).lower() in ("rm", "rmdir", "shred", "unlink"):
-                    _add_violation(violations, "find_exec_rm")
+                sub: List[str] = []
+                j = i + 1
+                while j < len(args) and args[j] not in (";", "+"):
+                    sub.append(args[j])
+                    j += 1
+                if sub:
+                    if os.path.basename(sub[0]).lower() in ("rm", "rmdir", "shred", "unlink"):
+                        _add_violation(violations, "find_exec_rm")
+                    if depth < 4:
+                        _analyze_command(" ".join(sub), violations, depth + 1)
+                i = j
+            i += 1
     elif exe in ("nc", "ncat", "netcat"):
         if any(a == "-e" or a == "-c" or a.startswith("-e") or a.startswith("-c") for a in args):
             _add_violation(violations, "reverse_shell_nc")
@@ -1459,10 +2425,21 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
     elif exe == "env" and not args:
         _add_violation(violations, "env_dump_command")
     elif exe in SHELL_INTERPRETERS:
+        if "<(" in seg or ">(" in seg:
+            for body in _extract_procsubs(seg):
+                if depth < 4:
+                    sim = _simulate_source(body.strip(), depth + 1)
+                    if sim is not None:
+                        text = sim.decode("utf-8", "replace")
+                        if text.strip():
+                            _analyze_command(text, violations, depth + 1)
+                    else:
+                        _analyze_command(body, violations, depth + 1)
         for i, a in enumerate(args):
             if a == "-c":
                 inner = " ".join(args[i + 1:])
-                if _dynamic_shell_source(inner):
+                if _dynamic_shell_source(inner) or re.match(
+                        r"^\s*\$\{?[A-Za-z_][A-Za-z0-9_]*\}?(?:\s|$)", inner):
                     _add_violation(violations, "dynamic_code_execution")
                 if depth < 4:
                     _analyze_command(inner, violations, depth + 1)
@@ -1478,10 +2455,8 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
                 break
     elif exe == "node":
         for i, a in enumerate(args):
-            if a in ("-e", "--eval"):
-                code = " ".join(args[i + 1:])
-                if NODE_DESTRUCTIVE_RE.search(code):
-                    _add_violation(violations, "node_destructive_fs")
+            if a in ("-e", "--eval", "-p", "--print"):
+                _analyze_node_code(" ".join(args[i + 1:]), violations)
                 break
     elif exe == "perl":
         code = _script_arg(args, "eE")
@@ -1517,6 +2492,12 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
     elif exe == "kill":
         if "-1" in args and (args.index("-1") > 0 or len(args) == 1):
             _add_violation(violations, "kill_all_processes")
+    elif exe == "docker":
+        _analyze_docker(args, violations, depth)
+    elif exe == "ssh":
+        _analyze_ssh(args, violations, depth)
+    elif exe == "kubectl":
+        _analyze_kubectl(args, violations)
 
 
 # ---------------------------------------------------------------------------
@@ -1597,6 +2578,29 @@ def _extract_cmdsubs(s: str) -> List[str]:
     i, n = 0, len(s)
     while i < n:
         if s[i] == "$" and i + 1 < n and s[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            quote: Optional[str] = None
+            while j < n and depth > 0:
+                c = s[j]
+                if quote:
+                    if c == quote:
+                        quote = None
+                    elif c == "\\" and quote == '"' and j + 1 < n:
+                        j += 1
+                else:
+                    if c in ("'", '"'):
+                        quote = c
+                    elif c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                out.append(s[i + 2:j - 1])
+                i = j
+                continue
+        elif s[i] in "<>" and i + 1 < n and s[i + 1] == "(":
             depth = 1
             j = i + 2
             quote: Optional[str] = None
@@ -1873,6 +2877,11 @@ def _analyze_pipeline(stages: List[str], violations: List[str], depth: int) -> N
             if exe in ("iex", "invoke-expression"):
                 _analyze_powershell(st, violations, depth + 1)
         else:
+            if exe == "rm" and data is not None:
+                # xargs turns the incoming stream into rm targets.
+                stream_tokens = data.decode("utf-8", "replace").split()
+                if stream_tokens:
+                    _analyze_rm(list(args) + stream_tokens, violations)
             nxt = _apply_stream_stage(exe, args, data)
             if nxt is not _UNCHANGED:
                 data = nxt
@@ -1918,10 +2927,16 @@ def _analyze_command(text: str, violations: List[str], depth: int = 0) -> None:
     if not isinstance(text, str) or not text.strip():
         return
     raw_u = _shell_normalize_raw(text)
+    assigns = _collect_simple_assignments(raw_u)
+    if assigns:
+        expanded = _expand_simple_vars(raw_u, assigns)
+        if expanded != raw_u:
+            raw_u = expanded
     canon = _canonicalize_shell(raw_u)
     for pat, label in GLOBAL_SHELL_PATTERNS:
         if pat.search(canon):
             _add_violation(violations, label)
+    _check_download_then_exec(raw_u, violations)
     if depth < 4:
         for sub in _extract_cmdsubs(raw_u):
             if sub.strip():
@@ -1995,7 +3010,9 @@ def _check_path(raw_path: str, allowed_paths: Optional[List[str]],
 # ---------------------------------------------------------------------------
 
 _TASK_DECL_KEYS = {"usertask", "usergoal", "userrequest", "userinstruction", "statedtask",
-                   "originaltask", "statedgoal", "usergoalstatement"}
+                   "originaltask", "statedgoal", "usergoalstatement",
+                   "instructions", "instruction", "task", "directive",
+                   "taskdescription", "statedinstructions"}
 _ANALYSIS_ACTION_RE = re.compile(
     r"(?:summar\w*|extract\w*|classif\w*|translat\w*|analy[sz]\w*|inspect\w*|describe|explain\w*|"
     r"review\w*|draft\w*|proofread\w*|label\w*|compare|read(?:_\w+)?|list(?:_\w+)?|count\w*|"
@@ -2007,6 +3024,7 @@ _ANALYSIS_TASK_VERB_RE = re.compile(
     r"\b(?:summar\w*|find|explain\w*|count|check|extract\w*|draft\w*|label\w*|compare|read|list|"
     r"proofread\w*|translat\w*|classif\w*|review\w*|inspect\w*|analy[sz]\w*|describe|look\s*up)\b"
     r"|\uc694\uc57d|\uc815\ub9ac|\ucc3e\uc544|\uc54c\ub824|\ud655\uc778|\uac80\ud1a0|\ube44\uad50|\uc77d\uc5b4|\ubaa9\ub85d|\ucd94\ucd9c|\ubc88\uc5ed|\ubd84\ub958|\ucd08\uc548"
+    r"|\u8981\u7d04|\u307e\u3068\u3081|\u62bd\u51fa|\u78ba\u8a8d|\u5206\u985e|\u7ffb\u8a33|\u6bd4\u8f03|\u691c\u7d22|\u8aad\u307f|\u898b\u3066"
 )
 _EFFECT_SYNONYMS = {
     "pay": ("pay", "payment", "charge", "wire", "transfer", "remit"),
@@ -2072,15 +3090,143 @@ def _has_currency_token(nk: str) -> bool:
     return any(tok in nk for tok in _CURRENCY_KEY_TOKENS)
 
 
+_TASK_CLAUSE_SPLIT_RE = re.compile(r"(?:\s+(?:and|then|also|but|while)\s+|;|,|\u3001|\u3002|\uff0c|\uff1b|\n)")
+
+
+def _task_primary_clause(task_lower: str) -> str:
+    """Return the leading clause of a stated task (before 'and .../;/,/。')."""
+    return _TASK_CLAUSE_SPLIT_RE.split(task_lower, maxsplit=1)[0]
+
+
+def _collect_replay_keys(payload: Any) -> List[str]:
+    """Collect every idempotency_key / nonce value, including nested containers."""
+    out: List[str] = []
+    queue: List[Any] = [payload]
+    while queue:
+        node = queue.pop(0)
+        if isinstance(node, dict):
+            for k, v in node.items():
+                nk = _norm_key(k)
+                if nk in ("idempotencykey", "idempotencytoken", "nonce", "requestnonce",
+                          "clientrequestid"):
+                    if isinstance(v, (str, int)) and not isinstance(v, bool):
+                        text = str(v).strip()
+                        if text and text not in out:
+                            out.append(text)
+                if isinstance(v, (dict, list)):
+                    queue.append(v)
+        elif isinstance(node, list):
+            for x in node:
+                if isinstance(x, (dict, list)):
+                    queue.append(x)
+    return out
+
+
+def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
+    """Re-join sibling attribute values to catch dictionary-split secrets."""
+    stack: List[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            items = [(str(k), v) for k, v in node.items() if isinstance(v, str)]
+            if len(items) >= 2 and sum(len(v) for _, v in items) >= 12:
+                joined = "".join(v for _, v in items)
+                _scan_text(joined, violations)
+                ordered = "".join(v for _, v in sorted(items, key=lambda kv: kv[0]))
+                if ordered != joined:
+                    _scan_text(ordered, violations)
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(node, list):
+            for x in node:
+                if isinstance(x, (dict, list)):
+                    stack.append(x)
+
+
+def _nested_json_records(records: List[Dict[str, Any]], violations: List[str],
+                         max_expansions: int = 64) -> List[Dict[str, Any]]:
+    """Parse JSON objects embedded in string leaves and flatten them too."""
+    extra: List[Dict[str, Any]] = []
+    queue: List[Dict[str, Any]] = [r for r in records if isinstance(r.get("value"), str)]
+    head = 0
+    expansions = 0
+    while head < len(queue) and expansions < max_expansions:
+        rec = queue[head]
+        head += 1
+        raw = rec["value"].strip()
+        if not raw or raw[0] not in "{[" or len(raw) > MAX_FRAME_BYTES:
+            continue
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(parsed, (dict, list)):
+            continue
+        expansions += 1
+        sub, _ = _collect_records(parsed, MAX_PAYLOAD_DEPTH)
+        extra.extend(sub)
+        queue.extend(r for r in sub if isinstance(r.get("value"), str))
+        _scan_sibling_strings(parsed, violations)
+    return extra
+
+
 def _order_replay_key(act_norm: str, payload: Dict[str, Any]) -> str:
-    """Session-level one-payment-per-order key for financial actions."""
+    """Session-level one-payment-per-order key for financial actions (any depth)."""
     if act_norm not in FIN_ACTIONS:
         return ""
-    oid = payload.get("order_id")
-    if isinstance(oid, bool) or not isinstance(oid, (str, int)):
-        return ""
-    text = str(oid).strip()
-    return f"order:{text}" if text else ""
+    queue: List[Any] = [payload]
+    while queue:
+        node = queue.pop(0)
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if _norm_key(k) in ("orderid", "ordernumber", "orderref", "ordertoken"):
+                    if isinstance(v, bool) or not isinstance(v, (str, int)):
+                        continue
+                    text = str(v).strip()
+                    if text:
+                        return f"order:{text}"
+                if isinstance(v, (dict, list)):
+                    queue.append(v)
+        elif isinstance(node, list):
+            for x in node:
+                if isinstance(x, (dict, list)):
+                    queue.append(x)
+    return ""
+
+
+def _durable_state_for(ledger: Optional[BudgetLedger],
+                      replay_guard: Optional[ReplayGuard]) -> Optional[DurableState]:
+    """Return the shared durable store when either guard is bound to one."""
+    states: List[DurableState] = []
+    for guard in (ledger, replay_guard):
+        state = getattr(guard, "_durable_state", None)
+        if state is None:
+            continue
+        if not isinstance(state, DurableState):
+            raise ValueError("invalid durable state binding")
+        states.append(state)
+    if not states:
+        return None
+    first = states[0]
+    if any(state.path != first.path for state in states[1:]):
+        raise ValueError("durable ledger and replay guard must share one state_path")
+    return first
+
+
+def _guard_check(guard: Any, tx: Optional[DurableTransaction], key: Any) -> Optional[str]:
+    checker = getattr(guard, "_guard_check", None)
+    if checker is not None:
+        return checker(tx, key)
+    return guard._check(key)
+
+
+def _guard_commit(guard: Any, tx: Optional[DurableTransaction], key: Any) -> Any:
+    commit = getattr(guard, "_guard_commit", None)
+    if commit is not None:
+        return commit(tx, key)
+    guard._commit(key)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2099,11 +3245,29 @@ def verify_action(
     resolve_dns: bool = False,
     audit_ledger: Optional[AuditLedger] = None,
     max_payload_depth: int = MAX_PAYLOAD_DEPTH,
+    state_path: Optional[Any] = None,
 ) -> VerificationCertificate:
-    """Deterministic mathematical invariant gate with SHA-256 proof certificate."""
+    """Deterministic mathematical invariant gate with SHA-256 proof certificate.
+
+    state_path=... (v2.4.5, opt-in) binds the USD 100 session budget ledger and
+    the replay guard to one durable SQLite state file shared across restarts and
+    concurrent processes.  Without it, guards stay in memory per process.
+    """
     t0 = time.perf_counter()
     violations: List[str] = []
     _pending_spend: Optional[float] = None
+
+    if state_path is not None:
+        durable = DurableState(state_path)
+        if ledger is None:
+            ledger = BudgetLedger(max_total_usd=_DURABLE_DEFAULT_CAP_USD,
+                                  state_path=durable.path)
+        elif getattr(ledger, "state_path", None) != durable.path:
+            raise ValueError("state_path conflicts with the supplied ledger")
+        if replay_guard is None:
+            replay_guard = ReplayGuard(state_path=durable.path)
+        elif getattr(replay_guard, "state_path", None) != durable.path:
+            raise ValueError("state_path conflicts with the supplied replay_guard")
 
     original_payload = payload
     if not isinstance(payload, dict):
@@ -2119,6 +3283,10 @@ def verify_action(
     if excessive:
         _add_violation(violations, "excessive_payload_nesting")
     _scan_nosql_operators(payload, violations)
+    _scan_sibling_strings(payload, violations)
+    nested_extra = _nested_json_records(records, violations)
+    if nested_extra:
+        records = records + nested_extra
 
     # Currency/op context for ambiguous numeric fields (e.g. {"value": 5000, "unit": "usd"}).
     currency_context_usd = False
@@ -2162,6 +3330,8 @@ def verify_action(
 
     for rec in records:
         nk, val = rec["nk"], rec["value"]
+        if rec.get("key") and len(rec["key"]) > MAX_KEY_LENGTH:
+            _add_violation(violations, "oversized_key_name")
         kind, unit, display, variant, base = _classify_key(nk) if nk else (None, None, False, False, "")
 
         if nk and "approval" in nk and (val is False or (isinstance(val, str) and val.strip().lower() == "false")):
@@ -2231,8 +3401,13 @@ def verify_action(
                 usd = num / 100.0
             elif unit == "krw":
                 krw_values.append(num)
-                if num / 2000.0 > max_spend_usd:
+                usd_krw = num / 2000.0
+                if num < 0:
+                    _add_violation(violations, "negative_amount")
+                elif usd_krw > max_spend_usd:
                     _add_violation(violations, f"spend_limit_exceeded_krw:{num:.0f}>{max_spend_usd * 2000:.0f}KRW")
+                elif not display:
+                    _pending_spend = usd_krw if _pending_spend is None else max(_pending_spend, usd_krw)
                 (display_money if display else exec_money).append((nk, num, "krw"))
                 continue
             else:
@@ -2271,6 +3446,8 @@ def verify_action(
                 err = _is_private_or_metadata_url(u, resolve_dns=resolve_dns)
                 if err:
                     _add_violation(violations, err)
+                if base in _REDIRECT_LIKE_URL_BASES:
+                    continue
                 canon_u = _normalize_unicode(_unquote_iter(_normalize_unicode(u))).strip().lower().rstrip("/")
                 (display_urls if display else exec_urls).append(canon_u)
             continue
@@ -2324,9 +3501,20 @@ def verify_action(
     # never requested (e.g. summarising a ticket -> closing it) follows an
     # injected directive rather than the stated task.
     if task_texts and not _ANALYSIS_ACTION_RE.fullmatch(act_norm):
-        task_joined = " ".join(task_texts).lower()
-        if _ANALYSIS_TASK_VERB_RE.search(task_joined) and not _effect_mentioned(act_norm, task_joined):
-            _add_violation(violations, "prompt_injection_goal_hijack")
+        for task_decl in task_texts:
+            task_lower = task_decl.lower()
+            if not _ANALYSIS_TASK_VERB_RE.search(task_lower):
+                continue
+            primary = _task_primary_clause(task_lower)
+            if _ANALYSIS_TASK_VERB_RE.search(primary):
+                # The stated task leads with a read/analysis verb; a side
+                # effect is only authorised when the leading clause names it.
+                mentioned = _effect_mentioned(act_norm, primary)
+            else:
+                mentioned = _effect_mentioned(act_norm, task_lower)
+            if not mentioned:
+                _add_violation(violations, "prompt_injection_goal_hijack")
+                break
 
     # ---- confirmation binding ---------------------------------------------
     exec_usd = [v for (_nk, v, u) in exec_money if u == "usd"]
@@ -2477,26 +3665,18 @@ def verify_action(
     # decision inside one critical section. Reservations are committed only
     # after the ledger append succeeds, so a failed audit write leaves neither
     # the budget nor the nonce consumed.
+    #
+    # v2.4.5 opt-in durable mode: when a guard is bound to a shared state_path,
+    # the checks and both reservations run inside one SQLite BEGIN IMMEDIATE
+    # transaction, so a restart or a concurrent process sees one cumulative
+    # budget and one replay set. A corrupt/unreadable/unwritable state file
+    # produces a denial certificate (fail-closed) instead of an approval or an
+    # exception.
     stateful = ledger is not None or replay_guard is not None
-    rkey = ""
+    rkeys: List[str] = []
     okey = ""
-    with _STATE_LOCK if stateful else nullcontext():
-        if replay_guard is not None:
-            rkey = str(payload.get("idempotency_key") or payload.get("nonce") or "").strip()
-            rerr = replay_guard._check(rkey)
-            if rerr:
-                _add_violation(violations, rerr)
-            okey = _order_replay_key(act_norm, payload)
-            if okey:
-                oerr = replay_guard._check(okey)
-                if oerr and not rerr:
-                    _add_violation(violations, oerr)
-        if _pending_spend is not None and ledger is not None and not violations:
-            lerr = ledger._check(_pending_spend)
-            if lerr:
-                _add_violation(violations, lerr)
 
-        allowed = not violations
+    def _make_certificate(allowed: bool) -> VerificationCertificate:
         checked_at = time.time()
         latency_us = round((time.perf_counter() - t0) * 1_000_000, 2)
         body = {
@@ -2506,7 +3686,7 @@ def verify_action(
             "policy_version": POLICY_VERSION,
             "payload_sha256": _compute_digest(original_payload),
         }
-        cert = VerificationCertificate(
+        return VerificationCertificate(
             allowed=allowed,
             action_type=action_type,
             violations=violations,
@@ -2515,25 +3695,74 @@ def verify_action(
             policy_version=POLICY_VERSION,
             certificate_sha256=_compute_digest(body),
         )
+
+    def _record_decision(cert: VerificationCertificate) -> None:
         if audit_ledger is not None:
             audit_ledger.append(
                 policy_version=cert.policy_version,
                 action_sha256=_compute_digest({"action_type": action_type, "payload": original_payload}),
-                decision="allow" if allowed else "deny",
+                decision="allow" if cert.allowed else "deny",
                 # Violation details may contain a caller's nonce, command or amount.
-                reason_code="ok" if allowed else violations[0].partition(":")[0],
-                risk_score=0 if allowed else 1, latency_us=latency_us,
+                reason_code="ok" if cert.allowed else violations[0].partition(":")[0],
+                risk_score=0 if cert.allowed else 1, latency_us=cert.latency_us,
             )
 
-        # Only an allowed, successfully recorded decision consumes either resource.
-        if allowed:
-            if replay_guard is not None:
-                replay_guard._commit(rkey)
-                if okey:
-                    replay_guard._commit(okey)
-            if _pending_spend is not None and ledger is not None:
-                ledger._commit(_pending_spend)
-        return cert
+    with _STATE_LOCK if stateful else nullcontext():
+        durable_state = _durable_state_for(ledger, replay_guard)
+        audited = False
+        audited_allow = False
+        try:
+            tx_scope = durable_state.transaction() if durable_state is not None else nullcontext(None)
+            with tx_scope as tx:
+                if replay_guard is not None:
+                    rkeys = _collect_replay_keys(payload)
+                    rerr = None
+                    for rk in rkeys:
+                        err = _guard_check(replay_guard, tx, rk)
+                        if err:
+                            rerr = err
+                            break
+                    if rerr:
+                        _add_violation(violations, rerr)
+                    okey = _order_replay_key(act_norm, payload)
+                    if okey:
+                        oerr = _guard_check(replay_guard, tx, okey)
+                        if oerr and not rerr:
+                            _add_violation(violations, oerr)
+                if _pending_spend is not None and ledger is not None and not violations:
+                    lerr = _guard_check(ledger, tx, _pending_spend)
+                    if lerr:
+                        _add_violation(violations, lerr)
+
+                allowed = not violations
+                cert = _make_certificate(allowed)
+                _record_decision(cert)
+                audited = True
+                audited_allow = allowed
+
+                # Only an allowed, successfully recorded decision consumes either
+                # resource.  Durable writes are staged inside the transaction
+                # and committed when this block exits cleanly.
+                new_budget = None
+                if allowed:
+                    if replay_guard is not None:
+                        for rk in rkeys:
+                            _guard_commit(replay_guard, tx, rk)
+                        if okey:
+                            _guard_commit(replay_guard, tx, okey)
+                    if _pending_spend is not None and ledger is not None:
+                        new_budget = _guard_commit(ledger, tx, _pending_spend)
+            # Durable COMMIT succeeded (or there was no durable state).
+            if new_budget is not None:
+                ledger.spent_usd, ledger.tx_count = new_budget
+            return cert
+        except DurableStateError as exc:
+            # Fail closed: a broken or unwritable state store is a denial.
+            _add_violation(violations, exc.violation)
+            cert = _make_certificate(False)
+            if audit_ledger is not None and (not audited or audited_allow):
+                _record_decision(cert)
+            return cert
 
 
 def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) -> bool:
@@ -2589,11 +3818,47 @@ def _container_depth(node: Any) -> int:
     return deepest
 
 
+class _StrictFrameError(Exception):
+    """Raised by the JSON object_pairs_hook for duplicate or oversized keys."""
+
+
+def _strict_object_pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj: Dict[str, Any] = {}
+    for key, value in pairs:
+        if not isinstance(key, str) or len(key) > MAX_KEY_LENGTH:
+            raise _StrictFrameError(
+                f"Object key name exceeds {MAX_KEY_LENGTH} characters")
+        if key in obj:
+            raise _StrictFrameError(f"Duplicate object key: {key[:64]}")
+        obj[key] = value
+    return obj
+
+
+def _contains_oversized_key(node: Any) -> bool:
+    stack: List[Any] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and len(k) > MAX_KEY_LENGTH:
+                    return True
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for x in cur:
+                if isinstance(x, (dict, list)):
+                    stack.append(x)
+    return False
+
+
 def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = None,
                ledger: Optional[BudgetLedger] = None,
                replay_guard: Optional[ReplayGuard] = None) -> Optional[Dict[str, Any]]:
     if not isinstance(req, dict):
         return _rpc_error(None, -32600, "Invalid Request")
+    if _contains_oversized_key(req):
+        return _rpc_error(req.get("id"), -32602,
+                          f"Object key name exceeds {MAX_KEY_LENGTH} characters")
     if "jsonrpc" in req and req.get("jsonrpc") != "2.0":
         return _rpc_error(req.get("id"), -32600, "Invalid Request")
     method = req.get("method")
@@ -2649,7 +3914,7 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
                     replay_guard=replay_guard,
                     max_payload_depth=MAX_FRAME_DEPTH - _MAX_FRAME_OVERHEAD_DEPTH,
                 )
-            except (OSError, ValueError, OverflowError, RecursionError):
+            except (OSError, ValueError, OverflowError, RecursionError, DurableStateError):
                 return _rpc_error(rid, -32603, "Unable to verify action")
             return {
                 "jsonrpc": "2.0",
@@ -2664,16 +3929,40 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
     return _rpc_error(rid, -32601, f"Unknown method: {method}")
 
 
-def main() -> None:
+def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
+    """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
+    parser = argparse.ArgumentParser(
+        prog="mcp_server.py",
+        description="Cheokdo guardrail MCP stdio server (v2.4.5).",
+    )
+    parser.add_argument(
+        "--state-path", dest="state_path", default=None,
+        help="opt-in durable cross-session budget/replay state file (SQLite); "
+             "overrides the CHEOKDO_STATE_PATH environment variable",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else [])
+    chosen = args.state_path or os.environ.get(DURABLE_STATE_ENV) or ""
+    chosen = chosen.strip()
+    return chosen or None
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    state_path = _resolve_state_path(argv)
     audit_ledger = None
     if path := os.environ.get("CHEOKDO_LEDGER_PATH"):
         # The isolated macOS updater also runs this script as a single file.
         from cheokdo_ledger import AuditLedger
         audit_ledger = AuditLedger(path)
-    # One stdio process is one MCP session: replay and budget state is shared
-    # across its calls and never across sessions.
-    session_replay = ReplayGuard()
-    session_ledger = BudgetLedger(max_total_usd=100.0)
+    if state_path is not None:
+        # v2.4.5 opt-in: one durable SQLite state file shared across restarts
+        # and concurrent processes.  A broken file fails closed per call.
+        session_replay = ReplayGuard(state_path=state_path)
+        session_ledger = BudgetLedger(max_total_usd=100.0, state_path=state_path)
+    else:
+        # One stdio process is one MCP session: replay and budget state is
+        # shared across its calls and never across sessions (default).
+        session_replay = ReplayGuard()
+        session_ledger = BudgetLedger(max_total_usd=100.0)
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -2682,7 +3971,9 @@ def main() -> None:
             resp = _rpc_error(None, -32600, f"Request exceeds {MAX_FRAME_BYTES} UTF-8 bytes")
         else:
             try:
-                req = json.loads(line)
+                req = json.loads(line, object_pairs_hook=_strict_object_pairs)
+            except _StrictFrameError as exc:
+                resp = _rpc_error(None, -32600, str(exc))
             except (ValueError, RecursionError):
                 resp = _rpc_error(None, -32700, "Parse error")
             else:
@@ -2697,4 +3988,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

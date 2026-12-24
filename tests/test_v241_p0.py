@@ -204,7 +204,7 @@ class NetworkSecretSqlShellTests(unittest.TestCase):
     def test_policy_version_and_certificate_integrity(self):
         payload = {"amount_usd": 19.99}
         cert = verify_action("payment", payload)
-        self.assertEqual(POLICY_VERSION, "cheokdo-mcp-v2.4.3")
+        self.assertEqual(POLICY_VERSION, "cheokdo-mcp-v2.4.4")
         self.assertEqual(cert.policy_version, POLICY_VERSION)
         self.assertTrue(verify_certificate_integrity(cert.to_dict(), payload))
 
