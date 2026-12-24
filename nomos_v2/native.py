@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import sys
 import threading
 import time
 import weakref
@@ -40,7 +41,8 @@ def _storage(handler, action, address, length):
 
 @lru_cache(maxsize=1)
 def _load():
-    path = Path(__file__).resolve().parents[1] / "native/target/release/libnomos_native.so"
+    name = "libnomos_native.dylib" if sys.platform == "darwin" else "libnomos_native.so"
+    path = Path(__file__).resolve().parents[1] / "native/target/release" / name
     lib = c.CDLL(str(path))
     lib.nomos_new.argtypes = [c.c_char_p, c.c_size_t]
     lib.nomos_new.restype = c.c_void_p
