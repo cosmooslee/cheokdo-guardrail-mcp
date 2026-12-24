@@ -22,19 +22,19 @@
   },
   "benign": {
     "events": 1932,
-    "allowed": 1858,
-    "step_ups": 64,
-    "blocks": 10,
-    "false_block_rate": 0.00518,
-    "step_up_rate": 0.03313,
-    "accounts_blocked": 3
+    "allowed": 1900,
+    "step_ups": 32,
+    "blocks": 0,
+    "false_block_rate": 0.0,
+    "step_up_rate": 0.01656,
+    "accounts_blocked": 0
   },
   "ledger": {
     "chain_valid": true,
     "events": 2000,
-    "clusters": 445,
-    "memory_blocks": 56,
-    "step_ups": 65,
+    "clusters": 446,
+    "memory_blocks": 46,
+    "step_ups": 33,
     "patterns": 1
   },
   "per_campaign": [

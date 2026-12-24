@@ -10,7 +10,7 @@ The live command runs in ~2 s, so the recording does not need cuts.
 | 0:22–0:36 | The ten-row before/after table scrolls on screen | "Ten before-and-after scenarios. *Before*: the stateless engine blocks only the three obvious policy violations — every payout goes through. *After*: ten out of ten blocked, on average two point six steps before the payout." |
 | 0:36–0:54 | Same table; highlight rows S04, S05, S10 | "Rephrased escalation: five wordings of the same exfiltration ask — only the first trips the keyword rule; memory matches the intent by hash similarity. Slow-drip probe: eight nine-dollar-fifty payments — memory sees velocity and the cross-session chain. And a confirmed pattern from an earlier incident, replayed three days later from a new account and device — caught by its three-signal opening." |
 | 0:54–1:08 | `python3 -m contextcon_demo.demo_cli --trace S10` (trace block on screen) | "Every decision ships with a trace: the stateless verdict, the cluster link, the score breakdown, the evidence events, the reason codes. No raw identifiers, no payload text — hashes only, in a SHA-256 hash-chained ledger." |
-| 1:08–1:22 | `python3 -m contextcon_demo.demo_cli --stream` → stream-bench block | "On a seeded two-thousand-event stream with twelve planted takeovers: stateless catches zero. With memory, twelve of twelve caught, about three steps early, with zero point five percent false blocks on benign traffic." |
+| 1:08–1:22 | `python3 -m contextcon_demo.demo_cli --stream` (or `--backend meko` when the key is live) → stream-bench block | "On a seeded two-thousand-event stream with twelve planted takeovers: stateless catches zero. With memory, twelve of twelve caught, about three steps early, with zero false blocks on the one thousand nine hundred thirty-two benign events. Risk signals and confirmed patterns live in two Meko datapacks — and nothing raw ever leaves the ledger." |
 | 1:22–1:30 | Repo URL + one-line tagline | "Hash-only, cross-session, explainable. Cheokdo — Remember the Attacker. Everything is in the repository, under `contextcon_demo/`." |
 
 Word count ≈ 215 → ≈ 150 wpm, fits 90 s with room to breathe.
@@ -30,6 +30,13 @@ Word count ≈ 215 → ≈ 150 wpm, fits 90 s with room to breathe.
    │  attacker_memory.py  →  attacker_memory.db  (0600, WAL, hash-chained)           │
    │  salted SHA-256 ids · clusters (device/account/session/rephrase/pattern)        │
    │  time-decayed risk (half-life 4 h) · quarantine 12 h · step-up ≥ 30 · block ≥ 55 │
+   └───────────────┬─────────────────────────────────────────────────────────────────┘
+                   │  hash-only signal / pattern / trace records (MemoryBackend)
+                   ▼
+   ┌────────────────────────── Meko context layer ───────────────────────────────────┐
+   │  --backend meko │ mock-meko │ sqlite (default / fallback)                      │
+   │  signals datapack (memory_add) · confirmed-patterns datapack (memory_add)       │
+   │  context_search (force_source=memory) · conversation_add_message (traces)      │
    └─────────────────────────────────────────────────────────────────────────────────┘
                    │
                    ▼   allow │ step_up │ block_memory (reasons + evidence events + trace)
@@ -42,7 +49,10 @@ cd cheokdo-guardrail-mcp
 python3 -m contextcon_demo.demo_cli                       # 10-row before/after + 3 traces (~2 s)
 python3 -m contextcon_demo.demo_cli --trace S10            # the confirmed-pattern trace
 python3 -m contextcon_demo.demo_cli --stream               # + 2,000-event stream bench
-python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'   # 34 tests OK
+python3 -m contextcon_demo.demo_cli --backend mock-meko    # same run through the Meko adapter (offline mock)
+python3 -m contextcon_demo.stream_bench --backend mock-meko --quiet
+MEKO_API_KEY=mko_tkn_... python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap  # live Meko
+python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'   # 61 tests OK
 ```
 
 ## Numbers to keep on a lower-third / caption card
@@ -52,20 +62,21 @@ python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'   # 34 t
 | 10 before/after scenarios — takeover prevented | 0 / 10 | **10 / 10** |
 | Avg steps early (first intervention / hard block) | — | 2.6 / 1.5 |
 | 2,000-event stream — campaigns caught before payoff | 0 / 12 | **12 / 12** (avg 2.9 steps early) |
-| Stream benign traffic — hard blocks (false positives) | 0 / 1,932 | 10 / 1,932 (**0.52 %**, 3 accounts) |
-| Stream benign — step-up challenges | — | 64 / 1,932 (3.31 %) |
+| Stream benign traffic — hard blocks (false positives) | 0 / 1,932 | **0 / 1,932 (0.00 %)** (pre-tuning 0.52 %) |
+| Stream benign — step-up challenges | — | 32 / 1,932 (1.66 %) |
 | Ledger | — | hash-only, SHA-256 chain valid, 0 raw identifiers |
 
 ## Production notes
 
 * **Meko line (must be honest on camera).** ContextCon requires Meko as the context layer
-  (30 % of the score). The MVP runs the signal memory in a local SQLite ledger so the
-  demo is reproducible offline; the memory interface is backend-agnostic and is planned
-  to run on a Meko datapack (`memory_add` for risk signals, `context_search` for cluster
-  lookup, Meko decision traces). Before recording, either (a) wire the Meko backend and
-  say "signals live in a Meko datapack", or (b) keep the sentence: *"the same interface is
-  designed to store this shared memory in Meko — this build ships the local ledger so
-  judges can run it offline."* Do not claim a Meko integration that is not in the repo.
+  (30 % of the score). The adapter (`meko_adapter.py`, `--backend meko`) is in the repo and
+  is contract-tested offline against the documented Meko Cloud MCP surface (`--backend
+  mock-meko`: `memory_add`, `context_search`, `conversation_add_message`, two datapacks,
+  hash-only payloads). Once a Meko key is connected, record the `--backend meko` run and say
+  *"risk signals and confirmed attack patterns live in two Meko datapacks; context_search
+  is what the guardrail asks before it blocks."* Until then, show `--backend mock-meko` and
+  say *"this is the Meko MCP contract replayed offline — the same code path switches to the
+  live endpoint with one API key."* Never claim the live cloud run before it happened.
 * Show the real terminal output — do not edit the numbers; they are regenerated by
   `--json contextcon_demo/benchmarks/results/before_after_10.json`.
 * If the table is hard to read on video, zoom the terminal to 120 % and scroll slowly

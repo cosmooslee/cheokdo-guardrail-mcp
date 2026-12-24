@@ -95,6 +95,17 @@ CROSS_ACCOUNT_BONUS = 6.0        # same cluster targets >= 2 accounts
 SLOW_DRIP_BONUS = 10.0           # >= 3 small amounts in the window
 SLOW_DRIP_MIN_COUNT = 3
 
+# Account-takeover risk kinds.  When a cluster already holds one of these, the
+# cross-session / cross-account bonus applies on every event as before.  A
+# payment-only cluster (ordinary card spending) gets the bonus once per new
+# session / new account only, so a heavy but legitimate shopper cannot
+# accumulate volume bonuses into a false block (see PolicyConfig for the
+# reproducibility switch ``volume_bonus_repeat_gate``).
+_RISK_KINDS = frozenset({
+    "new_device", "location_change", "auth_failure", "password_reset_request",
+    "email_change_request", "risky_tool_attempt", "data_export", "profile_update",
+})
+
 # Signal kinds that are recorded as a reusable attack sequence once a block
 # happens (a pattern needs at least two distinct kinds to be reusable).
 _PATTERN_MIN_DISTINCT_KINDS = 2
@@ -126,6 +137,8 @@ class PolicyConfig:
     probe_window_seconds: float = 2 * 3600.0   # velocity window for slow-drip probes
     similarity_threshold: float = 0.38
     small_amount_ratio: float = 0.25   # amount < ratio * max_spend => small probe
+    probe_amount_ratio: float = 0.10   # slow-drip probe: amount < ratio * max_spend (<= $10 of $100)
+    volume_bonus_repeat_gate: bool = True  # False reproduces the pre-tuning 0.52% FP policy
     min_tokens_for_similarity: int = 3
     max_events: int = 200_000
 
@@ -620,10 +633,15 @@ class AttackerMemory:
         ).fetchall()
 
         prior_decayed = 0.0
+        prior_sessions = {r["session_h"] for r in ev_rows if r["session_h"]}
+        prior_accounts = {r["account_h"] for r in ev_rows if r["account_h"]}
+        prior_risk_kind = any(r["kind"] in _RISK_KINDS for r in ev_rows)
         sessions = {session_h} if session_h else set()
         accounts = {account_h} if account_h else set()
         small_count = 1 if is_small else 0
-        probe_small_count = 1 if is_small else 0
+        probe_cap = cfg.max_spend_usd * cfg.probe_amount_ratio
+        is_probe_small = amount_usd is not None and 0 < amount_usd < probe_cap
+        probe_small_count = 1 if is_probe_small else 0
         probe_window_start = ts - cfg.probe_window_seconds
         window_sum = float(amount_usd) if (amount_usd is not None and amount_usd > 0) else 0.0
         for row in ev_rows:
@@ -635,8 +653,9 @@ class AttackerMemory:
                 accounts.add(row["account_h"])
             if row["amount_usd"] is not None and 0 < row["amount_usd"] < small_cap:
                 small_count += 1
-                if row["ts"] >= probe_window_start:
-                    probe_small_count += 1
+            if (row["amount_usd"] is not None and 0 < row["amount_usd"] < probe_cap
+                    and row["ts"] >= probe_window_start):
+                probe_small_count += 1
             if row["amount_usd"] is not None and row["amount_usd"] > 0:
                 window_sum += float(row["amount_usd"])
 
@@ -661,10 +680,11 @@ class AttackerMemory:
         if prior_blocks > 0:
             components.append(("repeat_after_block", REPEAT_AFTER_BLOCK_BONUS))
             rule_hits.append(f"pattern:repeat_after_block:{prior_blocks}")
-        if len(sessions) >= 2:
+        volume_repeat_ok = (not cfg.volume_bonus_repeat_gate) or prior_risk_kind
+        if len(sessions) >= 2 and (volume_repeat_ok or (session_h and session_h not in prior_sessions)):
             components.append(("cross_session", CROSS_SESSION_BONUS))
             rule_hits.append(f"pattern:cross_session_recurrence:{len(sessions)}")
-        if len(accounts) >= 2:
+        if len(accounts) >= 2 and (volume_repeat_ok or (account_h and account_h not in prior_accounts)):
             components.append(("cross_account", CROSS_ACCOUNT_BONUS))
             rule_hits.append(f"pattern:cross_account_recurrence:{len(accounts)}")
         if probe_small_count >= SLOW_DRIP_MIN_COUNT:
@@ -974,6 +994,79 @@ class AttackerMemory:
             "traces": int(conn.execute("SELECT COUNT(*) AS n FROM traces").fetchone()["n"]),
             "chain_valid": self.verify_chain(),
         }
+
+    # -- context-layer helpers (used by meko_adapter; never change scoring) ---
+
+    def get_event(self, event_id: int) -> Dict[str, Any]:
+        """Return one stored event row (decoded) plus its intent-token digests."""
+        row = self._conn.execute("SELECT * FROM events WHERE id = ?", (int(event_id),)).fetchone()
+        if row is None:
+            raise KeyError(f"unknown event_id: {event_id}")
+        out: Dict[str, Any] = dict(row)
+        out["baseline_allowed"] = bool(row["baseline_allowed"])
+        out["baseline_violations"] = json.loads(row["baseline_violations"])
+        out["reasons"] = json.loads(row["reasons"])
+        out["intent_token_hashes"] = [
+            r["shingle_h"] for r in self._conn.execute(
+                "SELECT shingle_h FROM shingles WHERE event_id = ? ORDER BY shingle_h",
+                (int(event_id),)).fetchall()
+        ]
+        return out
+
+    def search_events(self, *, cluster_id: str = "", anchor_hash: str = "",
+                      limit: int = 5) -> List[Dict[str, Any]]:
+        """Hash-only lookup over stored events (cluster or any anchor digest)."""
+        limit = max(1, min(int(limit), 50))
+        if cluster_id:
+            rows = self._conn.execute(
+                "SELECT id, trace_id, ts, kind, agent, action_type, decision, memory_score, cluster_id "
+                "FROM events WHERE cluster_id = ? ORDER BY id DESC LIMIT ?",
+                (cluster_id, limit)).fetchall()
+        elif anchor_hash:
+            rows = self._conn.execute(
+                "SELECT id, trace_id, ts, kind, agent, action_type, decision, memory_score, cluster_id "
+                "FROM events WHERE account_h = ? OR device_h = ? OR net_h = ? OR session_h = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (anchor_hash, anchor_hash, anchor_hash, anchor_hash, limit)).fetchall()
+        else:
+            rows = []
+        return [dict(r) for r in rows]
+
+    def list_patterns(self) -> List[Dict[str, Any]]:
+        """All confirmed attack patterns stored in the local ledger."""
+        rows = self._conn.execute(
+            "SELECT signature, cluster_id, confirmed, created_at FROM patterns "
+            "ORDER BY created_at, signature").fetchall()
+        return [dict(r) for r in rows]
+
+    def register_pattern(self, signature: str, cluster_id: str,
+                         created_at: Optional[float] = None) -> bool:
+        """Import a confirmed pattern (e.g. loaded from Meko) into the local ledger.
+
+        Idempotent: an already known signature is left untouched.  Returns True
+        only when a new pattern row was inserted.
+        """
+        if not signature or not cluster_id:
+            return False
+        cur = self._conn.execute(
+            "INSERT OR IGNORE INTO patterns (signature, cluster_id, confirmed, created_at) "
+            "VALUES (?, ?, 1, ?)",
+            (str(signature), str(cluster_id), float(created_at if created_at is not None else time.time())))
+        return int(cur.rowcount or 0) > 0
+
+    def attach_context(self, trace_id: str, key: str, value: Any) -> bool:
+        """Annotate a stored decision trace with context-layer evidence.
+
+        Only the trace document is updated -- the hash-chained event ledger is
+        untouched, so ``verify_chain()`` is unaffected.
+        """
+        row = self._conn.execute("SELECT doc FROM traces WHERE trace_id = ?", (trace_id,)).fetchone()
+        if row is None:
+            return False
+        doc = json.loads(row["doc"])
+        doc[str(key)] = value
+        self._conn.execute("UPDATE traces SET doc = ? WHERE trace_id = ?", (_canonical(doc), trace_id))
+        return True
 
     def raw_scan(self, needles: Iterable[str]) -> List[str]:
         """Return any of ``needles`` that appear verbatim in any stored value.

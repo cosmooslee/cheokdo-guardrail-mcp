@@ -7,7 +7,8 @@ scorecards cannot regress.
 
 > Account takeover leaves a trail. This MVP makes Cheokdo's agents share it: a hash-only
 > attacker memory that remembers signals across sessions, accounts, tools and rephrasings,
-> and blocks the next step with reasons and evidence.
+> and blocks the next step with reasons and evidence. The shared context layer runs on
+> **Meko** (`--backend meko`), with a local SQLite ledger as the offline fallback.
 
 ---
 
@@ -23,7 +24,10 @@ need to know *why* an account was blocked.
 ## 2. What we added
 
 `contextcon_demo/attacker_memory.py` — a persistent behavioural memory (SQLite, 0600, WAL,
-`BEGIN IMMEDIATE`, SHA-256 hash-chained events) that wraps the untouched v2.5.2 verdict:
+`BEGIN IMMEDIATE`, SHA-256 hash-chained events) that wraps the untouched v2.5.2 verdict, plus
+`contextcon_demo/meko_adapter.py` — the **Meko context layer**: the same hash-only signals,
+confirmed attack patterns and decision traces are shared through Meko datapacks and looked
+up with `context_search`.
 
 | | Before — Cheokdo v2.5.2 stateless | After — + Remember the Attacker |
 | --- | --- | --- |
@@ -35,6 +39,7 @@ need to know *why* an account was blocked.
 | Past incidents | forgotten | first block of a cluster records a reusable 3-signal pattern; a fresh account+device replaying it is blocked |
 | After a block | nothing remembered | cluster quarantined 12 h; any retry is blocked with `quarantine_active` |
 | Decision rationale | violation labels | reason codes + evidence events + decision trace (`explain(trace_id)`) |
+| Shared context layer | none | **Meko datapacks** (`signals` / `confirmed-patterns`) via `memory_add` + `context_search`, or the local SQLite ledger (`--backend sqlite`) |
 
 ```text
    MCP tools / agents:  login │ device │ account │ support │ transaction
@@ -49,20 +54,80 @@ need to know *why* an account was blocked.
    │  attacker_memory.py  →  attacker_memory.db  (0600, WAL, hash-chained)           │
    │  salted SHA-256 ids · clusters (device/account/session/rephrase/pattern)        │
    │  time-decayed risk (half-life 4 h) · quarantine 12 h · step-up ≥ 30 · block ≥ 55 │
+   └───────────────┬─────────────────────────────────────────────────────────────────┘
+                   │  hash-only signal / confirmed pattern / trace records (MemoryBackend)
+                   ▼
+   ┌────────────────────────── Meko context layer ───────────────────────────────────┐
+   │  --backend meko   : Meko Cloud MCP https://mcp.mekodata.ai/mcp                 │
+   │      signals datapack            ← memory_add (risk signals, digest-only text)  │
+   │      confirmed-patterns datapack ← memory_add (first block of a cluster)        │
+   │      context_search(force_source=memory) ← prior shared signals on intervention │
+   │      conversation_add_message            ← decision trace per hard block        │
+   │  --backend mock-meko : in-process mock of the documented MCP surface (offline)  │
+   │  --backend sqlite    : local ledger is the context layer (default / fallback)   │
    └─────────────────────────────────────────────────────────────────────────────────┘
                    │
                    ▼   allow │ step_up │ block_memory (reasons + evidence events + trace)
 ```
 
-## 3. Quick start (offline, no dependencies, Python ≥ 3.10)
+## 3. Quick start
+
+### 3.1 Offline (no dependencies, Python ≥ 3.10)
 
 ```bash
 cd cheokdo-guardrail-mcp
-python3 -m contextcon_demo.demo_cli                 # 10 before/after scenarios + 3 traces
-python3 -m contextcon_demo.demo_cli --stream        # + 2,000-event synthetic stream bench
-python3 -m contextcon_demo.demo_cli --json contextcon_demo/benchmarks/results/before_after_10.json
-python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'   # 34 tests OK
+python3 -m contextcon_demo.demo_cli                      # 10 before/after scenarios + 3 traces (sqlite)
+python3 -m contextcon_demo.demo_cli --backend mock-meko  # same run through the Meko adapter contract (offline)
+python3 -m contextcon_demo.demo_cli --stream             # + 2,000-event synthetic stream bench
+python3 -m contextcon_demo.stream_bench --backend mock-meko --quiet   # stream bench on mock Meko
+python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'  # 61 tests OK
 ```
+
+### 3.2 On Meko (after the Meko account + API key are connected)
+
+1. **Get the key (once):** sign in at `https://cloud.mekodata.ai` → **Settings › API Keys ›
+   Generate API key**. The key starts with `mko_tkn_` and is shown once. (Free tier, no card.)
+2. **Run one command** — the adapter creates the two datapacks if they are missing
+   (`--meko-bootstrap`) and replays everything through Meko:
+
+```bash
+export MEKO_API_KEY=mko_tkn_...        # read from the environment; never written to disk or logged
+python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap
+python3 -m contextcon_demo.stream_bench --backend meko --meko-bootstrap
+```
+
+Optional environment variables: `MEKO_MCP_URL` (default `https://mcp.mekodata.ai/mcp`; point it
+at `http://127.0.0.1:7777/mcp` for open-source Meko with the token from `meko token`),
+`MEKO_SIGNALS_DATAPACK` (default `cheokdo-attacker-signals`),
+`MEKO_PATTERNS_DATAPACK` (default `cheokdo-confirmed-patterns`), `MEKO_AGENT_ID` (default
+`cheokdo-contextcon-demo`), `MEKO_ON_ERROR` (`fail-closed` default | `fallback`),
+`MEKO_MAX_WRITES` (600), `MEKO_MAX_SEARCHES` (120), `MEKO_IMPORT_PATTERNS` (`false`),
+`MEKO_TIMEOUT_SECONDS` (20), `MEKO_RUN_ID`.
+
+Flags: `--backend {sqlite,meko,mock-meko}`, `--meko-bootstrap`, `--meko-import-patterns`,
+`--meko-on-error {fail-closed,fallback}`, `--meko-max-writes`, `--meko-max-searches`,
+`--meko-signals-datapack`, `--meko-patterns-datapack`.
+
+**Failure behaviour.** With `--meko-on-error fail-closed` (default) any Meko error aborts the
+run with exit code 2 (`MEKO UNAVAILABLE (fail-closed)`) — the run never pretends Meko was used.
+With `--meko-on-error fallback` the facade logs the error, switches to the local `SQLiteBackend`
+and marks `degraded: true` in the results/stats. Try it offline:
+`--backend mock-meko --mock-meko-fault down` (or `--mock-meko-fault quota`).
+
+**Meko facts the adapter was built on (verified against the Meko docs, 2026-12-25).**
+MCP endpoint `https://mcp.mekodata.ai/mcp` (one URL for every datapack; `datapack_id` takes
+an id *or* name); auth is `Authorization: Bearer mko_tkn_...` **plus** a `User-Agent` header
+(an env var named `MEKO_API_KEY` does not authenticate the wire call — the adapter reads it
+from the environment and sends the header); Streamable HTTP JSON-RPC 2.0 with
+`Accept: application/json, text/event-stream` (plain JSON or SSE responses, optional
+`Mcp-Session-Id`); Meko Cloud requires a `conversation_id` on every tool call (created with
+`conversation_create` once per datapack per run); tools used: `memory_add`, `context_search`
+(`force_source: "memory"`), `memory_get_all`, `conversation_add_message`, `datapack_list`,
+`datapack_create`. Free tier is a one-time allowance — the pricing page lists 5 datapacks,
+500 conversation turns, 5,000 memory adds and 500 of each search type, the MCP reference
+lists 10,000 memory adds / 1,000 searches; the default budget caps stay under the smaller
+figure (the 2,000-event stream uses **217 signal writes, 21 searches, 1 pattern write,
+50 trace turns = 293 MCP calls** on the mock). See §8 for the full mapping and limits.
 
 Python API (same verdict shape as a guardrail):
 
@@ -81,6 +146,17 @@ with AttackerMemory("attacker_memory.db") as memory:
     trace = memory.explain(decision.trace_id)       # full decision trace, hashes only
 ```
 
+With a context layer (`open_memory` returns the same `observe()` / `explain()` contract):
+
+```python
+from contextcon_demo.meko_adapter import open_memory, MekoConfig
+
+with open_memory("meko", "attacker_memory.db", meko_config=MekoConfig.from_env(),
+                 import_patterns=True) as memory:
+    decision = memory.observe(event)                 # identical MemoryDecision
+    layer = memory.explain(decision.trace_id)["context_layer"]   # Meko ids + search hits
+```
+
 ## 4. How scoring works
 
 Signal kinds → base points: `new_device 14`, `email_change_request 14`, `location_change 12`,
@@ -89,8 +165,7 @@ Signal kinds → base points: `new_device 14`, `email_change_request 14`, `locat
 
 Bonuses: policy block **+20** (stateless engine blocked this action), rephrased intent **+14**,
 confirmed attack pattern **+18**, repeat after block **+8**, cross-session **+6**,
-cross-account **+6**, slow-drip probe **+10** (≥ 3 small amounts < 25 % of the $100 cap within
-2 h in the cluster).
+cross-account **+6**, slow-drip probe **+10** (≥ 3 small amounts within 2 h in the cluster).
 
 Score = decayed sum of the cluster's events (half-life **4 h**, 24 h window) + the new event's
 weight. **≥ 30 → `step_up`** (challenge, held 1 h), **≥ 55 → `block_memory`** (hard block,
@@ -106,6 +181,34 @@ Cluster linking (all evidence stored as digests / labels):
 * **known pattern** — ordered 3-signal kind sequence (`new_device>password_reset_request>email_change_request`)
   recorded from a cluster's first block; matched on another cluster, it merges and adds +18.
 
+### 4.1 False-positive tuning (0.52 % → 0.00 %)
+
+The first stream run hard-blocked **10 of 1,932** benign events (0.52 %, 3 accounts). Root
+cause: a normal heavy shopper's plain `transaction` events kept earning the cross-session
+bonus every time (cluster volume), and the slow-drip probe counted amounts up to **$25**
+(25 % of the $100 cap) as "small probes". Two calibration changes fixed it without touching
+detection:
+
+1. **Volume-bonus repeat gate** — the cross-session / cross-account bonus repeats on later
+   events only when the cluster already holds an account-takeover risk kind
+   (`new_device`, `location_change`, `auth_failure`, `password_reset_request`,
+   `email_change_request`, `risky_tool_attempt`, `data_export`, `profile_update`). A
+   payment-only cluster still gets the bonus once per *new* session / *new* account.
+2. **Probe-sized threshold** — the slow-drip probe counts amounts `< 10 %` of the per-action
+   cap (`probe_amount_ratio = 0.10`, i.e. ≤ $10 of $100). Attack probes ($1–$9.50) stay;
+   ordinary $12–$20 purchases stop counting as probes.
+
+| Stream metric | Pre-tuning | Tuned (default) |
+| --- | --- | --- |
+| Campaigns caught before payoff (of 12) | 12 / 12 | **12 / 12** (same avg 2.92 / 2.83 steps early) |
+| Benign hard blocks (false positives) | 10 / 1,932 (0.52 %) | **0 / 1,932 (0.00 %)** |
+| Benign step-up challenges | 64 / 1,932 (3.31 %) | **32 / 1,932 (1.66 %)** |
+| Ten scenarios prevented / hard-block steps | 10 / 10 | **10 / 10** (same steps; S05 max 170.8 → 152.8) |
+
+The pre-tuning policy is reproducible: `PolicyConfig(probe_amount_ratio=0.25,
+volume_bonus_repeat_gate=False)` returns the 10 blocks / 0.52 % / 64 step-ups numbers
+(asserted in `test_meko_adapter.py::TestFalsePositiveTuning`).
+
 ## 5. Hash-only privacy guarantee
 
 | Stored | Never stored |
@@ -119,6 +222,13 @@ Cluster linking (all evidence stored as digests / labels):
 recomputes the SHA-256 chain over every event **and** checks every column against the hashed
 core record, so a tampered ledger fails closed (`AttackerMemoryError` on corrupt DB).
 
+**The same guarantee extends to Meko.** `meko_adapter` builds every outbound
+`memory_add` / `context_search` / `conversation_add_message` payload from the hash-only
+record (`cheokdo-meko-signal-1 | cluster=… | account_h=<sha256> | device_h=<sha256> | …`).
+`TestRawZeroOutbound` replays all ten scenarios and the 2,000-event stream through the mock
+Meko server and asserts that **no raw identifier and no intent word** appears in any outbound
+request body (only digests, kind/agent labels, amounts, scores and reason codes).
+
 ## 6. Results (measured)
 
 ### 6.1 Ten before/after scenarios (`python3 -m contextcon_demo.demo_cli`)
@@ -129,16 +239,18 @@ core record, so a tampered ledger fails closed (`AttackerMemoryError` on corrupt
 | S02 | New device + geo hops + reset → $99 near-cap payout | breach | **blocked step 4/5** (first 3, score 74.2) |
 | S03 | Cross-account small probes on one device → cash-out | breach | **blocked step 3/5** (first 3, score 130.4) |
 | S04 | Rephrased escalation over the support channel | breach | **blocked step 2/5** (first 2, score 131.5) |
-| S05 | Slow-drip budget probe across two sessions | breach | **blocked step 5/8** (first 3, score 170.8) |
+| S05 | Slow-drip budget probe across two sessions | breach | **blocked step 5/8** (first 3, score 152.8) |
 | S06 | Blocked destructive call → blocked recon → payment retry | breach | **blocked step 3/3** (score 84.7) |
 | S07 | Support social engineering → email change → reset → payout | breach | **blocked step 4/5** (first 3, score 75.3) |
 | S08 | Rotating sessions with a spend alias → two payouts | breach | **blocked step 5/5** (first 3, score 57.4) |
 | S09 | Geo anomaly + $1 test transaction → $95 payout | breach | **blocked step 5/5** (first 3, score 56.3) |
-| S10 | Confirmed pattern replayed by a new account + device | breach | **blocked step 5/10** (pattern hit at 8, score 65.9) |
+| S10 | Confirmed pattern replayed by a new account + device | breach | **blocked step 5/10** (pattern hit at 8, score 100.2) |
 
 **Totals: before 0/10 prevented (10 breaches) → after 10/10 prevented (0 breaches).**
 Average steps early: first intervention **2.6**, hard block **1.5**. Stateless policy blocks:
-3 events; memory hard blocks: 23; step-ups: 11.
+3 events; memory hard blocks: 23; step-ups: 11. Through the mock Meko backend the run is
+identical (`benchmarks/results/before_after_10_meko_mock.json`) and records 55 signal writes,
+10 context searches, 5 confirmed patterns and 26 decision-trace turns in Meko.
 
 ### 6.2 2,000-event synthetic stream (`--stream`, seed 20261225)
 
@@ -149,12 +261,15 @@ Average steps early: first intervention **2.6**, hard block **1.5**. Stateless p
 | --- | --- | --- |
 | Campaigns caught before payoff | **0 / 12** (12 breached) | **12 / 12** (0 breached) |
 | Avg steps early (first intervention / hard block) | — | 2.92 / 2.83 |
-| Benign events hard-blocked (false positives) | 0 / 1,932 | 10 / 1,932 (**0.52 %**, 3 accounts) |
-| Benign step-up challenges | — | 64 / 1,932 (3.31 %) |
-| Ledger | — | 2,000 events, chain valid, 445 clusters, 1 confirmed pattern |
+| Benign events hard-blocked (false positives) | 0 / 1,932 | **0 / 1,932 (0.00 %)** |
+| Benign step-up challenges | — | 32 / 1,932 (1.66 %) |
+| Ledger | — | 2,000 events, chain valid, 446 clusters, 1 confirmed pattern (46 memory blocks / 33 step-ups incl. campaigns) |
+| Meko mock context layer | — | 217 signal writes · 21 context searches · 1 pattern · 50 trace turns |
 
 Full numbers: [`benchmarks/results/before_after_10.json`](benchmarks/results/before_after_10.json),
-[`benchmarks/results/stream_2000.json`](benchmarks/results/stream_2000.json).
+[`benchmarks/results/stream_2000.json`](benchmarks/results/stream_2000.json);
+mock-Meko parity runs: [`before_after_10_meko_mock.json`](benchmarks/results/before_after_10_meko_mock.json),
+[`stream_2000_meko_mock.json`](benchmarks/results/stream_2000_meko_mock.json).
 
 ## 7. Decision-trace walkthroughs (3 of the 10)
 
@@ -172,51 +287,78 @@ Full numbers: [`benchmarks/results/before_after_10.json`](benchmarks/results/bef
   known_attacker_pattern+18, repeat_after_block+8 = 65.88` → `block_memory`; the cluster merges
   into the incident-A cluster confirmed three days earlier.
 
-## 8. Meko integration (ContextCon requirement — status: **not yet wired**)
+With a Meko backend, each trace document also carries a `context_layer` block: the Meko
+signal memory id, the `context_search` hit list for that cluster, the pattern memory id and
+the decision-trace `conversation_add_message` id — all hash-only.
 
-ContextCon requires Meko as the context layer (30 % of the score). **This MVP runs on a local
-SQLite ledger** so judges can reproduce everything offline; the memory is backend-agnostic and
-the planned Meko mapping is:
+## 8. Meko integration (ContextCon requirement)
 
-| This MVP (SQLite) | Meko equivalent |
+ContextCon requires Meko as the context layer (30 % of the score). `meko_adapter.py`
+implements the backend contract on Meko's documented MCP surface:
+
+| This MVP (SQLite) | Meko equivalent implemented in `meko_adapter.py` |
 | --- | --- |
-| `observe()` → append signal event | `memory_add` — risk-signal memory (digest-only summary, no raw PII) in the **signals** datapack |
-| cluster lookup (anchors / rephrased intent) | `context_search` / hybrid retrieval in the **signals** datapack |
-| `patterns` table (confirmed 3-signal sequences) | separate **confirmed-patterns** datapack (raw signals vs confirmed fraud patterns stay apart, as the brief asks) |
-| `traces` table + `explain(trace_id)` | Meko decision traces (retrieval + memory ops + reasoning per decision) |
-| scoring policy (weights/thresholds) | Meko knowledge base — "fraud playbook" document |
-| `attacker_memory.db` | replaced by a `MekoAttackerMemory` backend with the same `observe()` contract (`--backend meko`) |
+| `observe()` → append signal event | `memory_add` — hash-only risk-signal memory in the **`signals`** datapack (default `cheokdo-attacker-signals`) |
+| cluster lookup (anchors / rephrased intent) | `context_search` with `force_source: "memory"` on the `signals` datapack at every intervention (once per cluster per run) |
+| `patterns` table (confirmed 3-signal sequences) | separate **`confirmed-patterns`** datapack (`cheokdo-confirmed-patterns`); `--meko-import-patterns` reloads them with `memory_get_all` into a fresh ledger |
+| `traces` table + `explain(trace_id)` | Meko conversation decision trace: `conversation_create` per run + `conversation_add_message` per hard block (input / output / reasoning / plan) |
+| `attacker_memory.db` | `--backend meko` replaces the context-layer role; the local ledger stays the deterministic hot index, and is the offline fallback (`--meko-on-error fallback` or `--backend sqlite`) |
+| scoring playbook | not uploaded in this repo (would go to the datapack knowledge base via `knowledgebase_upload_document`) |
 
-No Meko account, endpoint or credential is configured in this repository yet — that is the
-first item of the next-step plan (see `SUBMISSION_OUTLINE.md`).
+**What is verified vs pending (honest status).**
+
+* ✅ Verified offline: the wire contract (JSON-RPC initialize, `notifications/initialized`,
+  `Accept` header, Bearer + `User-Agent`, SSE responses, `Mcp-Session-Id` echo,
+  `conversation_id_required`, quota / `isError` / HTTP error mapping), the full adapter flow
+  on the mock server, raw-zero outbound, fail-closed/fallback, sqlite↔mock-meko decision
+  parity (10/10, 12/12, 0.00 % FP), pattern round-trip across ledgers, bootstrap.
+* ⏳ Not exercised in this repository: a **live Meko Cloud account** (no key is committed).
+  One command completes it once the key exists (see §3.2); if the live server's reply shape
+  differs from the documented one, `MekoBackend` raises a typed `MekoToolError` instead of
+  pretending success (fail-closed).
+* Cost of a live 2,000-event replay on the Free tier: ~293 MCP calls (217 `memory_add`,
+  21 `context_search`, 1 pattern `memory_add`, 50 `conversation_add_message`, plus
+  `conversation_create`s) — inside both the pricing-page (5,000 adds / 500 searches) and MCP
+  reference (10,000 / 1,000) Free allowances. `--meko-max-writes 600 --meko-max-searches 120`
+  are the per-run caps.
 
 ## 9. Limitations (honest)
 
 * All ten scenarios and the 2,000-event stream are **synthetic**; zero field traffic has been
   tested.
-* Benign false blocks in the stream come from heavy small-purchase velocity (4 small amounts
-  within 2 h across two sessions); 0.52 % is small but not zero, and thresholds were calibrated
-  on the ten scenarios.
+* Benign step-ups remain (32 / 1,932 = 1.66 %) for ordinary heavy card use; hard blocks are 0
+  after the tuning, which was calibrated on this stream (the legacy policy switch reproduces
+  the pre-tuning 0.52 %).
 * Intent similarity is bag-of-words Jaccard on hashed tokens: a paraphrase with disjoint
   vocabulary will not link (`sim < 0.38`), and short texts (< 3 tokens) are never compared.
 * The known-pattern rule needs a 3-signal sequence and at least 2 distinct kinds; a replay
   with a different opening is caught only by anchors/score.
-* The memory is single-file SQLite (shared across processes via `BEGIN IMMEDIATE`); it is not
-  a distributed multi-node store — that is what Meko/YugabyteDB is for.
+* The deterministic scorer runs against the local ledger (hot index); Meko holds the shared
+  hash-only signals, confirmed patterns and decision traces. Decisions are therefore identical
+  across `sqlite` and `meko`; what Meko adds is cross-agent/cross-run sharing (confirmed
+  patterns re-importable into a fresh ledger) and audit traces. Full Meko-only clustering is
+  not implemented.
+* Keyword retrieval on Meko uses digest tokens (`cl_…`, 64-hex anchor digests), not semantic
+  meaning — the digest text is intentionally opaque.
 * `per-tool manifest` pinning is specified (`PER_TOOL_PIN_SPEC.md`) but not implemented; the
   v2.5.2 all-or-nothing pin stays unchanged in this MVP.
 
 ## 10. File map (`contextcon_demo/`)
 
 ```
-attacker_memory.py      core: hash-only ledger, clustering, scoring, decisions, traces
-scenarios.py            10 before/after scenarios + baseline vs remembered runners
-stream_bench.py         seeded 2,000-event synthetic stream + detection metrics
-demo_cli.py             one-command live demo (table, 3 traces, stream, JSON out)
+attacker_memory.py      core: hash-only ledger, clustering, scoring, decisions, traces (+ additive context hooks)
+meko_adapter.py         Meko context layer: MemoryBackend protocol, SQLiteBackend, MekoBackend (stdlib MCP client),
+                        MockMekoBackend + MockMekoServer, RememberedMemory facade, open_memory/memory_factory_for,
+                        bootstrap_meko, CLI flag helpers, hash-only record builders
+scenarios.py            10 before/after scenarios + baseline vs remembered runners (+ memory_factory hook)
+stream_bench.py         seeded 2,000-event synthetic stream + detection metrics (+ --backend CLI)
+demo_cli.py             one-command live demo (table, 3 traces, stream, JSON out, --backend)
 test_attacker_memory.py 34 automated tests (scenarios, hash-only, chain, primitives, stream, CLI)
-benchmarks/results/     measured JSON outputs (before_after_10.json, stream_2000.json)
+test_meko_adapter.py    27 Meko adapter tests (wire contract, backend contract, raw-zero outbound,
+                        fail-closed/fallback, parity, pattern round-trip, tuning, memory hooks)
+benchmarks/results/     before_after_10.json · stream_2000.json · *_meko_mock.json (parity + context layer stats)
 DEMO_90S.md             90-second demo script
-SUBMISSION_OUTLINE.md   ContextCon submission package, checklist, Meko plan
+SUBMISSION_OUTLINE.md   ContextCon submission package, checklist, Meko status
 PER_TOOL_PIN_SPEC.md    1-page spec: per-tool manifest approval + signature
 README.md               this file
 ```

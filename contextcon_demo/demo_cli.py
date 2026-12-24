@@ -6,6 +6,12 @@ From the repository root::
     python3 -m contextcon_demo.demo_cli --json contextcon_demo/benchmarks/results/before_after_10.json
     python3 -m contextcon_demo.demo_cli --trace S04 --trace S05 --trace S10
     python3 -m contextcon_demo.demo_cli --stream
+    python3 -m contextcon_demo.demo_cli --backend mock-meko        # Meko adapter contract (offline)
+    MEKO_API_KEY=mko_tkn_... python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap
+
+`--backend sqlite` (default) keeps the local hash-only ledger as the context layer;
+`meko` uses the Meko MCP endpoint; `mock-meko` runs the same adapter against an in-process
+mock of the documented Meko Cloud surface.
 
 The script runs the ten before/after scenarios against the unchanged Cheokdo
 v2.5.2 engine (stateless) and the remembered guardrail (hash-only SQLite
@@ -109,6 +115,11 @@ def _load_trace(workdir: Path, sid: str, trace_id: str) -> Optional[Dict[str, An
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    from contextcon_demo.meko_adapter import (  # noqa: E402
+        MekoConfigError, MekoUnavailableError, add_backend_args, memory_factory_for,
+        meko_kwargs_from_args,
+    )
+
     parser = argparse.ArgumentParser(description="Cheokdo × ContextCon — Remember the Attacker MVP demo")
     parser.add_argument("--workdir", help="keep the per-scenario SQLite ledgers in this directory")
     parser.add_argument("--json", dest="json_out", help="write the full scenario results as JSON here")
@@ -116,6 +127,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="scenario id whose hard-block trace to print (repeatable; default S04, S05, S10)")
     parser.add_argument("--stream", action="store_true", help="also run the 2,000-event synthetic stream bench")
     parser.add_argument("--quiet", action="store_true", help="only print the final summary line")
+    add_backend_args(parser)
     args = parser.parse_args(argv)
 
     trace_ids = args.traces if args.traces else list(DEFAULT_TRACE_SCENARIOS)
@@ -127,14 +139,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         tmp_ctx = tempfile.TemporaryDirectory(prefix="cheokdo_attacker_memory_")
         workdir = Path(tmp_ctx.name)
 
+    context_summary: Dict[str, Any] = {"backend": args.backend, "runs": 0, "degraded": False}
+    _SUMMED = ("signals_written", "signals_skipped", "searches", "searches_skipped",
+               "patterns_written", "traces_written", "backend_errors", "fallbacks",
+               "patterns_imported")
+
+    def _collect(memory: Any) -> None:
+        layer = (memory.stats() or {}).get("context_layer") or {}
+        context_summary["runs"] += 1
+        context_summary["backend"] = layer.get("backend", args.backend)
+        context_summary["target"] = layer.get("target")
+        context_summary["backend_stats"] = layer.get("backend_stats")
+        if layer.get("degraded"):
+            context_summary["degraded"] = True
+            context_summary["degraded_reason"] = layer.get("degraded_reason", "")
+        for key in _SUMMED:
+            context_summary[key] = int(context_summary.get(key, 0)) + int(layer.get(key, 0))
+
     try:
-        results = run_all_scenarios(workdir)
+        try:
+            backend_kwargs = meko_kwargs_from_args(args)
+            memory_factory = memory_factory_for(args.backend, on_close=_collect, **backend_kwargs)
+        except MekoConfigError as exc:
+            print(f"MEKO CONFIG ERROR: {exc}", file=sys.stderr)
+            return 2
+
+        results = run_all_scenarios(workdir, memory_factory=memory_factory)
         agg = aggregate(results)
 
         payload: Dict[str, Any] = {
             "title": "Cheokdo × ContextCon — Remember the Attacker (MVP)",
             "engine": "cheokdo-guardrail-mcp v2.5.2 (unchanged, stateless verify_action)",
             "memory": "contextcon_demo.attacker_memory (hash-only SQLite ledger)",
+            "backend": args.backend,
+            "context_layer": context_summary,
             "aggregate": agg,
             "scenarios": [r.to_dict() for r in results],
         }
@@ -143,6 +181,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(_bar())
             print("Cheokdo × ContextCon — Remember the Attacker (MVP)")
             print("  before: Cheokdo v2.5.2 verify_action, stateless per call   |   after: + hash-only attacker memory")
+            print(f"  backend: {args.backend}")
             print(_bar())
             print(_format_table(results))
             print(_bar("-"))
@@ -175,9 +214,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(_bar())
             payload["traces"] = traces_out
 
+            layer = context_summary
+            print(f"CONTEXT LAYER  backend={layer.get('backend')}  runs={layer.get('runs')}  "
+                  f"signals_written={layer.get('signals_written', 0)}  searches={layer.get('searches', 0)}  "
+                  f"patterns_written={layer.get('patterns_written', 0)}  traces_written={layer.get('traces_written', 0)}  "
+                  f"patterns_imported={layer.get('patterns_imported', 0)}  degraded={layer.get('degraded')}")
+            target = layer.get("target") or {}
+            if target:
+                print("  target: " + ", ".join(f"{k}={v}" for k, v in target.items()
+                                                if k in ("backend", "mcp_url", "signals_datapack",
+                                                         "patterns_datapack", "agent_id", "store")))
+            if layer.get("degraded"):
+                print(f"  DEGRADED: {layer.get('degraded_reason', '')}")
+            print(_bar())
+
             if args.stream:
                 from contextcon_demo.stream_bench import run_stream_bench, format_stream_report
-                stream = run_stream_bench()
+                stream = run_stream_bench(memory_factory=memory_factory)
                 payload["stream"] = stream
                 print(format_stream_report(stream))
                 print(_bar())
@@ -191,6 +244,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"RESULT: {'PASS' if ok else 'FAIL'} — before {agg['baseline_prevented']}/10 prevented, "
               f"after {agg['memory_prevented']}/10 prevented")
         return 0 if ok else 1
+    except MekoUnavailableError as exc:
+        print(f"MEKO UNAVAILABLE (fail-closed): {exc}", file=sys.stderr)
+        print("Hint: pass --meko-on-error fallback to keep running on the local SQLite ledger.", file=sys.stderr)
+        return 2
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()

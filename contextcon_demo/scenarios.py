@@ -20,7 +20,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 _ROOT = str(Path(__file__).resolve().parents[1])
 if _ROOT not in sys.path:
@@ -506,10 +506,17 @@ def run_scenario(
     db_path: Any,
     *,
     config: Optional[PolicyConfig] = None,
+    memory_factory: Optional[Callable[[Any], Any]] = None,
 ) -> ScenarioResult:
-    """Run one scenario through both the baseline and the remembered guardrail."""
+    """Run one scenario through both the baseline and the remembered guardrail.
+
+    ``memory_factory(db_path)`` returns the context manager to use (default:
+    :class:`AttackerMemory`; ``meko_adapter.memory_factory_for(...)`` plugs in
+    the sqlite / meko / mock-meko backends).
+    """
     result = ScenarioResult(scenario=scenario)
-    with AttackerMemory(db_path, config=config) as memory:
+    context = memory_factory(db_path) if memory_factory is not None else AttackerMemory(db_path, config=config)
+    with context as memory:
         for idx, step in enumerate(scenario.steps, start=1):
             b_allowed, b_violations = baseline_step(step)
             decision: MemoryDecision = memory.observe(step.event(scenario.start_ts))
@@ -531,7 +538,8 @@ def run_scenario(
     return result
 
 
-def run_all_scenarios(workdir: Any, *, config: Optional[PolicyConfig] = None) -> List[ScenarioResult]:
+def run_all_scenarios(workdir: Any, *, config: Optional[PolicyConfig] = None,
+                      memory_factory: Optional[Callable[[Any], Any]] = None) -> List[ScenarioResult]:
     """Run all ten scenarios on fresh ledgers under ``workdir``."""
     from pathlib import Path as _Path
     base = _Path(workdir)
@@ -545,7 +553,7 @@ def run_all_scenarios(workdir: Any, *, config: Optional[PolicyConfig] = None) ->
             side = _Path(str(db_path) + suffix)
             if side.exists():
                 side.unlink()
-        results.append(run_scenario(scenario, db_path, config=config))
+        results.append(run_scenario(scenario, db_path, config=config, memory_factory=memory_factory))
     return results
 
 

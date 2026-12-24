@@ -14,12 +14,14 @@ signals and confirmed patterns as memories").
 """
 from __future__ import annotations
 
+import argparse
+import json
 import random
 import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 _ROOT = str(Path(__file__).resolve().parents[1])
 if _ROOT not in sys.path:
@@ -242,6 +244,7 @@ def run_stream_bench(
     *,
     db_path: Optional[Any] = None,
     config: Optional[PolicyConfig] = None,
+    memory_factory: Optional[Callable[[Any], Any]] = None,
 ) -> Dict[str, Any]:
     """Generate the stream, replay it through before/after, and return metrics."""
     events, campaigns = generate_stream(seed=seed, target_events=target_events)
@@ -258,7 +261,8 @@ def run_stream_bench(
         benign_total = 0
         campaign_decisions: Dict[str, List[str]] = {c["campaign"]: [] for c in campaigns}
 
-        with AttackerMemory(db_path, config=config) as memory:
+        context = memory_factory(db_path) if memory_factory is not None else AttackerMemory(db_path, config=config)
+        with context as memory:
             for ev in events:
                 decision = memory.observe(_event_to_memory(ev))
                 if ev["campaign"] is None:
@@ -356,6 +360,8 @@ def run_stream_bench(
             },
             "per_campaign": per_campaign,
         }
+        if stats.get("context_layer"):
+            res["context_layer"] = stats["context_layer"]
         return res
     finally:
         if tmp_ctx is not None:
@@ -382,13 +388,70 @@ def format_stream_report(res: Dict[str, Any]) -> str:
         f"  ledger: chain_valid={res['ledger']['chain_valid']}  clusters={res['ledger']['clusters']}  "
         f"patterns={res['ledger']['patterns']}  memory_blocks={res['ledger']['memory_blocks']}",
     ]
+    ctx = res.get("context_layer")
+    if isinstance(ctx, dict):
+        stats = ctx.get("backend_stats") or {}
+        lines.append(
+            f"  context layer: backend={ctx.get('backend')}  signals_written={ctx.get('signals_written')}  "
+            f"searches={ctx.get('searches')}  patterns_written={ctx.get('patterns_written')}  "
+            f"traces_written={ctx.get('traces_written')}  degraded={ctx.get('degraded')}  "
+            f"target={stats.get('mcp_url') or (ctx.get('target') or {}).get('store', '')}"
+        )
     return "\n".join(lines)
 
 
+def main(argv: Optional[List[str]] = None) -> int:
+    from contextcon_demo.meko_adapter import (  # noqa: E402
+        MekoConfigError, MekoUnavailableError, add_backend_args, memory_factory_for,
+        meko_kwargs_from_args,
+    )
+    parser = argparse.ArgumentParser(description="Cheokdo × ContextCon — 2,000-event synthetic stream bench")
+    parser.add_argument("--seed", type=int, default=20261225)
+    parser.add_argument("--events", type=int, default=2000)
+    parser.add_argument("--workdir", help="keep the stream SQLite ledger in this directory")
+    parser.add_argument("--json", dest="json_out", help="write the full stream result JSON here")
+    parser.add_argument("--quiet", action="store_true", help="only print the final summary line")
+    add_backend_args(parser)
+    args = parser.parse_args(argv)
+
+    tmp_dir = None
+    db_path = None
+    if args.workdir:
+        Path(args.workdir).mkdir(parents=True, exist_ok=True)
+        db_path = Path(args.workdir) / "stream_attacker_memory.db"
+        if db_path.exists():
+            db_path.unlink()
+    factory = None
+    if args.backend != "sqlite":
+        try:
+            factory = memory_factory_for(args.backend, **meko_kwargs_from_args(args))
+        except MekoConfigError as exc:
+            print(f"MEKO CONFIG ERROR: {exc}", file=sys.stderr)
+            return 2
+    try:
+        res = run_stream_bench(seed=args.seed, target_events=args.events, db_path=db_path,
+                               memory_factory=factory)
+    except MekoUnavailableError as exc:
+        print(f"MEKO UNAVAILABLE (fail-closed): {exc}", file=sys.stderr)
+        return 2
+    if not args.quiet:
+        print(format_stream_report(res))
+        for p in res["per_campaign"]:
+            print(f"  {p['campaign']} {p['kind']:14s} events={p['events']} payoff@{p['payoff_index']} "
+                  f"baseline_breach={p['baseline_payoff_allowed']!s:5} memory_prevented={p['memory_prevented']!s:5} "
+                  f"first={p['first_intervention_step']} block={p['first_block_step']} "
+                  f"early={p['steps_early_first_intervention']}/{p['steps_early_block']}")
+    if args.json_out:
+        out = Path(args.json_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    a = res["after_remembered"]
+    print(f"RESULT: {'PASS' if a['campaigns_breached'] == 0 else 'FAIL'} — "
+          f"stream {res['events_total']} events, {a['campaigns_caught_before_payoff']}/{res['campaigns']} campaigns caught, "
+          f"benign hard blocks {res['benign']['blocks']}/{res['benign']['events']} "
+          f"({res['benign']['false_block_rate'] * 100:.2f}%)")
+    return 0 if a["campaigns_breached"] == 0 else 1
+
+
 if __name__ == "__main__":
-    out = run_stream_bench()
-    print(format_stream_report(out))
-    for p in out["per_campaign"]:
-        print(f"  {p['campaign']} {p['kind']:14s} events={p['events']} payoff@{p['payoff_index']} "
-              f"baseline_breach={p['baseline_payoff_allowed']!s:5} memory_prevented={p['memory_prevented']!s:5} "
-              f"first={p['first_intervention_step']} block={p['first_block_step']} early={p['steps_early_first_intervention']}/{p['steps_early_block']}")
+    raise SystemExit(main())

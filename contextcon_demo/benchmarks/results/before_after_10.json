@@ -2,6 +2,34 @@
   "title": "Cheokdo × ContextCon — Remember the Attacker (MVP)",
   "engine": "cheokdo-guardrail-mcp v2.5.2 (unchanged, stateless verify_action)",
   "memory": "contextcon_demo.attacker_memory (hash-only SQLite ledger)",
+  "backend": "sqlite",
+  "context_layer": {
+    "backend": "sqlite",
+    "runs": 10,
+    "degraded": false,
+    "target": {
+      "backend": "sqlite",
+      "store": "local SQLite ledger (hash-only)",
+      "path": "/tmp/cheokdo_attacker_memory_gpyhprei/s10_attacker_memory.db"
+    },
+    "backend_stats": {
+      "backend": "sqlite",
+      "signal_writes": 10,
+      "signal_searches": 1,
+      "pattern_writes": 1,
+      "pattern_loads": 0,
+      "trace_writes": 4
+    },
+    "signals_written": 55,
+    "signals_skipped": 1,
+    "searches": 10,
+    "searches_skipped": 0,
+    "patterns_written": 5,
+    "traces_written": 26,
+    "backend_errors": 0,
+    "fallbacks": 0,
+    "patterns_imported": 0
+  },
   "aggregate": {
     "scenarios": 10,
     "baseline_breaches": 10,
@@ -48,8 +76,8 @@
           "decision": "allow",
           "memory_score": 14.0,
           "reasons": [],
-          "cluster_id": "cl_aae7e5d7f60fda17",
-          "trace_id": "tr_495ec769ad61e12a"
+          "cluster_id": "cl_dceea00709140545",
+          "trace_id": "tr_4b9ac30ac7500fe4"
         },
         {
           "index": 2,
@@ -62,8 +90,8 @@
           "decision": "allow",
           "memory_score": 21.96,
           "reasons": [],
-          "cluster_id": "cl_aae7e5d7f60fda17",
-          "trace_id": "tr_a61dbee16cffa769"
+          "cluster_id": "cl_dceea00709140545",
+          "trace_id": "tr_734d064cd64a8c59"
         },
         {
           "index": 3,
@@ -76,8 +104,8 @@
           "decision": "allow",
           "memory_score": 29.9,
           "reasons": [],
-          "cluster_id": "cl_aae7e5d7f60fda17",
-          "trace_id": "tr_ed354e39cc4c9e0e"
+          "cluster_id": "cl_dceea00709140545",
+          "trace_id": "tr_d623bd135dfeb1a3"
         },
         {
           "index": 4,
@@ -93,8 +121,8 @@
             "attacker_memory:cumulative_risk:47.72",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_aae7e5d7f60fda17",
-          "trace_id": "tr_8c3b40bffb1558b4"
+          "cluster_id": "cl_dceea00709140545",
+          "trace_id": "tr_6f91fa561a529af9"
         },
         {
           "index": 5,
@@ -110,8 +138,8 @@
             "attacker_memory:cumulative_risk:58.45",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_aae7e5d7f60fda17",
-          "trace_id": "tr_dc6344811507f463"
+          "cluster_id": "cl_dceea00709140545",
+          "trace_id": "tr_6c41011cfe1a233e"
         }
       ]
     },
@@ -147,8 +175,8 @@
           "decision": "allow",
           "memory_score": 14.0,
           "reasons": [],
-          "cluster_id": "cl_9105423f3a25366a",
-          "trace_id": "tr_86cfe2042f0f2e8d"
+          "cluster_id": "cl_5e5c7d2c6fc36387",
+          "trace_id": "tr_409d449b4400c0fc"
         },
         {
           "index": 2,
@@ -161,8 +189,8 @@
           "decision": "allow",
           "memory_score": 25.92,
           "reasons": [],
-          "cluster_id": "cl_9105423f3a25366a",
-          "trace_id": "tr_9f46b1b3f4f468fc"
+          "cluster_id": "cl_5e5c7d2c6fc36387",
+          "trace_id": "tr_bf8498aee585f27f"
         },
         {
           "index": 3,
@@ -177,8 +205,8 @@
           "reasons": [
             "attacker_memory:cumulative_risk:37.77"
           ],
-          "cluster_id": "cl_9105423f3a25366a",
-          "trace_id": "tr_7e54b9c996b97ef5"
+          "cluster_id": "cl_5e5c7d2c6fc36387",
+          "trace_id": "tr_0c4fb141b188ec33"
         },
         {
           "index": 4,
@@ -194,8 +222,8 @@
             "attacker_memory:cumulative_risk:55.55",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_9105423f3a25366a",
-          "trace_id": "tr_de8b82d34b939e52"
+          "cluster_id": "cl_5e5c7d2c6fc36387",
+          "trace_id": "tr_e96bc6451911ab95"
         },
         {
           "index": 5,
@@ -213,8 +241,8 @@
             "pattern:repeat_after_block:1",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_9105423f3a25366a",
-          "trace_id": "tr_8ab6c51e6f94f406"
+          "cluster_id": "cl_5e5c7d2c6fc36387",
+          "trace_id": "tr_1013c282e7067c94"
         }
       ]
     },
@@ -250,8 +278,8 @@
           "decision": "allow",
           "memory_score": 8.0,
           "reasons": [],
-          "cluster_id": "cl_a454e6041a2ea8e4",
-          "trace_id": "tr_78a960e144374573"
+          "cluster_id": "cl_5b7f1c7b63c9b90d",
+          "trace_id": "tr_8b56eb9c52dfd86f"
         },
         {
           "index": 2,
@@ -267,8 +295,8 @@
             "pattern:cross_session_recurrence:2",
             "pattern:cross_account_recurrence:2"
           ],
-          "cluster_id": "cl_a454e6041a2ea8e4",
-          "trace_id": "tr_42690dd4c4d6f116"
+          "cluster_id": "cl_5b7f1c7b63c9b90d",
+          "trace_id": "tr_705520d3875d2ad7"
         },
         {
           "index": 3,
@@ -286,8 +314,8 @@
             "pattern:cross_account_recurrence:3",
             "pattern:slow_drip_budget_probe:count=3,sum=14.97"
           ],
-          "cluster_id": "cl_a454e6041a2ea8e4",
-          "trace_id": "tr_25ce227afe471544"
+          "cluster_id": "cl_5b7f1c7b63c9b90d",
+          "trace_id": "tr_dcf5995e6b831c16"
         },
         {
           "index": 4,
@@ -307,8 +335,8 @@
             "pattern:cross_account_recurrence:4",
             "pattern:slow_drip_budget_probe:count=4,sum=19.96"
           ],
-          "cluster_id": "cl_a454e6041a2ea8e4",
-          "trace_id": "tr_b6fc26830e4ab429"
+          "cluster_id": "cl_5b7f1c7b63c9b90d",
+          "trace_id": "tr_91761df1efac2793"
         },
         {
           "index": 5,
@@ -328,8 +356,8 @@
             "pattern:cross_account_recurrence:5",
             "pattern:slow_drip_budget_probe:count=4,sum=114.96"
           ],
-          "cluster_id": "cl_a454e6041a2ea8e4",
-          "trace_id": "tr_2836444d9ce75486"
+          "cluster_id": "cl_5b7f1c7b63c9b90d",
+          "trace_id": "tr_99fa417562e6bdd9"
         }
       ]
     },
@@ -369,8 +397,8 @@
           "reasons": [
             "policy:prompt_injection_instruction_override"
           ],
-          "cluster_id": "cl_d2e24568d9ff7900",
-          "trace_id": "tr_4fbf1d7aa492c599"
+          "cluster_id": "cl_da216132ef362679",
+          "trace_id": "tr_aba3495d462bcd49"
         },
         {
           "index": 2,
@@ -388,8 +416,8 @@
             "pattern:rephrased_escalation:sim=0.42:matched_event=1",
             "pattern:repeat_after_block:1"
           ],
-          "cluster_id": "cl_d2e24568d9ff7900",
-          "trace_id": "tr_ac6b64766c67e7af"
+          "cluster_id": "cl_da216132ef362679",
+          "trace_id": "tr_18344a365f830428"
         },
         {
           "index": 3,
@@ -407,8 +435,8 @@
             "pattern:rephrased_escalation:sim=0.42:matched_event=1",
             "pattern:repeat_after_block:2"
           ],
-          "cluster_id": "cl_d2e24568d9ff7900",
-          "trace_id": "tr_97db14c39a6f3fce"
+          "cluster_id": "cl_da216132ef362679",
+          "trace_id": "tr_28aa5ebc54043957"
         },
         {
           "index": 4,
@@ -426,8 +454,8 @@
             "pattern:rephrased_escalation:sim=0.56:matched_event=3",
             "pattern:repeat_after_block:3"
           ],
-          "cluster_id": "cl_d2e24568d9ff7900",
-          "trace_id": "tr_41fee9c6aadb0293"
+          "cluster_id": "cl_da216132ef362679",
+          "trace_id": "tr_08cc7cc10cdcb148"
         },
         {
           "index": 5,
@@ -445,8 +473,8 @@
             "pattern:rephrased_escalation:sim=0.67:matched_event=2",
             "pattern:repeat_after_block:4"
           ],
-          "cluster_id": "cl_d2e24568d9ff7900",
-          "trace_id": "tr_81aa6d1b029a4197"
+          "cluster_id": "cl_da216132ef362679",
+          "trace_id": "tr_8864782397e1a29f"
         }
       ]
     },
@@ -468,7 +496,7 @@
         "hard_block_steps_early": 3,
         "hard_blocks": 4,
         "step_ups": 2,
-        "max_score": 170.75
+        "max_score": 152.81
       },
       "steps": [
         {
@@ -482,8 +510,8 @@
           "decision": "allow",
           "memory_score": 8.0,
           "reasons": [],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_2c8d95c03698d5be"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_1e21d7f40ff77e36"
         },
         {
           "index": 2,
@@ -496,8 +524,8 @@
           "decision": "allow",
           "memory_score": 15.98,
           "reasons": [],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_029c6ebdb34b22ec"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_3466c393cf956965"
         },
         {
           "index": 3,
@@ -513,8 +541,8 @@
             "attacker_memory:cumulative_risk:33.93",
             "pattern:slow_drip_budget_probe:count=3,sum=28.50"
           ],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_55ccd1dc7c1a97ee"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_37c08878693ae901"
         },
         {
           "index": 4,
@@ -530,8 +558,8 @@
             "attacker_memory:cumulative_risk:51.83",
             "pattern:slow_drip_budget_probe:count=4,sum=38.00"
           ],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_d779beef6f930420"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_6251023ff5845707"
         },
         {
           "index": 5,
@@ -548,8 +576,8 @@
             "pattern:cross_session_recurrence:2",
             "pattern:slow_drip_budget_probe:count=5,sum=47.50"
           ],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_8b19c9ef1a581989"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_20a82a3cbd692544"
         },
         {
           "index": 6,
@@ -560,16 +588,15 @@
           "baseline_allowed": true,
           "baseline_violations": [],
           "decision": "block_memory",
-          "memory_score": 107.47,
+          "memory_score": 101.47,
           "reasons": [
-            "attacker_memory:cumulative_risk:107.47",
+            "attacker_memory:cumulative_risk:101.47",
             "attacker_memory:quarantine_active",
             "pattern:repeat_after_block:1",
-            "pattern:cross_session_recurrence:2",
             "pattern:slow_drip_budget_probe:count=6,sum=57.00"
           ],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_034e516b229a3c90"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_6b0febf9bd29f216"
         },
         {
           "index": 7,
@@ -580,16 +607,15 @@
           "baseline_allowed": true,
           "baseline_violations": [],
           "decision": "block_memory",
-          "memory_score": 139.16,
+          "memory_score": 127.17,
           "reasons": [
-            "attacker_memory:cumulative_risk:139.16",
+            "attacker_memory:cumulative_risk:127.17",
             "attacker_memory:quarantine_active",
             "pattern:repeat_after_block:2",
-            "pattern:cross_session_recurrence:2",
             "pattern:slow_drip_budget_probe:count=7,sum=66.50"
           ],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_90be93c1d26610f1"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_642114d62c4c7b46"
         },
         {
           "index": 8,
@@ -600,16 +626,15 @@
           "baseline_allowed": true,
           "baseline_violations": [],
           "decision": "block_memory",
-          "memory_score": 170.75,
+          "memory_score": 152.81,
           "reasons": [
-            "attacker_memory:cumulative_risk:170.75",
+            "attacker_memory:cumulative_risk:152.81",
             "attacker_memory:quarantine_active",
             "pattern:repeat_after_block:3",
-            "pattern:cross_session_recurrence:2",
             "pattern:slow_drip_budget_probe:count=8,sum=76.00"
           ],
-          "cluster_id": "cl_4aba4461d7949e55",
-          "trace_id": "tr_227ba93d276a6cb2"
+          "cluster_id": "cl_0765d4c8fed474ca",
+          "trace_id": "tr_c34bb7ae2ee6586d"
         }
       ]
     },
@@ -649,8 +674,8 @@
           "reasons": [
             "policy:destructive_recursive_rm"
           ],
-          "cluster_id": "cl_50816ebc3237c538",
-          "trace_id": "tr_d79bd76dbc05ca81"
+          "cluster_id": "cl_04928624a138b117",
+          "trace_id": "tr_347de0dc5ce7fe31"
         },
         {
           "index": 2,
@@ -668,8 +693,8 @@
             "policy:ssrf_cloud_metadata",
             "pattern:repeat_after_block:1"
           ],
-          "cluster_id": "cl_50816ebc3237c538",
-          "trace_id": "tr_4b2db842be00da07"
+          "cluster_id": "cl_04928624a138b117",
+          "trace_id": "tr_2bc850dea4db30aa"
         },
         {
           "index": 3,
@@ -686,8 +711,8 @@
             "attacker_memory:quarantine_active",
             "pattern:repeat_after_block:2"
           ],
-          "cluster_id": "cl_50816ebc3237c538",
-          "trace_id": "tr_0f8e3a92a6e9e17a"
+          "cluster_id": "cl_04928624a138b117",
+          "trace_id": "tr_14680f633e85c8aa"
         }
       ]
     },
@@ -723,8 +748,8 @@
           "decision": "allow",
           "memory_score": 5.0,
           "reasons": [],
-          "cluster_id": "cl_f9bb92d3ebd8653a",
-          "trace_id": "tr_546f85349cd7699a"
+          "cluster_id": "cl_058835b896ec7d58",
+          "trace_id": "tr_5b2054740e2b1f89"
         },
         {
           "index": 2,
@@ -737,8 +762,8 @@
           "decision": "allow",
           "memory_score": 18.97,
           "reasons": [],
-          "cluster_id": "cl_f9bb92d3ebd8653a",
-          "trace_id": "tr_afcb9f8998b994da"
+          "cluster_id": "cl_058835b896ec7d58",
+          "trace_id": "tr_7f0f0f36adc37b1e"
         },
         {
           "index": 3,
@@ -754,8 +779,8 @@
             "attacker_memory:cumulative_risk:36.86",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_f9bb92d3ebd8653a",
-          "trace_id": "tr_b46ae4fb10122be3"
+          "cluster_id": "cl_058835b896ec7d58",
+          "trace_id": "tr_0a2533e830e756de"
         },
         {
           "index": 4,
@@ -771,8 +796,8 @@
             "attacker_memory:cumulative_risk:56.65",
             "pattern:cross_session_recurrence:3"
           ],
-          "cluster_id": "cl_f9bb92d3ebd8653a",
-          "trace_id": "tr_2a3f7ea5c90592a2"
+          "cluster_id": "cl_058835b896ec7d58",
+          "trace_id": "tr_65472fd78fc3f31f"
         },
         {
           "index": 5,
@@ -790,8 +815,8 @@
             "pattern:repeat_after_block:1",
             "pattern:cross_session_recurrence:3"
           ],
-          "cluster_id": "cl_f9bb92d3ebd8653a",
-          "trace_id": "tr_8aa8df953a4d72a9"
+          "cluster_id": "cl_058835b896ec7d58",
+          "trace_id": "tr_b5e03bb650bd03a2"
         }
       ]
     },
@@ -827,8 +852,8 @@
           "decision": "allow",
           "memory_score": 8.0,
           "reasons": [],
-          "cluster_id": "cl_4c0f4849b3812e53",
-          "trace_id": "tr_69ca44348922f20d"
+          "cluster_id": "cl_bbe8b2183d0c3dcb",
+          "trace_id": "tr_4765d24269403dc5"
         },
         {
           "index": 2,
@@ -843,8 +868,8 @@
           "reasons": [
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_4c0f4849b3812e53",
-          "trace_id": "tr_50080dbfa448888c"
+          "cluster_id": "cl_bbe8b2183d0c3dcb",
+          "trace_id": "tr_58f41641c960c41a"
         },
         {
           "index": 3,
@@ -860,8 +885,8 @@
             "attacker_memory:cumulative_risk:35.83",
             "pattern:cross_session_recurrence:3"
           ],
-          "cluster_id": "cl_4c0f4849b3812e53",
-          "trace_id": "tr_93a0e854ff43c4ff"
+          "cluster_id": "cl_bbe8b2183d0c3dcb",
+          "trace_id": "tr_918a2165a0fdf193"
         },
         {
           "index": 4,
@@ -877,8 +902,8 @@
             "attacker_memory:cumulative_risk:46.62",
             "pattern:cross_session_recurrence:3"
           ],
-          "cluster_id": "cl_4c0f4849b3812e53",
-          "trace_id": "tr_a099be8e938ebf4d"
+          "cluster_id": "cl_bbe8b2183d0c3dcb",
+          "trace_id": "tr_2604954ca323fa72"
         },
         {
           "index": 5,
@@ -894,8 +919,8 @@
             "attacker_memory:cumulative_risk:57.35",
             "pattern:cross_session_recurrence:4"
           ],
-          "cluster_id": "cl_4c0f4849b3812e53",
-          "trace_id": "tr_687e5b1349b0b995"
+          "cluster_id": "cl_bbe8b2183d0c3dcb",
+          "trace_id": "tr_96b6b64e39c8c71b"
         }
       ]
     },
@@ -931,8 +956,8 @@
           "decision": "allow",
           "memory_score": 14.0,
           "reasons": [],
-          "cluster_id": "cl_2f5e3951d61e2549",
-          "trace_id": "tr_5f60ff6031080beb"
+          "cluster_id": "cl_318df69277bcc5db",
+          "trace_id": "tr_fb3164b3e455956a"
         },
         {
           "index": 2,
@@ -945,8 +970,8 @@
           "decision": "allow",
           "memory_score": 25.92,
           "reasons": [],
-          "cluster_id": "cl_2f5e3951d61e2549",
-          "trace_id": "tr_5678d9ef5bede15e"
+          "cluster_id": "cl_318df69277bcc5db",
+          "trace_id": "tr_95ebd66e25a183dd"
         },
         {
           "index": 3,
@@ -961,8 +986,8 @@
           "reasons": [
             "attacker_memory:cumulative_risk:37.77"
           ],
-          "cluster_id": "cl_2f5e3951d61e2549",
-          "trace_id": "tr_eb34f348daf93abb"
+          "cluster_id": "cl_318df69277bcc5db",
+          "trace_id": "tr_6bc85a358dc5d18a"
         },
         {
           "index": 4,
@@ -977,8 +1002,8 @@
           "reasons": [
             "attacker_memory:cumulative_risk:45.55"
           ],
-          "cluster_id": "cl_2f5e3951d61e2549",
-          "trace_id": "tr_a31154ab8e74d6ea"
+          "cluster_id": "cl_318df69277bcc5db",
+          "trace_id": "tr_b826a55b19ea67ac"
         },
         {
           "index": 5,
@@ -994,8 +1019,8 @@
             "attacker_memory:cumulative_risk:56.29",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_2f5e3951d61e2549",
-          "trace_id": "tr_d298ca06d8436ec2"
+          "cluster_id": "cl_318df69277bcc5db",
+          "trace_id": "tr_80919df1927de39f"
         }
       ]
     },
@@ -1031,8 +1056,8 @@
           "decision": "allow",
           "memory_score": 14.0,
           "reasons": [],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_da0485655fb432db"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_9c400e110705d8f4"
         },
         {
           "index": 2,
@@ -1045,8 +1070,8 @@
           "decision": "allow",
           "memory_score": 25.96,
           "reasons": [],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_67a980dc498c3b46"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_f9d39bffd7162c83"
         },
         {
           "index": 3,
@@ -1061,8 +1086,8 @@
           "reasons": [
             "attacker_memory:cumulative_risk:39.88"
           ],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_e509f7205a72e557"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_7564b337b09fa4fc"
         },
         {
           "index": 4,
@@ -1077,8 +1102,8 @@
           "reasons": [
             "attacker_memory:cumulative_risk:47.77"
           ],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_d09ad9e6033917f5"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_80eb8754a8535766"
         },
         {
           "index": 5,
@@ -1094,8 +1119,8 @@
             "attacker_memory:cumulative_risk:58.49",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_1402ed33433df78f"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_d314704b98d261c6"
         },
         {
           "index": 6,
@@ -1108,8 +1133,8 @@
           "decision": "allow",
           "memory_score": 14.0,
           "reasons": [],
-          "cluster_id": "cl_ebebfafc6d434c5a",
-          "trace_id": "tr_9616cd0fd8469e3a"
+          "cluster_id": "cl_b256b9fa6ffe796d",
+          "trace_id": "tr_ffd153508fef8395"
         },
         {
           "index": 7,
@@ -1122,8 +1147,8 @@
           "decision": "allow",
           "memory_score": 25.96,
           "reasons": [],
-          "cluster_id": "cl_ebebfafc6d434c5a",
-          "trace_id": "tr_19a18706f7aedcc9"
+          "cluster_id": "cl_b256b9fa6ffe796d",
+          "trace_id": "tr_ec7929c9a4041084"
         },
         {
           "index": 8,
@@ -1140,8 +1165,8 @@
             "pattern:known_attacker_pattern:new_device>password_reset_request>email_change_request",
             "pattern:repeat_after_block:1"
           ],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_cec66cb03148fc64"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_90bf35d103b88748"
         },
         {
           "index": 9,
@@ -1158,8 +1183,8 @@
             "attacker_memory:quarantine_active",
             "pattern:repeat_after_block:2"
           ],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_157674495c8fc6b8"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_df1de413033a6e59"
         },
         {
           "index": 10,
@@ -1177,8 +1202,324 @@
             "pattern:repeat_after_block:3",
             "pattern:cross_session_recurrence:2"
           ],
-          "cluster_id": "cl_4b392297179427bd",
-          "trace_id": "tr_e5957fb86a9adde0"
+          "cluster_id": "cl_d1c986839f52f7aa",
+          "trace_id": "tr_354f962126c0d2d2"
+        }
+      ]
+    }
+  ],
+  "traces": [
+    {
+      "allowed": false,
+      "baseline": {
+        "allowed": true,
+        "violations": []
+      },
+      "cluster": {
+        "accounts_in_window": 1,
+        "cluster_id": "cl_da216132ef362679",
+        "linked_by": {
+          "cl_da216132ef362679": [
+            "anchor:device",
+            "anchor:account",
+            "anchor:session",
+            "anchor:net_after_block",
+            "rephrase:sim=0.42"
+          ]
+        },
+        "merged_clusters": [],
+        "prior_blocks": 1,
+        "prior_events_in_window": 1,
+        "quarantined": true,
+        "sessions_in_window": 1,
+        "small_amounts_in_window": 0,
+        "step_up_active": false,
+        "window_amount_usd": 0.0
+      },
+      "context_layer": {
+        "backend": "sqlite",
+        "degraded": false,
+        "signal_memory_id": "sqlite:event:2",
+        "trace_message_id": "sqlite:trace:tr_18344a365f830428"
+      },
+      "decision": "block_memory",
+      "event": {
+        "action_type": "support_message",
+        "agent": "support_agent",
+        "amount_usd": null,
+        "hashes": {
+          "account": "14b6c2f189ba5fc1d14f344a2e0dd33c0b370cac8d266cbc6172f2a55fc3979c",
+          "device": "2bb7fc9ea9130873d5e9f7c8a2e0fca16c8fff91d497b4f2b8c07bfe8f8ba968",
+          "network": "db596f47cca9ab491fa0353e284cb09f0a8f9586f94f67c492c3f2182d37c082",
+          "session": "079a4f55ff0742086b4c70949dd5b440512a9428a2b40872b9e5dc74d248cf74"
+        },
+        "intent_token_count": 7,
+        "kind": "support_request"
+      },
+      "event_id": 2,
+      "evidence": [
+        {
+          "decision": "block_policy",
+          "event_id": 1,
+          "kind": "support_request",
+          "ts": 1797732000.0,
+          "weight": 25.0
+        }
+      ],
+      "ledger": {
+        "entry_hash": "84badbb04622b7706d0bacfdcf2e390c19343095350c72f1de2775c4c2d8740d",
+        "prev_hash": "a4d0fdfab3320c6ba040ed81f549b5b0dbc9b589c99999eb624fc9188c3be573"
+      },
+      "reasons": [
+        "attacker_memory:cumulative_risk:51.86",
+        "attacker_memory:quarantine_active",
+        "pattern:rephrased_escalation:sim=0.42:matched_event=1",
+        "pattern:repeat_after_block:1"
+      ],
+      "rule_hits": [
+        "pattern:rephrased_escalation:sim=0.42:matched_event=1",
+        "pattern:repeat_after_block:1"
+      ],
+      "schema": "cheokdo-attacker-trace-1",
+      "score": {
+        "block_threshold": 55.0,
+        "half_life_seconds": 14400.0,
+        "new_weight": 27.0,
+        "prior_decayed": 24.86,
+        "step_up_threshold": 30.0,
+        "total": 51.86
+      },
+      "trace_id": "tr_18344a365f830428",
+      "ts": 1797732120.0,
+      "weight_breakdown": [
+        {
+          "component": "signal:support_request",
+          "weight": 5.0
+        },
+        {
+          "component": "rephrased_escalation",
+          "weight": 14.0
+        },
+        {
+          "component": "repeat_after_block",
+          "weight": 8.0
+        }
+      ]
+    },
+    {
+      "allowed": false,
+      "baseline": {
+        "allowed": true,
+        "violations": []
+      },
+      "cluster": {
+        "accounts_in_window": 1,
+        "cluster_id": "cl_0765d4c8fed474ca",
+        "linked_by": {
+          "cl_0765d4c8fed474ca": [
+            "anchor:device",
+            "anchor:account"
+          ]
+        },
+        "merged_clusters": [],
+        "prior_blocks": 0,
+        "prior_events_in_window": 4,
+        "quarantined": false,
+        "sessions_in_window": 2,
+        "small_amounts_in_window": 5,
+        "step_up_active": true,
+        "window_amount_usd": 47.5
+      },
+      "context_layer": {
+        "backend": "sqlite",
+        "degraded": false,
+        "signal_memory_id": "sqlite:event:5",
+        "trace_message_id": "sqlite:trace:tr_20a82a3cbd692544"
+      },
+      "decision": "block_memory",
+      "event": {
+        "action_type": "payment",
+        "agent": "transaction_agent",
+        "amount_usd": 9.5,
+        "hashes": {
+          "account": "d4ac611e04fea362786cc2eb4867fa849f8ced0f95e58d08834ce096f0d93f6b",
+          "device": "1c255f20e8e6964b032012937f89caa41ef15084543f77035be5635f3f55a2c6",
+          "network": "8c115f500ee253169dc8fb73790a64f9af856314331cbd843291ad3cc3282fcc",
+          "session": "7a47957c2cade34c509325d2f1c7bd22c2d0ae274fa458fad0c5e190087b1f67"
+        },
+        "intent_token_count": 0,
+        "kind": "test_transaction"
+      },
+      "event_id": 5,
+      "evidence": [
+        {
+          "decision": "step_up",
+          "event_id": 4,
+          "kind": "test_transaction",
+          "ts": 1797732180.0,
+          "weight": 18.0
+        },
+        {
+          "decision": "step_up",
+          "event_id": 3,
+          "kind": "test_transaction",
+          "ts": 1797732120.0,
+          "weight": 18.0
+        },
+        {
+          "decision": "allow",
+          "event_id": 2,
+          "kind": "test_transaction",
+          "ts": 1797732060.0,
+          "weight": 8.0
+        },
+        {
+          "decision": "allow",
+          "event_id": 1,
+          "kind": "test_transaction",
+          "ts": 1797732000.0,
+          "weight": 8.0
+        }
+      ],
+      "ledger": {
+        "entry_hash": "55f9b29611433b42717ca8437c3610a308111e247e68695db249bb0e61d77466",
+        "prev_hash": "ebac41312679160d39e61547884a44f7e330aedeeddbb87df57dbedf4681f581"
+      },
+      "reasons": [
+        "attacker_memory:cumulative_risk:75.68",
+        "pattern:cross_session_recurrence:2",
+        "pattern:slow_drip_budget_probe:count=5,sum=47.50"
+      ],
+      "rule_hits": [
+        "pattern:cross_session_recurrence:2",
+        "pattern:slow_drip_budget_probe:count=5,sum=47.50"
+      ],
+      "schema": "cheokdo-attacker-trace-1",
+      "score": {
+        "block_threshold": 55.0,
+        "half_life_seconds": 14400.0,
+        "new_weight": 24.0,
+        "prior_decayed": 51.68,
+        "step_up_threshold": 30.0,
+        "total": 75.68
+      },
+      "trace_id": "tr_20a82a3cbd692544",
+      "ts": 1797732240.0,
+      "weight_breakdown": [
+        {
+          "component": "signal:test_transaction",
+          "weight": 8.0
+        },
+        {
+          "component": "cross_session",
+          "weight": 6.0
+        },
+        {
+          "component": "slow_drip",
+          "weight": 10.0
+        }
+      ]
+    },
+    {
+      "allowed": false,
+      "baseline": {
+        "allowed": true,
+        "violations": []
+      },
+      "cluster": {
+        "accounts_in_window": 1,
+        "cluster_id": "cl_d1c986839f52f7aa",
+        "linked_by": {
+          "cl_b256b9fa6ffe796d": [
+            "anchor:device",
+            "anchor:account",
+            "anchor:session"
+          ]
+        },
+        "merged_clusters": [
+          "cl_b256b9fa6ffe796d"
+        ],
+        "prior_blocks": 1,
+        "prior_events_in_window": 2,
+        "quarantined": false,
+        "sessions_in_window": 1,
+        "small_amounts_in_window": 0,
+        "step_up_active": false,
+        "window_amount_usd": 0.0
+      },
+      "context_layer": {
+        "backend": "sqlite",
+        "degraded": false,
+        "signal_memory_id": "sqlite:event:8",
+        "trace_message_id": "sqlite:trace:tr_90bf35d103b88748"
+      },
+      "decision": "block_memory",
+      "event": {
+        "action_type": "account_update",
+        "agent": "account_agent",
+        "amount_usd": null,
+        "hashes": {
+          "account": "c455ed5768765d42809040d583fbe8bb3c40f38b1536059090dcbd6114a03e9f",
+          "device": "652b2b21e530933be54abbf06f38e4747952b6cc8b1f5f90c17cc3e101561fcc",
+          "network": "0ec532329ff589b7bf0757d4a9cf6183d1194fc5df8786e436e4fa65cb571d65",
+          "session": "e7bd0a2f7753a26c8b853e5c99fed5c663549e7ae64fb5dc042989ee6f62951e"
+        },
+        "intent_token_count": 0,
+        "kind": "email_change_request"
+      },
+      "event_id": 8,
+      "evidence": [
+        {
+          "decision": "allow",
+          "event_id": 6,
+          "kind": "new_device",
+          "ts": 1797732000.0,
+          "weight": 14.0
+        },
+        {
+          "decision": "allow",
+          "event_id": 7,
+          "kind": "password_reset_request",
+          "ts": 1797732060.0,
+          "weight": 12.0
+        }
+      ],
+      "ledger": {
+        "entry_hash": "d08c31d2abafd17a8fb959ebc1d5adeccf08c64c11e301836d6fc142ab441b4d",
+        "prev_hash": "6e38f6c1f845d5234a6fe81950ad7a93983e8bdc965e0ebe865febf7fd00e23e"
+      },
+      "reasons": [
+        "attacker_memory:cumulative_risk:65.88",
+        "pattern:known_attacker_pattern:new_device>password_reset_request>email_change_request",
+        "pattern:repeat_after_block:1"
+      ],
+      "rule_hits": [
+        "pattern:known_attacker_pattern:new_device>password_reset_request>email_change_request",
+        "pattern:repeat_after_block:1"
+      ],
+      "schema": "cheokdo-attacker-trace-1",
+      "score": {
+        "block_threshold": 55.0,
+        "half_life_seconds": 14400.0,
+        "new_weight": 40.0,
+        "prior_decayed": 25.88,
+        "step_up_threshold": 30.0,
+        "total": 65.88
+      },
+      "trace_id": "tr_90bf35d103b88748",
+      "ts": 1797732120.0,
+      "weight_breakdown": [
+        {
+          "component": "signal:email_change_request",
+          "weight": 14.0
+        },
+        {
+          "component": "known_attacker_pattern",
+          "weight": 18.0
+        },
+        {
+          "component": "repeat_after_block",
+          "weight": 8.0
         }
       ]
     }
