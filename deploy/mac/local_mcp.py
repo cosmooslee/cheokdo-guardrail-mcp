@@ -1,4 +1,4 @@
-"""Per-user macOS stdio deployment for cosmooslee/nomos-guardrail-mcp.
+"""Per-user macOS stdio deployment for cosmooslee/cheokdo-guardrail-mcp.
 
 Only the zero-dependency local verifier is activated. No payment, dispatch,
 database provisioning, environment credentials or HTTP listener.
@@ -19,7 +19,7 @@ import sys
 import tempfile
 import urllib.request
 
-REPO = "cosmooslee/nomos-guardrail-mcp"
+REPO = "cosmooslee/cheokdo-guardrail-mcp"
 API = "https://api.github.com/repos/" + REPO
 LABEL = "com.cosmooslee.nomos.local-mcp"
 WORKFLOW = ".github/workflows/mac-local.yml"
@@ -118,7 +118,7 @@ def approved(sha):
 def smoke(path):
     def call(idx, amount):
         return dict(id=idx, method="tools/call", params={
-            "name": "nomos_verify_action", "arguments": {
+            "name": "cheokdo_verify_action", "arguments": {
                 "action_type": "payment", "payload": {"amount_usd": amount},
                 "max_spend_usd": 100}})
 
@@ -131,8 +131,8 @@ def smoke(path):
     check(result.returncode == 0, "MCP server failed to start")
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     check([r.get("id") for r in rows] == [1, 2, 3, 4], "Invalid MCP responses")
-    check(rows[0]["result"]["serverInfo"]["name"] == "nomos-guardrail-mcp", "Wrong MCP identity")
-    check([t["name"] for t in rows[1]["result"]["tools"]] == ["nomos_verify_action"],
+    check(rows[0]["result"]["serverInfo"]["name"] == "cheokdo-guardrail-mcp", "Wrong MCP identity")
+    check([t["name"] for t in rows[1]["result"]["tools"]] == ["cheokdo_verify_action"],
           "Unexpected set of tools, manual review needed")
     for row, allow in zip(rows[2:], (True, False)):
         response = row["result"]

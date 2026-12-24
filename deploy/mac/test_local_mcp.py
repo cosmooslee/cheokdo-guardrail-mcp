@@ -116,7 +116,7 @@ class LocalClient(unittest.TestCase):
                                     env=dict(os.environ, HOME=str(self.home)), text=True,
                                     capture_output=True, timeout=10, check=True)
             tools = json.loads(result.stdout)["result"]["tools"]
-            self.assertEqual([t["name"] for t in tools], ["nomos_verify_action"])
+            self.assertEqual([t["name"] for t in tools], ["cheokdo_verify_action"])
 
     def test_wrong_repo_branch_sha_or_unsuccessful_build_never_activates(self):
         app.install("cursor")
