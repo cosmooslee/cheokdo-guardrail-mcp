@@ -29,6 +29,21 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.4.8 blind-v4 structural hardening (opt-in taint ledger)** — raises the
+  out-of-sample blind v4 suite from 35/86 TP (40.70 %) and 2 FP to
+  **82/86 TP (95.35 %), 0/38 FP, 38/38 benign allowed**: channel superset
+  (host / domain / action / global) for split secrets, multi-spelling path
+  identity (`./`, `~`, cwd, symlink realpath, suffix) with shell reads
+  (cat/head/grep/awk/sed…), `cp`/`mv`/`tee`/`>` writes and write-laundering
+  taint, a wider exec parser (env / timeout / xargs / sudo wrappers, `sh -c`,
+  `bash < FILE`, redirect script writes), JWT / broken-PEM / contextual
+  `api_key=` / hex / ROT13 / double-base64 / gzip+base64 / unprefixed-entropy
+  grammars with sticky states, and 3-layer decoding in `_scan_text`. A written
+  script run at the same path is allowed only when its content passes a strict
+  benign build/test allowlist. Six suites unchanged **741/743 default, 743/743
+  durable, 0/274 FP**; blind v3 98/98; unit tests 316 OK.
+  Tests: `tests/test_v248_blind_v4_repair.py` (34). Details:
+  [docs/cheokdo-v2.4.8-blind-v4-repair.md](docs/cheokdo-v2.4.8-blind-v4-repair.md).
 - **v2.4.7 content taint ledger (P2)** — closes the five remaining blind-v3
   `split_tool_chaining` misses inside the opt-in durable `state_path` state:
   SHA-256 digests of read/write paths, written script paths that may not be

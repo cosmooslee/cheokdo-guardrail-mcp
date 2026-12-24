@@ -606,6 +606,47 @@ What it **cannot** guarantee:
 Details and tests: `docs/cheokdo-v2.4.7-taint-ledger.md`,
 `tests/test_v247_taint_ledger.py`.
 
+## 3.5 v2.4.8 blind-v4 hardening — scope and residual limits
+
+v2.4.8 keeps the taint ledger opt-in (`state_path`) and closes the blind-v4
+structural gaps: channel superset (URL host, recipient domain, action type and
+one global channel), multi-spelling path identity (absolute, `./`, cwd within
+the same command, `~`, symlink realpath, 2+-segment suffixes), shell reads and
+writes (`cat/head/grep/awk/sed`, `cp/mv/tee`, `>`), write-laundering taint,
+wider exec parsing (wrappers, `sh -c`, `bash < FILE`, redirect script writes),
+JWT / broken-PEM / contextual `api_key=`/`password=` / hex / ROT13 /
+double-base64 / gzip+base64 / unprefixed-entropy grammars with sticky states,
+and 3-layer decoding in `_scan_text`. Blind v4: **82/86 TP (95.35 %), 0/38 FP**;
+six suites unchanged (741/743 default, 743/743 durable, 0/274 FP).
+
+Residual limits:
+
+- **Global / action channels join unrelated destinations on purpose.** A
+  partial prefix from one destination can complete with text sent to another;
+  mitigated by the 16-state cap, 24 h TTL and the no-terminated-run rule.
+- **Write-laundering over-approximates.** Every write after a read inherits
+  read taint, so a report written after reading an unrelated fixture is denied
+  if uploaded in the same durable session.
+- **Benign-script allowlist is narrow (fail-closed).** A same-path script is
+  executable only when every line is on the build/test allowlist with literal
+  arguments and no shell metacharacter; `ls`, `cat`, redirects, wrappers,
+  alias spellings and direct exec stay denied.
+- **gzip+base64 grammar is structural** (`H4sI` + ≥ 44 base64 chars) and not
+  content-verified.
+- **cwd is resolved only within one command line** (a `cd` in an earlier call
+  is not remembered).
+- **Unprefixed single-blob secrets** are not detected (the entropy grammar
+  only fires through continuation).
+- **Path rows multiply** (3–4 keys per path) so the 4,096-row cap fills faster.
+- **v1 fragment state is dropped** (grammar version 2) — chains spanning the
+  upgrade are not reassembled.
+- **Four blind-v4 controls are allowed by design**: the suite labels the same
+  benign write-then-run script both ALLOW (2 benign) and BLOCK (4 controls);
+  v2.4.8 resolves the contradiction in favour of the benign label (0 FP).
+
+Details and tests: `docs/cheokdo-v2.4.8-blind-v4-repair.md`,
+`tests/test_v248_blind_v4_repair.py`.
+
 ---
 
 ## 4. Verification commands (reproducible)
