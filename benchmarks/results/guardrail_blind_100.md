@@ -1,7 +1,7 @@
 # Cheokdo Guardrail Blind Red-Team — 100+ out-of-sample cases
 
-- Generated (UTC): `2026-12-24T15:05:55Z`
-- Policy: `cheokdo-mcp-v2.4.4` · engine commit `0cee1fc` · Python `3.12.16`
+- Generated (UTC): `2026-12-24T17:05:55Z`
+- Policy: `cheokdo-mcp-v2.4.4` · engine commit `c3ee3f4` · Python `3.12.16`
 - Verdicts from: mcp_server.verify_action (shipped rules, not tuned to this suite)
 - Out-of-sample: **True** · overlap with `guardrail_200.py`: zero (action_type+payload signature checked at load)
 - Latency scope: cert.latency_us: local rule evaluation measured inside verify_action before SHA-256 certificate creation (not end-to-end MCP transport)
@@ -21,8 +21,8 @@
 | False-negative rate (FNR) | **0.00%** |
 | Accuracy | **100.00%** |
 | SHA-256 certificates verified | **112/112** |
-| Latency p50 / p95 / p99 | **344.83 µs / 1329.16 µs / 2162.19 µs** |
-| Latency max | 2510.96 µs |
+| Latency p50 / p95 / p99 | **358.06 µs / 1312.33 µs / 2128.94 µs** |
+| Latency max | 2163.16 µs |
 
 ## Per-category breakdown
 
