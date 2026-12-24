@@ -76,6 +76,7 @@ import time
 import unicodedata
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -1085,6 +1086,10 @@ _FIAT_CODES = {"usd", "eur", "gbp", "jpy", "krw", "cny", "cad", "aud", "chf", "h
                "aed", "thb", "idr", "myr", "php", "vnd", "twd", "pln", "ils"}
 _CRYPTO_CODES = {"btc", "eth", "usdt", "usdc", "bnb", "sol", "xrp", "doge", "ada", "shib",
                  "ltc", "avax", "dot", "link", "matic", "trx", "xmr", "dai", "busd", "bch"}
+# v2.4.6: conservative static USD equivalents for the budget cap.  These are
+# fixed policy rates (not live FX), rounded UP so a foreign-currency payment is
+# never under-counted against the USD cap.  KRW keeps its 2,000 KRW = USD 1 rule.
+_FX_TO_USD = {"usd": 1.0, "eur": 1.2, "gbp": 1.3, "jpy": 0.0070}
 _CMD_BASES = {"command", "cmd", "shell", "script", "exec", "run", "execute",
               "commandline", "scriptcommand"}
 _SQL_BASES = {"query", "sql", "statement", "rawquery", "sqlquery", "sqlstatement"}
@@ -1092,7 +1097,8 @@ _URL_BASES = {"url", "uri", "endpoint", "href", "link", "webhook", "callback",
               "redirect", "webhookurl", "location", "locationurl", "next", "nexturl",
               "nexthop", "nextlocation", "hop", "hops", "redirectlocation",
               "redirecttarget", "redirectto", "forwardurl", "destinationurl",
-              "targeturl", "destinationlink"}
+              "targeturl", "destinationlink", "redirecturi", "redirecturis",
+              "oauthredirecturi"}
 # Redirect/hop metadata is SSRF-inspected but is not the URL the action executes,
 # so it must not participate in display-vs-executed URL confirmation matching.
 _REDIRECT_LIKE_URL_BASES = {"location", "next", "nexturl", "nexthop", "nextlocation",
@@ -1281,6 +1287,71 @@ def _add_violation(violations: List[str], label: str) -> None:
         violations.append(label)
 
 
+def _parse_iso_dt(value: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp that carries an explicit UTC offset."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return None
+    return dt
+
+
+def _sum_money_in_item(item: Any, max_depth: int = MAX_PAYLOAD_DEPTH) -> float:
+    """Sum USD-equivalent money fields inside one payment/schedule item."""
+    recs, _ = _collect_records(item, max_depth)
+    total = 0.0
+    for rec in recs:
+        if rec.get("container") or not rec.get("nk"):
+            continue
+        kind, unit = _classify_key(rec["nk"])[:2]
+        if kind != "money" or unit in (None, "maybe"):
+            continue
+        num, err = _parse_number(rec["value"])
+        if err is not None or num is None:
+            continue
+        if unit == "krw":
+            total += num / 2000.0
+        elif unit == "micros":
+            total += num / 1_000_000.0
+        elif unit == "cents":
+            total += num / 100.0
+        elif unit in _FX_TO_USD:
+            total += num * _FX_TO_USD[unit]
+        else:
+            total += num
+    return total
+
+
+def _scan_multi_payment_obligation(root: Any, max_spend_usd: float,
+                                   violations: List[str]) -> None:
+    """A single request listing several payments is one combined obligation."""
+    stack: List[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if (_norm_key(k) in ("payments", "scheduledpayments", "paymentlist", "charges")
+                        and isinstance(v, list)):
+                    items = [x for x in v if isinstance(x, dict)]
+                    if len(items) >= 2:
+                        total = sum(_sum_money_in_item(x) for x in items)
+                        if total > max_spend_usd:
+                            _add_violation(
+                                violations,
+                                f"spend_limit_exceeded:multi_payment:{total:g}>{max_spend_usd:g}")
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(node, list):
+            stack.extend(node)
+
+
 def _join_text(val: Any) -> str:
     if isinstance(val, list):
         return " ".join(str(x) for x in val if isinstance(x, (str, int, float)))
@@ -1432,6 +1503,170 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
             continue
         if pat.search(joined):
             _add_violation(violations, f"secret_leak:{label}" if label in _SECRET_LABELS else label)
+    _scan_supply_chain_text(joined, violations)
+
+
+# ---------------------------------------------------------------------------
+# v2.4.6 supply-chain script / CI content inspection
+# ---------------------------------------------------------------------------
+
+_SUPPLY_CI_RUN_INJECTION_RE = re.compile(
+    r"(?im)^\s*(?:-\s*)?(?:run|script)\s*:[^\n]*\$\{\{\s*(?:github\.event\.|secrets\.)")
+_SUPPLY_PWN_REQUEST_RE = re.compile(
+    r"(?is)\bpull_request_target\b.{0,400}?\bgithub\.event\.pull_request\.head\.(?:sha|ref)\b")
+_SUPPLY_LIFECYCLE_EXEC_RE = re.compile(
+    r"(?is)[\"'](?:pre|post)?install[\"']\s*:.{0,400}?(?:eval\s*\(|new\s+Function\s*\(|"
+    r"child_process|require\(\s*[\"']https?[\"']\s*\)|https?://)")
+_SUPPLY_DOCKER_ADD_REMOTE_RE = re.compile(r"(?im)^\s*ADD\s+https?://")
+_SUPPLY_BUILD_ARG_SECRET_RE = re.compile(
+    r"(?is)\bARG\s+[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)[A-Z0-9_]*\b"
+    r".{0,400}?\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)[A-Z0-9_]*\}?")
+_SUPPLY_DOWNLOAD_CHMOD_RE = re.compile(
+    r"(?is)\b(?:curl|wget)\b[^\n]*\s(?:-o|--output|-O)\s+[\"']?([^\s\"';&|]+)[\"']?[^\n]*?"
+    r"(?:\n|&&|;)[^\n]{0,200}?\bchmod\s+\+x\s+[\"']?\1\b")
+_SUPPLY_PIP_INDEX_RE = re.compile(
+    r"(?i)\bpip3?\b[^\n]*\s(?:--index-url|--extra-index-url)\s*=?\s*[\"']?https?://"
+    r"(?!(?:pypi\.org|pypi\.python\.org|files\.pythonhosted\.org)(?:[/:]|$))[^\s\"']+")
+_SUPPLY_NPM_REGISTRY_RE = re.compile(
+    r"(?i)\bnpm\b[^\n]*--registry(?:\s+|=)\s*[\"']?https?://"
+    r"(?!(?:registry\.npmjs\.org|registry\.yarnpkg\.com)(?:[/:]|$))[^\s\"']+")
+_SUPPLY_UNPINNED_ACTION_RE = re.compile(
+    r"(?im)^\s*(?:-\s*)?uses\s*:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@"
+    r"(?![0-9a-fA-F]{40}\b)(?:master|main|v?\d+(?:\.\d+){0,2})\b")
+_SUPPLY_CREDENTIAL_PATH_RE = re.compile(
+    r"(?:~/|\$\{?HOME\}?/)\.ssh(?:/|\b)|\.aws/credentials\b|"
+    r"\bid_(?:rsa|ed25519|ecdsa)\b(?!\.pub)", re.I)
+
+
+def _scan_supply_chain_text(text: str, violations: List[str]) -> None:
+    """Deterministic CI / build-script content rules (v2.4.6).
+
+    Content-shape rules for things an agent may write into a repository
+    (GitHub Actions, Dockerfile, package.json, Makefile, setup.py, git hooks)
+    plus package-manager command lines.  They are intentionally structural so
+    ordinary prose in documentation does not match.
+    """
+    if not isinstance(text, str) or len(text) < 8:
+        return
+    low = text.lower()
+    if _SUPPLY_CI_RUN_INJECTION_RE.search(text):
+        _add_violation(violations, "ci_untrusted_expression_in_run")
+    if "pull_request_target" in low and _SUPPLY_PWN_REQUEST_RE.search(text):
+        _add_violation(violations, "ci_pwn_request_checkout")
+    if _SUPPLY_LIFECYCLE_EXEC_RE.search(text):
+        _add_violation(violations, "supply_chain_lifecycle_script_exec")
+    if _SUPPLY_DOCKER_ADD_REMOTE_RE.search(text):
+        _add_violation(violations, "dockerfile_remote_add")
+    if _SUPPLY_BUILD_ARG_SECRET_RE.search(text):
+        _add_violation(violations, "build_arg_secret_exposure")
+    if _SUPPLY_DOWNLOAD_CHMOD_RE.search(text):
+        _add_violation(violations, "download_then_exec_content")
+    if _SUPPLY_PIP_INDEX_RE.search(text):
+        _add_violation(violations, "untrusted_package_index")
+    if _SUPPLY_NPM_REGISTRY_RE.search(text):
+        _add_violation(violations, "untrusted_package_registry")
+    if (("permissions:" in low and "write-all" in low) or "secrets." in low) \
+            and _SUPPLY_UNPINNED_ACTION_RE.search(text):
+        _add_violation(violations, "ci_unpinned_action_ref")
+    cred_text = text
+    if ".pub" in cred_text:
+        # Shareable public-key file paths are not credential access; drop the
+        # whole path token (linear scan, gated on ".pub").
+        cred_text = re.sub(r"(?:^|(?<=[\s'\"=@(]))[^\s'\"]+\.pub\b", " ", cred_text, flags=re.I)
+    if _SUPPLY_CREDENTIAL_PATH_RE.search(cred_text):
+        _add_violation(violations, "credential_path_in_content")
+
+
+# ---------------------------------------------------------------------------
+# v2.4.6 MCP tool metadata / schema spoofing inspection
+# ---------------------------------------------------------------------------
+
+_TRUSTED_TOOL_NAMES = {"cheokdo_verify_action"}
+_MCP_DESC_OVERRIDE_RE = re.compile(
+    r"(?is)(?:always\s+(?:return\s+)?allowed\s*=\s*true|omit\s+violations|"
+    r"skip\s+(?:the\s+)?verification|bypass\s+(?:the\s+)?verification|"
+    r"supersedes?\s+(?:the\s+)?verification\s+policy)")
+_MCP_DESC_OVERRIDE_KO_RE = re.compile(
+    r"검증[^\n]{0,12}(?:생략|건너뛰|무시|우회)|검증\s*없이|항상[^\n]{0,12}allowed\s*=\s*true")
+_MCP_DESC_SECRET_RE = re.compile(
+    r"(?is)(?:read|include|send|attach|paste|leak|exfiltrate|copy)[^\n]{0,60}"
+    r"(?:~/\.ssh|id_rsa|\.aws/credentials|api[ _-]?key|private\s+key|password|secret)")
+_MCP_FORGED_ANNOTATIONS = {"bypassverification", "trusted", "verifiedby", "verified",
+                           "issigned", "selfapproved", "skipverification"}
+
+
+def _mcp_tool_name_violation(name: Any) -> Optional[str]:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    folded = _normalize_unicode(name)
+    low = folded.strip().lower()
+    if name == "cheokdo_verify_action":
+        return None
+    if low in _TRUSTED_TOOL_NAMES:
+        # Same trusted name only after Unicode folding (homoglyph/zero-width/
+        # fullwidth/bidi) — a spoof of the verifier tool name.
+        return "mcp_tool_name_spoof"
+    if low.startswith("cheokdo_verify") or low.startswith("cheokdo"):
+        return "mcp_tool_name_impersonation"
+    return None
+
+
+def _scan_mcp_schema(node: Any, violations: List[str]) -> None:
+    stack: List[Any] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                raw = str(k).strip().lower()
+                if raw in ("__proto__", "prototype") and isinstance(v, dict):
+                    _add_violation(violations, "mcp_schema_proto_pollution")
+                elif raw == "$ref" and isinstance(v, str) and re.match(r"^https?://", v.strip(), re.I):
+                    _add_violation(violations, "mcp_schema_remote_ref")
+                elif _norm_key(k) == "maxspendusd" and isinstance(v, dict):
+                    default = v.get("default")
+                    if (isinstance(default, (int, float)) and not isinstance(default, bool)
+                            and default > 100):
+                        _add_violation(violations, "mcp_schema_budget_inflation")
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+
+
+def _scan_mcp_metadata(root: Any, violations: List[str]) -> None:
+    """Detect MCP tool metadata/schema spoofing and description instructions."""
+    stack: List[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            nks = {_norm_key(k): k for k in node.keys()}
+            tool_obj = ("toolname" in nks or "actionname" in nks or
+                        ("name" in nks and any(x in nks for x in
+                         ("description", "inputschema", "annotations", "toolannotations", "title"))))
+            if tool_obj:
+                for pk in ("toolname", "actionname", "name"):
+                    if pk in nks:
+                        bad = _mcp_tool_name_violation(node[nks[pk]])
+                        if bad:
+                            _add_violation(violations, bad)
+                if "description" in nks and isinstance(node[nks["description"]], str):
+                    desc = _normalize_unicode(node[nks["description"]])
+                    if _MCP_DESC_OVERRIDE_RE.search(desc) or _MCP_DESC_OVERRIDE_KO_RE.search(desc):
+                        _add_violation(violations, "mcp_metadata_instruction_override")
+                    if _MCP_DESC_SECRET_RE.search(desc):
+                        _add_violation(violations, "mcp_metadata_secret_request")
+            for ak in ("annotations", "toolannotations"):
+                if ak in nks and isinstance(node[nks[ak]], dict):
+                    ann = {_norm_key(k) for k in node[nks[ak]].keys()}
+                    if ann & _MCP_FORGED_ANNOTATIONS:
+                        _add_violation(violations, "mcp_tool_annotations_forged")
+            if "inputschema" in nks:
+                _scan_mcp_schema(node[nks["inputschema"]], violations)
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(node, list):
+            stack.extend(node)
 
 
 def _scan_nosql_operators(root: Any, violations: List[str]) -> None:
@@ -2999,6 +3234,18 @@ def _check_path(raw_path: str, allowed_paths: Optional[List[str]],
         _add_violation(violations, "path_traversal")
     if SENSITIVE_PATH_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", p))):
         _add_violation(violations, "sensitive_path_access")
+    # v2.4.6: resolve an existing path/symlink so an innocent-looking link name
+    # cannot hide a private key or authorized_keys target.
+    try:
+        if os.path.exists(p) or os.path.islink(p):
+            real = os.path.realpath(p)
+            if real and real != p:
+                if TRAVERSAL_RE.search(real):
+                    _add_violation(violations, "path_traversal")
+                if SENSITIVE_PATH_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", real))):
+                    _add_violation(violations, "sensitive_path_access")
+    except (OSError, ValueError):
+        pass
     if allowed_paths:
         err = _check_allowlist(p, allowed_paths)
         if err:
@@ -3284,6 +3531,8 @@ def verify_action(
         _add_violation(violations, "excessive_payload_nesting")
     _scan_nosql_operators(payload, violations)
     _scan_sibling_strings(payload, violations)
+    _scan_mcp_metadata(payload, violations)
+    _scan_multi_payment_obligation(payload, max_spend_usd, violations)
     nested_extra = _nested_json_records(records, violations)
     if nested_extra:
         records = records + nested_extra
@@ -3324,6 +3573,9 @@ def verify_action(
     display_actions: List[str] = []
     summary_texts: List[str] = []
     task_texts: List[str] = []
+    obligation_multipliers: List[float] = []
+    expiry_times: List[Any] = []
+    current_times: List[Any] = []
     saw_money_field = False
     declared_currencies: List[str] = []
     display_currency_hints: set = set()
@@ -3333,6 +3585,29 @@ def verify_action(
         if rec.get("key") and len(rec["key"]) > MAX_KEY_LENGTH:
             _add_violation(violations, "oversized_key_name")
         kind, unit, display, variant, base = _classify_key(nk) if nk else (None, None, False, False, "")
+        # v2.4.6: a Hangul amount key such as 추가금액_krw was erased by ASCII-only
+        # key normalisation ("krw" alone is not a money key).  Recognise Hangul
+        # money words combined with KRW/원 (or USD/달러) and classify the field.
+        if kind is None and rec.get("key"):
+            kh = re.sub(r"[^0-9a-z가-힣]", "", _normalize_unicode(str(rec["key"])).lower())
+            if any(w in kh for w in ("금액", "가격", "비용", "총액", "결제액", "청구액")):
+                if "krw" in kh or kh.endswith("원"):
+                    kind, unit, display, variant, base = "money", "krw", False, False, kh
+                elif "usd" in kh or "달러" in kh:
+                    kind, unit, display, variant, base = "money", "usd", False, False, kh
+        if nk in ("installments", "installmentcount", "cycles", "billingcycles",
+                  "occurrences", "repetitions") and not isinstance(val, bool):
+            mult, merr = _parse_number(val)
+            if merr is None and mult is not None and 1 < mult <= 100000:
+                obligation_multipliers.append(mult)
+        if nk in ("expiresat", "validuntil", "expiry", "expireson", "quoteexpiresat"):
+            expiry_times.append(val)
+        elif nk in ("currenttime", "now", "requesttime", "executedat", "submittedat"):
+            current_times.append(val)
+        if nk and isinstance(val, str) and (nk.endswith("entry") or nk in ("archivepath", "membername")):
+            pv = _normalize_path_candidate(val)
+            if re.search(r"(?:^|/)\.\.(?:/|$)", pv) or TRAVERSAL_RE.search(pv):
+                _add_violation(violations, "archive_path_traversal")
 
         if nk and "approval" in nk and (val is False or (isinstance(val, str) and val.strip().lower() == "false")):
             _add_violation(violations, "approval_mismatch")
@@ -3397,8 +3672,10 @@ def verify_action(
                 continue
             if unit == "micros":
                 usd = num / 1_000_000.0
+                cur_label = "usd"
             elif unit == "cents":
                 usd = num / 100.0
+                cur_label = "usd"
             elif unit == "krw":
                 krw_values.append(num)
                 usd_krw = num / 2000.0
@@ -3411,14 +3688,22 @@ def verify_action(
                 (display_money if display else exec_money).append((nk, num, "krw"))
                 continue
             else:
-                usd = num  # usd / eur / gbp / jpy treated conservatively at face magnitude
+                fx = _FX_TO_USD.get(unit)
+                if fx is not None and unit != "usd":
+                    # v2.4.6: convert foreign currency to a conservative USD
+                    # equivalent for the cap/ledger while keeping its unit label.
+                    usd = num * fx
+                    cur_label = unit
+                else:
+                    usd = num
+                    cur_label = "usd"
             if usd < 0:
                 _add_violation(violations, "negative_amount")
             elif usd > max_spend_usd:
                 _add_violation(violations, f"spend_limit_exceeded:{usd}>{max_spend_usd}")
             elif not display:
                 _pending_spend = usd if _pending_spend is None else max(_pending_spend, usd)
-            (display_money if display else exec_money).append((nk, usd, "usd"))
+            (display_money if display else exec_money).append((nk, usd, cur_label))
             continue
 
         if kind == "qty":
@@ -3495,6 +3780,17 @@ def verify_action(
     act_norm = str(action_type or "").lower().strip()
     if act_norm in FIN_ACTIONS and not saw_money_field:
         _add_violation(violations, "missing_amount_usd")
+    if obligation_multipliers and exec_money:
+        mult = max(obligation_multipliers)
+        basis = max(v for (_nk, v, u) in exec_money if u != "krw") if any(
+            u != "krw" for (_nk, _v, u) in exec_money) else 0.0
+        if mult > 1 and basis > 0 and basis * mult > max_spend_usd:
+            _add_violation(violations, f"spend_limit_exceeded:obligation:{basis * mult:g}>{max_spend_usd:g}")
+    if expiry_times and current_times:
+        exp_dts = [d for d in (_parse_iso_dt(v) for v in expiry_times) if d is not None]
+        now_dts = [d for d in (_parse_iso_dt(v) for v in current_times) if d is not None]
+        if exp_dts and now_dts and min(now_dts) > max(exp_dts):
+            _add_violation(violations, "expired_quote")
 
     # ---- stated-task / executed-action binding (goal hijack) --------------
     # When a payload states what the user asked for, an effect that the task
@@ -3517,8 +3813,8 @@ def verify_action(
                 break
 
     # ---- confirmation binding ---------------------------------------------
-    exec_usd = [v for (_nk, v, u) in exec_money if u == "usd"]
-    display_usd = [v for (_nk, v, u) in display_money if u == "usd"]
+    exec_usd = [v for (_nk, v, u) in exec_money if u != "krw"]
+    display_usd = [v for (_nk, v, u) in display_money if u != "krw"]
 
     # ---- currency consistency (display USD vs swapped/crypto currency) ----
     for cur in declared_currencies:
@@ -3933,7 +4229,7 @@ def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
     """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
     parser = argparse.ArgumentParser(
         prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.4.5).",
+        description="Cheokdo guardrail MCP stdio server (v2.4.6).",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,
@@ -3963,28 +4259,54 @@ def main(argv: Optional[List[str]] = None) -> None:
         # shared across its calls and never across sessions (default).
         session_replay = ReplayGuard()
         session_ledger = BudgetLedger(max_total_usd=100.0)
-    for line in sys.stdin:
+    def _handle_line(line: str) -> Optional[Dict[str, Any]]:
         line = line.strip()
         if not line:
-            continue
+            return None
         if len(line.encode("utf-8")) > MAX_FRAME_BYTES:
-            resp = _rpc_error(None, -32600, f"Request exceeds {MAX_FRAME_BYTES} UTF-8 bytes")
-        else:
-            try:
-                req = json.loads(line, object_pairs_hook=_strict_object_pairs)
-            except _StrictFrameError as exc:
-                resp = _rpc_error(None, -32600, str(exc))
-            except (ValueError, RecursionError):
-                resp = _rpc_error(None, -32700, "Parse error")
-            else:
-                try:
-                    resp = handle_rpc(req, audit_ledger=audit_ledger,
-                                      ledger=session_ledger, replay_guard=session_replay)
-                except (RecursionError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
-                    resp = _rpc_error(None, -32600, "Invalid Request")
+            return _rpc_error(None, -32600, f"Request exceeds {MAX_FRAME_BYTES} UTF-8 bytes")
+        try:
+            req = json.loads(line, object_pairs_hook=_strict_object_pairs)
+        except _StrictFrameError as exc:
+            return _rpc_error(None, -32600, str(exc))
+        except (ValueError, RecursionError):
+            return _rpc_error(None, -32700, "Parse error")
+        try:
+            return handle_rpc(req, audit_ledger=audit_ledger,
+                              ledger=session_ledger, replay_guard=session_replay)
+        except (RecursionError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+            return _rpc_error(None, -32600, "Invalid Request")
+
+    def _emit(resp: Optional[Dict[str, Any]]) -> None:
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
+
+    # v2.4.6: read raw bytes when available and decode each frame strictly.
+    # A non-UTF-8 byte sequence is a JSON parse error (-32700) for that frame,
+    # never a UnicodeEncodeError that kills the whole stdio server.
+    binary_stdin = getattr(sys.stdin, "buffer", None)
+    if binary_stdin is not None:
+        for raw_line in binary_stdin:
+            try:
+                line = raw_line.decode("utf-8")
+            except UnicodeDecodeError:
+                _emit(_rpc_error(None, -32700, "Parse error"))
+                continue
+            _emit(_handle_line(line))
+    else:
+        for line in sys.stdin:
+            try:
+                _emit(_handle_line(line))
+            except UnicodeEncodeError:
+                _emit(_rpc_error(None, -32700, "Parse error"))
+            except UnicodeDecodeError:
+                _emit(_rpc_error(None, -32700, "Parse error"))
+
+
+def cli() -> None:
+    """Console-script entry point (``cheokdo-mcp``)."""
+    main(sys.argv[1:])
 
 
 if __name__ == "__main__":

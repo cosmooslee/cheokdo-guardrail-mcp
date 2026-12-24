@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cheokdo-guardrail-mcp"
+version = "2.4.6"
+description = "Cheokdo (νόμος) — proof-carrying guardrail MCP server for autonomous AI agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Donggeun Lee", email = "cosmospace.inc@gmail.com" }]
+keywords = ["mcp", "guardrail", "ai-agent", "security", "json-rpc"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+dependencies = []
+
+[project.scripts]
+cheokdo-mcp = "mcp_server:cli"
+
+[tool.setuptools]
+py-modules = ["mcp_server", "cheokdo_ledger"]

@@ -29,6 +29,20 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.4.6 blind-v3 + stdio E2E hardening** — new out-of-sample suite
+  `benchmarks/owasp_blind_v3.py` (137 scenarios: 98 attacks + 39 benign across
+  split-tool chaining, supply-chain scripts, MCP metadata spoofing, currency/
+  timezone budget bypass, IPv6/symlink SSRF, JSON-RPC/UTF-8 boundaries; zero
+  overlap with the 880 scenarios of the five shipped suites). Honest baseline on
+  v2.4.5: TP 53/98 (Recall 54.08%), FN 45, TN 38/39, FP 1. After one minimal
+  repair pass (supply-chain content rules, metadata/schema spoof rules, static
+  FX conversion + obligation/timezone checks, symlink realpath, archive-entry
+  traversal, strict per-frame UTF-8 decode in the stdio loop): TP 93/98
+  (Recall 94.90%), FN 5 (cross-call content chaining, documented P2), TN 39/39,
+  FP 0. Real subprocess E2E tests: `tests/test_stdio_e2e_v246.py` (8), repair
+  unit tests: `tests/test_v246_repair.py` (10). Existing suites remain 643/645
+  default, 645/645 with durable state, 0/235 FP. Details:
+  [docs/cheokdo-v2.4.6-blind-v3.md](docs/cheokdo-v2.4.6-blind-v3.md).
 - **v2.4.5 opt-in durable cross-session ledger & replay guard** — closes the two
   remaining `owasp_blind_v2` restart-session misses in practice without changing the
   default. `state_path=...`, `--state-path PATH` or `CHEOKDO_STATE_PATH=PATH` binds
@@ -143,6 +157,10 @@ illustrates.
 ## 30-Second Quickstart
 
 ```bash
+# Install as a standard package (adds the `cheokdo-mcp` console command)
+python3 -m pip install -e .
+cheokdo-mcp            # stdio MCP server (JSON-RPC 2.0); python3 -m mcp_server also works
+
 # Run the v1 tests without installing the optional v2 dependencies
 python3 -m unittest discover -s tests -p test_mcp_server.py
 python3 -m unittest discover -s tests -p test_cheokdo_ledger.py

@@ -9,3 +9,6 @@ __pycache__/
 *.db-*
 *.key
 .nomos*/
+
+# Local packaging artifacts
+*.egg-info/
