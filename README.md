@@ -1,10 +1,29 @@
 # nomos-guardrail-mcp
 
+**P2-H developer preview** · [Bounded database waits, HTTPS recovery and endurance tests](docs/postgres-p2h.md) · Experimental
+
+**P2-G developer preview** · [Direct PostgreSQL worker, crash recovery demo and verification](docs/postgres-p2g.md) · Experimental
+
+**P2-F developer preview** · [Rust execution, paged escrow ledger, safety and settlement benchmarks](docs/postgres-p2f.md)
+
+**P2-E developer preview** · [Grouped execution, signed settlement and the 100× comparison](docs/postgres-p2e.md) · Merge threshold unmet
+
+**P2-D developer preview** · [Distributed budget allocation, failure drills and latency results](docs/postgres-p2d.md)
+
+**P2-C developer preview** · [Synchronous PostgreSQL, load tests and failure drills](docs/postgres-p2c.md) · [Measurements and limits](docs/postgres-p2c-results.md)
+
+**P2-B developer preview** · [PostgreSQL ledger and multi-server verification](docs/postgres-p2b.md)
+
+**Opt-in v2 developer preview** · [Enforced local dispatch and stateful budget ledger](docs/dispatch-v2.md).
+The preview needs Python 3.10+ and the separate requirements-v2.txt dependency.
+The original server below remains advisory. Its digest supports consistency checks,
+not authentication, mandatory interception or a proof of real-world safety.
+
 > *Nomos (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
-Zero-dependency **proof-carrying safety guardrail** MCP server for AI agents.
+## v1 advisory checker (standard library only)
 
-Every agent action (payment, shell command, HTTP fetch, file read, outbound POST) is checked deterministically against explicit safety invariants in **microseconds**, returning an independently verifiable **SHA-256 certificate**.
+Submitted actions are checked against explicit rules and return a SHA-256 digest. The reported latency measures local rule evaluation before digest creation.
 
 ## Why not only an LLM guardrail?
 - **Deterministic**: same input → same verdict, zero prompt-injection drift.

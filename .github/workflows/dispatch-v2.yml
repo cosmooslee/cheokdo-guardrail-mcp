@@ -1,0 +1,437 @@
+name: Dispatch v2 checks
+on:
+  push:
+    branches: [feature/nomos-v2-enforcement-ledger]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install v2 dependency in an isolated environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-v2.txt
+      - name: Run full suite and require Linux listener coverage
+        run: |
+          .venv/bin/python -W error - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped or not result.testsRun:
+              raise SystemExit(1)
+          PY
+      - name: Check v1 fixtures and concurrent dispatch
+        run: |
+          .venv/bin/python - <<'PY'
+          from benchmarks.guardrail_100 import run_benchmark
+          m = run_benchmark()
+          print(m)
+          assert m["attacks_blocked_tp"] == 75 and m["safe_allowed_tn"] == 25
+          assert m["certificates_verified"] == "100/100"
+          PY
+          .venv/bin/python benchmarks/dispatch_v2.py --repeat 3
+
+  pg-ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: disposable_ci_database
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 3s --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL client
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
+      - name: Build and test the native planner
+        working-directory: native
+        env:
+          NOMOS_TEST_DSN: host=127.0.0.1 dbname=postgres user=postgres password=disposable_ci_database port=${{ job.services.db.ports[5432] }}
+        run: |
+          cargo fmt --check
+          cargo clippy --offline --locked --all-targets -- -D warnings
+          cargo test --offline --locked
+          cargo build --offline --release --locked
+      - name: Exercise independent processes and failures
+        env:
+          NOMOS_TEST_DSN: host=127.0.0.1 dbname=postgres user=postgres password=disposable_ci_database port=${{ job.services.db.ports[5432] }}
+        run: |
+          .venv/bin/python -W error -m pgtests.run
+          .venv/bin/python benchmarks/pg_latency.py --repeat 50
+
+  pg-replicas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise four application containers and PostgreSQL over an internal bridge
+        run: bash benchmarks/pg_cluster.sh
+
+  pg-failover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Crash the writer during 100 live reservations and race recovery
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_failover --cycles 3
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 5 --period-ms 50 --tuned
+
+  pg-soak:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[soak]')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        period_ms: [100, 50]
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify synchronous streaming, sustained admission and full post-promotion audit
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 600 --period-ms ${{ matrix.period_ms }} --tuned
+
+  pg-delay:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[delay]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compare admission paths with delayed standby feedback
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_delay --seconds 60 --delay-ms 2
+
+  pg-interrupt:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[interrupt]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Promote halfway through a fixed-rate workload and audit again after a second promotion
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_ha --seconds 180 --period-ms 50 --interrupt --tuned
+
+  escrow-faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Isolate allocator, promote a spending server and recover undelivered credit
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_escrow_fault
+          .venv/bin/python -W error -m benchmarks.pg_escrow_cli
+          .venv/bin/python -W error -m benchmarks.pg_escrow_stress
+          .venv/bin/python -W error -m benchmarks.pg_escrow_execution
+
+  escrow-load:
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[escrow-load]') || contains(github.event.head_commit.message, '[escrow-compare]') || contains(github.event.head_commit.message, '[escrow-dsync]') || contains(github.event.head_commit.message, '[escrow-pin]'))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - period: 50
+            runner: ubuntu-24.04
+            profile: independent
+          - period: 40
+            runner: ubuntu-24.04
+            profile: independent
+          - period: 40
+            runner: ubuntu-24.04
+            profile: shared-db
+          - period: 40
+            runner: ubuntu-24.04-arm
+            profile: independent
+          - period: 40
+            runner: ubuntu-24.04
+            profile: shared-repeat
+          - period: 40
+            runner: ubuntu-24.04-arm
+            profile: shared-repeat
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Audit 100 concurrent admissions per wave before and after writer promotions
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          args=()
+          seconds=180
+          if [[ "${{ contains(github.event.head_commit.message, '[escrow-compare]') }}" == "true" ]]; then
+            seconds=120
+            args+=(--compare)
+            if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+              export TMPDIR="/mnt/nomos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              sudo install -d -o "$(id -u)" -g "$(id -g)" -m 700 "$TMPDIR"
+              trap 'rmdir "$TMPDIR"' EXIT
+            fi
+          fi
+          if [[ "${{ contains(github.event.head_commit.message, '[escrow-pin]') }}" == "true" ]]; then
+            args+=(--wal-dsync)
+            if [[ "${{ matrix.profile }}" != "shared-repeat" ]]; then args+=(--pin); fi
+          elif [[ "${{ contains(github.event.head_commit.message, '[escrow-dsync]') }}" == "true" ]]; then
+            args+=(--wal-dsync)
+          fi
+          postgres --version
+          uname -m
+          df -hT "${TMPDIR:-/tmp}"
+          nproc
+          if [[ "${{ matrix.profile }}" != "independent" ]]; then args+=(--shared-db); fi
+          .venv/bin/python -W error -m benchmarks.pg_escrow_lab --seconds "$seconds" --period-ms ${{ matrix.period }} "${args[@]}"
+
+  batch-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
+      - name: Verify all three commit boundaries on disposable synchronous pairs
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m benchmarks.pg_batch_fault
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          .venv/bin/python -W error -m benchmarks.pg_native_fault
+          .venv/bin/python -W error -m benchmarks.pg_native_fault --direct
+          .venv/bin/python -W error -m benchmarks.pg_provider_fault
+
+  # Keep the P2-E reproduction available on explicit pushes.
+  execution-compare:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[execution-compare]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            nodes: 4
+          - runner: ubuntu-24.04-arm
+            nodes: 4
+          - runner: ubuntu-24.04
+            nodes: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read the exact P2-D baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2cd7dd8d512bcd9d95adba85255f2258fe723a4f
+          path: baseline-p2d
+          persist-credentials: false
+      - name: Compare completed settlements, audit every receipt and evaluate the 100x threshold
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          df -hT /tmp
+          # A marked push also exercises the longer workload, separately from PR checks.
+          waves=20
+          if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
+          .venv/bin/python -W error -m benchmarks.pg_execution_compare --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d --require-100x
+
+  native-compare:
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.head_ref == 'feature/nomos-v2-enforcement-ledger' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[native-long]'))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [staged, atomic]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        nodes: [4]
+        include:
+          - runner: ubuntu-24.04
+            nodes: 1
+            mode: staged
+          - runner: ubuntu-24.04
+            nodes: 1
+            mode: atomic
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read the exact P2-D baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2cd7dd8d512bcd9d95adba85255f2258fe723a4f
+          path: baseline-p2d
+          persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
+      - name: Require 100x in every trial and enforce 3 ms P95 and 5 ms P99
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          # Prefer the runner's separate disk when present. Both engines and
+          # all four PostgreSQL instances use the same temporary filesystem.
+          if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+            work=$(sudo mktemp -d /mnt/nomos.XXXXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$work"
+            export TMPDIR="$work"
+            trap 'rmdir "$TMPDIR"' EXIT
+          fi
+          df -hT "${TMPDIR:-/tmp}"
+          test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          # A marked push also exercises the longer workload, separately from PR checks.
+          waves=20
+          if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
+          flags=()
+          if [ "${{ matrix.mode }}" = atomic ]; then flags+=(--atomic); fi
+          .venv/bin/python -W error -m benchmarks.pg_native_compare --direct --strict-h --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d "${flags[@]}"
+
+  direct-soak:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[direct-soak]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
+      - name: Check one million signed orders across five in-flight writer crashes
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          # Prefer the runner's separate disk when present. Both engines and
+          # all four PostgreSQL instances use the same temporary filesystem.
+          if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+            work=$(sudo mktemp -d /mnt/nomos.XXXXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$work"
+            export TMPDIR="$work"
+            trap 'rmdir "$TMPDIR"' EXIT
+          fi
+          df -hT "${TMPDIR:-/tmp}"
+          test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          .venv/bin/python -W error -m benchmarks.pg_direct_soak --orders 1000000 --cycles 5 --strict-slo
+
+
+  direct-endurance:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[endurance-100m]')
+    runs-on: ${{ matrix.shard <= 10 && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
+      - name: Audit ten independent 500k windows and report latency separately
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          # Prefer the runner's separate disk when present. Both engines and
+          # all four PostgreSQL instances use the same temporary filesystem.
+          if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+            work=$(sudo mktemp -d /mnt/nomos.XXXXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$work"
+            export TMPDIR="$work"
+            trap 'rmdir "$TMPDIR"' EXIT
+          fi
+          df -hT "${TMPDIR:-/tmp}"
+          test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          .venv/bin/python -W error -m benchmarks.pg_endurance \
+            --orders 100000000 --window-orders 500000 --shards 20 \
+            --shard "${{ matrix.shard }}" --campaign "$GITHUB_SHA" --report "$RUNNER_TEMP/nomos.json"
+          echo "endurance evidence $(gzip -cn "$RUNNER_TEMP/nomos.json" | base64 -w0)"
