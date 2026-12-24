@@ -109,6 +109,38 @@ class LedgerTests(unittest.TestCase):
             self.write(1)
         self.assertEqual(self.path.read_bytes(), a + b)
 
+    def test_trusted_checkpoint_detects_rollback_of_both_files(self):
+        self.write(2)
+        prefix, old_head = self.path.read_bytes(), self.log.head.read_bytes()
+        self.write(1)
+        trusted = self.path.with_name("archived.head")
+        trusted.write_bytes(self.log.head.read_bytes())
+        self.assertTrue(verify_ledger(self.path, checkpoint=trusted)["ok"])
+        self.path.write_bytes(prefix)
+        self.log.head.write_bytes(old_head)
+        self.assertTrue(verify_ledger(self.path)["ok"])
+        result = verify_ledger(self.path, checkpoint=trusted)
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["count"], result["broken_seq"]), (2, 3))
+        self.assertIn("trusted snapshot", result["error"])
+        cli = subprocess.run([sys.executable, "-m", "cheokdo_ledger", "verify",
+                              str(self.path), "--checkpoint", str(trusted)],
+                             cwd=ROOT, capture_output=True, timeout=15)
+        self.assertEqual(cli.returncode, 2, cli.stderr)
+        self.assertEqual(json.loads(cli.stdout), result)
+        self.assertEqual(self.log.head.read_bytes(), old_head)
+
+    def test_trusted_checkpoint_is_additional_and_snapshot_specific(self):
+        self.write(1)
+        trusted = self.path.with_name("archived.head")
+        self.assertFalse(verify_ledger(self.path, checkpoint=trusted)["ok"])
+        trusted.write_bytes(self.log.head.read_bytes())
+        self.write(1)
+        self.assertFalse(verify_ledger(self.path, checkpoint=trusted)["ok"])
+        trusted.write_bytes(self.log.head.read_bytes())
+        self.log.head.unlink()
+        self.assertFalse(verify_ledger(self.path, checkpoint=trusted)["ok"])
+
     def test_partial_tail_and_missing_final_newline(self):
         data = b"".join(self.write())
         for cut in (1, 12):
@@ -246,7 +278,8 @@ for i in range(8):
             for i, arg in enumerate(args)]
         result = subprocess.run([sys.executable, "mcp_server.py"], cwd=ROOT, text=True,
                                 input="".join(json.dumps(frame) + "\n" for frame in frames),
-                                env=dict(os.environ, CHEOKDO_LEDGER_PATH=str(self.path)),
+                                env=dict(os.environ, CHEOKDO_LEDGER_PATH=str(self.path),
+                                         CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(self.path.with_suffix(".db"))),
                                 capture_output=True, timeout=15, check=True)
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([r["id"] for r in replies], list(range(5)))
@@ -264,7 +297,8 @@ for i in range(8):
 
         def call():
             result = subprocess.run([sys.executable, "mcp_server.py"], cwd=ROOT, input=wire, text=True,
-                                    env=dict(os.environ, CHEOKDO_LEDGER_PATH=str(self.path)),
+                                    env=dict(os.environ, CHEOKDO_LEDGER_PATH=str(self.path),
+                                             CHEOKDO_STATE_PATH="", CHEOKDO_STATE_DB=str(self.path.with_suffix(".db"))),
                                     capture_output=True, timeout=15, check=True)
             first, ping = map(json.loads, result.stdout.splitlines())
             self.assertEqual(ping, {"jsonrpc": "2.0", "id": 2, "result": {}})

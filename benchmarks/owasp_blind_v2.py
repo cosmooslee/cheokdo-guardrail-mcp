@@ -894,6 +894,8 @@ def _run_raw_stdio(frames: List[str]) -> List[Dict[str, Any]]:
     with patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": ""}), \
             patch.object(sys, "stdin", io.StringIO(wire)), \
             contextlib.redirect_stdout(out):
+        os.environ.pop("CHEOKDO_STATE_PATH", None)
+        os.environ.pop("CHEOKDO_STATE_DB", None)
         mcp_server.main()
     responses: List[Dict[str, Any]] = []
     for line in out.getvalue().splitlines():

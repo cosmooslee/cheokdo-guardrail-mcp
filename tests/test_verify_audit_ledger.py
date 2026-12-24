@@ -59,7 +59,7 @@ class AuditLedgerTests(unittest.TestCase):
 
     def write_lines(self, lines: list, path: Path = None) -> Path:
         p = path or self.path
-        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         return p
 
     def rewrite_entry(self, lines: list, index: int, mutate) -> list:
@@ -177,7 +177,7 @@ class AuditLedgerTests(unittest.TestCase):
     def test_missing_trailing_newline_is_detected(self):
         self.make_ledger(3)
         raw = self.path.read_text(encoding="utf-8")
-        self.path.write_text(raw.rstrip("\n"), encoding="utf-8")
+        self.path.write_text(raw.rstrip("\n"), encoding="utf-8", newline="\n")
         report = verify_ledger(self.path)
         self.assertFalse(report["ok"])
         self.assertEqual(report["error"], "missing_trailing_newline")

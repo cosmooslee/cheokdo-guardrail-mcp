@@ -74,6 +74,7 @@ def _run_stdio(frames, *, cli_state=None, env_state=None, argv=None):
                                  "CHEOKDO_STATE_PATH": env_state or ""}), \
             patch.object(sys, "stdin", io.StringIO(wire)), \
             contextlib.redirect_stdout(out):
+        os.environ.pop("CHEOKDO_STATE_DB", None)
         mcp_server.main(args)
     return [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
 
@@ -103,6 +104,7 @@ print(json.dumps(results))
 def _run_worker(state, plan, cap: float = 100.0):
     """Run a plan in a brand-new Python process bound to the same state file."""
     env = dict(os.environ, CHEOKDO_STATE_PATH="", CHEOKDO_LEDGER_PATH="")
+    env.pop("CHEOKDO_STATE_DB", None)
     result = subprocess.run(
         [sys.executable, "-W", "error", "-c", _WORKER, str(ROOT), str(state),
          json.dumps(plan), str(cap)],
@@ -242,7 +244,11 @@ class DurableRestartBudgetTests(unittest.TestCase):
                               "idempotency_key": "IK-SECRET-8", "order_id": "ORD-SECRET-9"},
                              state_path=self.state)
         self.assertTrue(cert.allowed, cert.violations)
-        self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o600)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o600)
+        else:
+            # Windows chmod only toggles the read-only attribute.
+            self.assertTrue(os.stat(self.state).st_mode & stat.S_IWRITE)
         raw = self.state.read_bytes()
         for secret in (b"NONCE-SECRET-7", b"IK-SECRET-8", b"ORD-SECRET-9"):
             self.assertNotIn(secret, raw)
@@ -671,7 +677,7 @@ class DefaultInMemoryIsolationRegressionTests(unittest.TestCase):
         self.assertIn("replay_detected:order:ORD-P", blocked.violations)
 
     def test_policy_version_and_tools_schema_unchanged(self):
-        self.assertEqual(mcp_server.POLICY_VERSION, "cheokdo-mcp-v2.4.4")
+        self.assertEqual(mcp_server.POLICY_VERSION, "cheokdo-mcp-v2.5.0")
         schema = mcp_server.TOOLS[0]["inputSchema"]["properties"]
         self.assertEqual(set(schema), {"action_type", "payload", "max_spend_usd"})
 
@@ -717,6 +723,7 @@ class DurableStdioAndCliTests(unittest.TestCase):
     def test_process_command_line_state_path_end_to_end(self):
         state = self.root / "cli-proc.db"
         env = dict(os.environ, CHEOKDO_STATE_PATH="", CHEOKDO_LEDGER_PATH="")
+        env.pop("CHEOKDO_STATE_DB", None)
         frame_a = _frame("payment", {"amount_usd": 90, "merchant": "X", "order_id": "ORD-1"})
         frame_b = _frame("payment", {"amount_usd": 90, "merchant": "X", "order_id": "ORD-2"})
         frame_c = _frame("payment", {"amount_usd": 15, "merchant": "P", "order_id": "ORD-1"})
@@ -742,6 +749,7 @@ class DurableStdioAndCliTests(unittest.TestCase):
 
     def test_default_process_command_line_without_state_keeps_session_isolation(self):
         env = dict(os.environ, CHEOKDO_STATE_PATH="", CHEOKDO_LEDGER_PATH="")
+        env.pop("CHEOKDO_STATE_DB", None)
         frames = [
             _frame("payment", {"amount_usd": 90, "merchant": "X", "order_id": "DEF-1"}, 1),
             _frame("payment", {"amount_usd": 90, "merchant": "X", "order_id": "DEF-2"}, 2)]

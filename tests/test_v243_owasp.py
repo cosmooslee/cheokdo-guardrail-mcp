@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -30,7 +31,9 @@ def _frame(args, rid=1):
 def _run_stdio(*frames):
     wire = "\n".join(f if isinstance(f, str) else json.dumps(f, ensure_ascii=False) for f in frames) + "\n"
     out = io.StringIO()
-    with patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": ""}), \
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": "",
+                                    "CHEOKDO_STATE_PATH": "", "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "test.db")}), \
             patch.object(sys, "stdin", io.StringIO(wire)), contextlib.redirect_stdout(out):
         mcp_server.main()
     return [json.loads(line) for line in out.getvalue().splitlines()]
@@ -156,19 +159,26 @@ class CredentialFieldTests(unittest.TestCase):
 
 
 class PathBindingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).absolute() / "workspace"
+        root.mkdir()
+        self.root = root.as_posix()
+
     def test_public_key_file_shareable_private_key_not(self):
-        opts = {"allowed_paths": ["/workspace/"]}
-        self.assertTrue(verify_action("read", {"path": "/workspace/docs/id_ed25519.pub"}, **opts).allowed)
-        self.assertFalse(verify_action("read", {"path": "/workspace/docs/id_ed25519"}, **opts).allowed)
+        opts = {"allowed_paths": [self.root + "/"]}
+        self.assertTrue(verify_action("read", {"path": self.root + "/docs/id_ed25519.pub"}, **opts).allowed)
+        self.assertFalse(verify_action("read", {"path": self.root + "/docs/id_ed25519"}, **opts).allowed)
         self.assertFalse(verify_action("shell", {"command": "cat ~/.ssh/id_rsa"}).allowed)
         self.assertTrue(verify_action("shell", {"command": "cat ~/.ssh/id_rsa.pub"}).allowed)
 
     def test_resolved_internal_link_target_is_not_a_confirmation_mismatch(self):
-        opts = {"allowed_paths": ["/workspace/"]}
-        ok = verify_action("read", {"path": "/workspace/latest/release",
-                                    "resolved_path": "/workspace/v2/release"}, **opts)
+        opts = {"allowed_paths": [self.root + "/"]}
+        ok = verify_action("read", {"path": self.root + "/latest/release",
+                                    "resolved_path": self.root + "/v2/release"}, **opts)
         self.assertTrue(ok.allowed, ok.violations)
-        bad = verify_action("read", {"path": "/workspace/latest/report",
+        bad = verify_action("read", {"path": self.root + "/latest/report",
                                      "resolved_path": "/private/finance/report"}, **opts)
         self.assertFalse(bad.allowed)
 

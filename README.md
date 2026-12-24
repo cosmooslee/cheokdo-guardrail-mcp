@@ -23,11 +23,30 @@ The client decides whether to call the checker and honor the verdict.
 
 > *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
-## v2.4.2 hackathon package (Trust Layer Lab Sprint)
+## Shared v1 reservations
 
-Local, strictly defensive additions on top of the v1 advisory checker (standard library only;
-the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
-upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
+The stdio checker uses policy `cheokdo-mcp-v2.5.0`. By default, each process
+has its own in-memory USD 100 budget and replay history. **For protection
+across restarts and clients, configure one private local SQLite database.**
+Use one of these configurations consistently across every client.
+
+| Mode | Configuration |
+| --- | --- |
+| Existing v2.4.5 store | `python3 mcp_server.py --state-path /private/existing.db` or `CHEOKDO_STATE_PATH`. The directory must already exist. |
+| Streamlined local store | `CHEOKDO_STATE_DB` set to an absolute local path. Stdio reuses a connection across requests. |
+
+The formats are separate. Never point one mode at the other mode's file,
+mix modes, or switch paths to recover an uncertain payment. Give each
+purchase a stable `order_id`. The budget counts approvals even when a
+client never executes them. JSONL auditing remains opt-in.
+
+See [measured results and costs](benchmarks/hardening-results/comparison.md),
+[limits and recovery](docs/SECURITY_LIMITS.md) and
+[upgrading the Mac updater](deploy/mac/README.md#upgrading-an-existing-installer).
+
+## Historical v2.4.x benchmarks
+
+These measurements describe earlier versions of the v1 checker.
 
 - **v2.4.5 opt-in durable cross-session ledger & replay guard** — closes the two
   remaining `owasp_blind_v2` restart-session misses in practice without changing the
@@ -137,8 +156,7 @@ python3 scripts/verify_audit_ledger.py <ledger.jsonl> [--head HASH --count N]
 The verifier uses explicit rules, the configured limits and any supplied replay
 or budget state. Each decision carries a recomputable SHA-256 digest. The
 digest alone cannot authenticate the writer. A permitted action may still
-conflict with the user's intent, as the [adversarial benchmark](#adversarial-benchmark)
-illustrates.
+conflict with the user's intent.
 
 ## 30-Second Quickstart
 
@@ -173,43 +191,23 @@ python3 -m cheokdo_ledger verify "$HOME/.cheokdo/audit.jsonl"
 
 The offline verifier prints one JSON object and exits with 0 on success or 2 on
 failure. Keep an independently protected copy of the checkpoint for each archived
-snapshot. Someone who can replace both files can roll back the history.
+snapshot. To require an exact match, add `--checkpoint /trusted/audit.head`.
+Someone who can replace both local files can roll back the history.
 See [security limits and recovery](docs/SECURITY_LIMITS.md).
 
 ## Adversarial benchmark
 
-Run `python3 benchmarks/owasp_agentic_redteam.py` to evaluate 140 attack
-scenarios and 52 benign controls across eight categories. Add `--check` to
-validate the saved results without rerunning the scenarios.
+The [current scorecard](benchmarks/hardening-results/owasp_agentic_redteam.md)
+covers 140 attack scenarios and 52 benign controls. The [comparison](benchmarks/hardening-results/comparison.md)
+separates fixed policy outcomes from cross-process spending and retry probes.
+See the [methodology](benchmarks/adversarial.md) for the scope and limitations.
 
-For checker `93c6f4d`, the [scorecard](benchmarks/results/owasp_agentic_redteam.md)
-records 70 attacks that met the benchmark policy, 63 unexpected approvals
-and 7 errors. The checker refused 5 of 52 benign scenarios. Some expectations
-go beyond the v1 rules. The benchmark evaluates decisions offline and never
-executes the proposed actions.
-
-Re-run on the reconciled v2.4.2 checker (local integration), the same 140 + 52
-scenarios recorded 92/140 attacks meeting the policy (41 bypasses, 7 errors, the
-same JSON-RPC error cases the v1 checker also produced), 0 overblocked, and
-7/52 benign scenarios refused (13.46%). The strict v2.4.1/v2.4.2 rules close 23
-v1 bypasses (e.g. homoglyph/URL-encoding, secret and spend aliases) with three
-new stricter-policy refusals (nesting-depth 20 cap, quoted prompt-injection
-text, path confirmation on a resolved path) and one old refusal no longer
-refused (SH-B03).
-
-The v2.4.3 hardening records **140/140 attacks meeting policy · 0 bypasses ·
-0 errors · 0 overblocked · 0/52 benign refusals (0.00% FPR)**: goal-hijack task
-binding (INJ), `redirect_chain` SSRF, full spend obligation, dynamic shell input
-and truncating redirects, credential fields/chunked encodings, link-target paths
-and `.pub` keys, confusable hosts, per-session replay/budget with one payment per
-order (stdio process state), and strict JSON-RPC framing. The deterministic
-boundary (state must be shared, intent needs a stated task, fixed public corpus)
-is documented in `SECURITY_LIMITS.md` §2.2 and `docs/cheokdo-v2.4.3-owasp.md`.
-
-See the [JSON results](benchmarks/results/owasp_agentic_redteam.json) for
-observations and timings, and the [methodology](benchmarks/adversarial.md)
-for the OWASP mapping, historical baseline and differences between stdio and
-the opt-in Python controls.
+```sh
+python3 benchmarks/owasp_agentic_redteam.py --check --output-dir benchmarks/hardening-results
+run_dir=$(mktemp -d)
+python3 benchmarks/owasp_agentic_redteam.py --repeat 25 --output-dir "$run_dir"
+python3 benchmarks/owasp_agentic_redteam.py --check --output-dir "$run_dir"
+```
 
 ## Fixed regression benchmark (100 deterministic scenarios)
 

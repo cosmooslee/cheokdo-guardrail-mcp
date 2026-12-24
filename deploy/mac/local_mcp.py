@@ -1,7 +1,7 @@
 """Per-user macOS stdio deployment for cosmooslee/cheokdo-guardrail-mcp.
 
 Only the zero-dependency local verifier is activated. No payment, dispatch,
-database provisioning, environment credentials or HTTP listener.
+external database provisioning, environment credentials or HTTP listener.
 """
 from __future__ import annotations
 
@@ -125,9 +125,12 @@ def smoke(path):
     requests = [dict(id=1, method="initialize"), dict(method="notifications/initialized"),
                 dict(id=2, method="tools/list"), call(3, 1), call(4, 101)]
     wire = "".join(json.dumps(dict(r, jsonrpc="2.0")) + "\n" for r in requests)
-    result = subprocess.run([PYTHON, "-I", "-B", str(path)], input=wire, text=True,
-                            capture_output=True, timeout=10, cwd=path.parent,
-                            env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+    # The synthetic approval must never charge the user's live budget.
+    with tempfile.TemporaryDirectory() as tmp:
+        result = subprocess.run([PYTHON, "-I", "-B", str(path)], input=wire, text=True,
+                                capture_output=True, timeout=10, cwd=path.parent,
+                                env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8",
+                                     "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "smoke.db")})
     check(result.returncode == 0, "MCP server failed to start")
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     check([r.get("id") for r in rows] == [1, 2, 3, 4], "Invalid MCP responses")

@@ -103,9 +103,11 @@ class AdversarialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             audit = output / "must-not-exist.jsonl"
-            with patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": str(audit)}):
+            db = output / "must-not-exist.db"
+            with patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": str(audit), "CHEOKDO_STATE_DB": str(db)}):
                 report = bench.run_benchmark(2)
             self.assertFalse(audit.exists())
+            self.assertFalse(db.exists())
             bench.write_reports(report, output)
             md = (output / "adversarial_scorecard.md").read_text(encoding="utf-8")
             saved = json.loads((output / "adversarial_scorecard.json").read_text(encoding="utf-8"))

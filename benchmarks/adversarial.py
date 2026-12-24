@@ -11,6 +11,7 @@ import platform
 import random
 import subprocess
 import sys
+import tempfile
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -67,7 +68,12 @@ def read_response(line, rid, *, malformed=False):
 def run_stdio(case, frame):
     """Feed the real line reader one isolated session, including parse failures."""
     output = io.StringIO()
-    with patch.object(sys, "stdin", io.StringIO(frame + "\n")), redirect_stdout(output):
+    # Isolate trials, never authorize a fixture against the operator's database.
+    # All frames in a scenario use the same database. SQLite I/O stays timed.
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+        "CHEOKDO_STATE_PATH": "",
+        "CHEOKDO_STATE_DB": str(Path(tmp).absolute() / "state.db"), "CHEOKDO_LEDGER_PATH": "",
+    }), patch.object(sys, "stdin", io.StringIO(frame + "\n")), redirect_stdout(output):
         start = perf_counter_ns()
         try:
             server.main()
@@ -86,15 +92,32 @@ def run_stdio(case, frame):
 
 def run_direct(case):
     """Never run stdio patches in parallel. Only the verifier is shared by workers."""
+    if case.profile == "paths":
+        # Mount the entire synthetic tree under one private directory. Preserve
+        # every component, including destinations outside the allowed subtree.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).absolute().as_posix()
+            Path(root, "workspace").mkdir()
+            return _run_direct(case, root)
+    return _run_direct(case)
+
+
+def _run_direct(case, root=None):
     ledger = None
     if case.profile == "paths":
-        options = {"allowed_paths": ["/workspace/"]}
+        options = {"allowed_paths": [root + "/workspace/"]}
     else:
         ledger = server.BudgetLedger(max_total_usd=corpus.LIMIT_USD)
         options = {"ledger": ledger, "replay_guard": server.ReplayGuard()}
     barrier = threading.Barrier(len(case.calls), timeout=10) if case.profile == "race" else None
 
     def attempt(args):
+        if root is not None:
+            payload = dict(args["payload"])
+            for field in ("path", "resolved_path"):
+                if field in payload and payload[field].startswith("/"):
+                    payload[field] = root + payload[field]
+            args = dict(args, payload=payload)
         if barrier:
             barrier.wait()
         start = perf_counter_ns()

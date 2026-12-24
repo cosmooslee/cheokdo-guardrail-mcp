@@ -192,7 +192,7 @@ class FalsePositiveTighteningTests(unittest.TestCase):
             self.assertFalse(verify_action("shell", {"command": cmd}).allowed, cmd)
 
     def test_policy_version_bumped(self):
-        self.assertEqual(POLICY_VERSION, "cheokdo-mcp-v2.4.4")
+        self.assertEqual(POLICY_VERSION, "cheokdo-mcp-v2.5.0")
 
 
 if __name__ == "__main__":

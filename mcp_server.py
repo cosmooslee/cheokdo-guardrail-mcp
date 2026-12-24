@@ -4,18 +4,6 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
-v2.4.5 opt-in durable cross-session state (decision rules unchanged):
-  * Default stays in-memory per process: one stdio process is one session.
-  * state_path=... / --state-path / CHEOKDO_STATE_PATH binds BudgetLedger and
-    ReplayGuard to one local SQLite file (stdlib only). The cumulative USD
-    budget and the replay set (idempotency_key, nonce, financial order_id) are
-    checked and reserved inside one BEGIN IMMEDIATE transaction, so they
-    survive a process restart and are shared atomically between concurrent
-    processes. Replay identifiers are stored as SHA-256 digests only.
-  * A corrupt, truncated, symlinked, foreign-schema, missing or read-only
-    state file yields a denial certificate with a durable_state_* violation
-    (fail-closed); it never falls back to empty in-memory state.
-
 v2.4.2 structural generalization (driven by an out-of-sample blind suite):
   * Shell pipeline / decoder / interpreter analysis: literal pipelines through
     base64/base32/xxd/tr/printf/gunzip/rev are simulated and the decoded text is
@@ -48,9 +36,7 @@ v2.4.1 hardening (general, input-shape independent):
     false positives on echo/grep/git-commit string literals.
 
 Usage (plug into Claude Desktop / Cursor / any MCP client):
-  python3 -m cheokdo.mcp_server
-  python3 mcp_server.py --state-path /var/lib/cheokdo/state.db
-  CHEOKDO_STATE_PATH=/var/lib/cheokdo/state.db python3 mcp_server.py
+  python3 mcp_server.py
 """
 
 from __future__ import annotations
@@ -58,7 +44,6 @@ from __future__ import annotations
 import argparse
 import base64
 import codecs
-import gzip
 import hashlib
 import ipaddress
 import json
@@ -74,10 +59,13 @@ import tempfile
 import threading
 import time
 import unicodedata
-from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, field
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 if TYPE_CHECKING:
     from cheokdo_ledger import AuditLedger
@@ -86,16 +74,15 @@ if TYPE_CHECKING:
 # A shared critical section covers pairs of guards, including direct API calls.
 _STATE_LOCK = threading.Lock()
 
-POLICY_VERSION = "cheokdo-mcp-v2.4.4"
+POLICY_VERSION = "cheokdo-mcp-v2.5.0"
 
 MAX_PAYLOAD_DEPTH = 20
 
 # JSON-RPC transport limits: reject a frame over 65,536 UTF-8 bytes before the
 # newline, or deeper than 64 container levels counting the request as level 1.
-MAX_FRAME_BYTES = 65536
+MAX_FRAME_BYTES = 65_536
+SESSION_LIMIT_USD = 100.0
 MAX_FRAME_DEPTH = 64
-# Object key names are short identifiers.  Capping them stops a single
-# 40,000-character key from forcing the normaliser to allocate/scan megabytes.
 MAX_KEY_LENGTH = 512
 # request(1) -> params(2) -> arguments(3) -> payload(4): a payload nested 60
 # levels below its own root reaches level 64 of the frame.
@@ -300,6 +287,31 @@ def _decode_ansi_c(s: str) -> str:
     return re.sub(r"\$'((?:[^'\\]|\\.)*)'", repl, s)
 
 
+def _inspection_text(text: str) -> str:
+    """Compatibility view for detecting disguised syntax, never for execution."""
+    if text.isascii():
+        return text
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf"
+                   and not ("\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef"))
+
+
+def _strict_unquote(val: str, rounds: int = 4, *, compatibility: bool = False) -> str:
+    cur = _inspection_text(val) if compatibility else val
+    for _ in range(rounds):
+        if "%" not in cur:
+            return cur
+        nxt = unquote(cur, errors="strict")
+        if compatibility:
+            nxt = _inspection_text(nxt)
+        if nxt == cur:
+            return cur
+        cur = nxt
+    if re.search(r"%[0-9a-fA-F]{2}", cur):
+        raise ValueError("too many encoding layers")
+    return cur
+
+
 def _canonicalize_shell(cmd: str) -> str:
     # Remove simple quote-splitting (r'm' -> rm, r""m -> rm) and backslash escapes (\rm -> rm)
     s = cmd.replace("\\", "")
@@ -308,17 +320,6 @@ def _canonicalize_shell(cmd: str) -> str:
     return s
 
 
-# ---------------------------------------------------------------------------
-# v2.4.5 opt-in durable cross-session state (SQLite, Python stdlib only)
-# ---------------------------------------------------------------------------
-# Default behaviour is unchanged: BudgetLedger and ReplayGuard keep their state
-# in memory for one process.  Passing state_path=... (or CHEOKDO_STATE_PATH /
-# --state-path) binds both guards to one local SQLite file so the cumulative
-# spend and the replay set survive process restarts and are shared atomically
-# between concurrent processes.  An unreadable, corrupt or unwritable state
-# file denies the action (fail-closed); it is never treated as empty state.
-# Replay identifiers are stored as SHA-256 digests only (fixed-size keys, no
-# plaintext nonce/order_id in the state file).
 DURABLE_STATE_ENV = "CHEOKDO_STATE_PATH"
 _DURABLE_SCHEMA = "cheokdo-durable-state-1"
 _DURABLE_BUSY_TIMEOUT_S = 10.0
@@ -350,7 +351,7 @@ class DurableTransaction:
     def __init__(self, conn: Any) -> None:
         self._conn = conn
 
-    def budget_state(self) -> Tuple[float, int]:
+    def budget_state(self) -> Tuple[Fraction, int]:
         row = self._conn.execute(
             "SELECT spent_usd, tx_count FROM budget WHERE id = 1").fetchone()
         if row is None or len(row) != 2:
@@ -360,7 +361,17 @@ class DurableTransaction:
                 or not math.isfinite(spent) or spent < 0
                 or count < 0 or count > _DURABLE_MAX_TX_COUNT):
             raise DurableStateError("corrupt", "invalid budget row")
-        return float(spent), int(count)
+        # Keep the v2.4.5 REAL column for readers and bind the exact remainder
+        # to the same transaction. Legacy files have only the REAL projection.
+        row = self._conn.execute("SELECT value FROM meta WHERE key='spent_exact'").fetchone()
+        if row is None:
+            return Fraction(str(spent)), count
+        if not isinstance(row[0], str) or not re.fullmatch(r"[0-9]{1,660}(?:/[1-9][0-9]{0,329})?", row[0]):
+            raise DurableStateError("corrupt", "invalid exact balance")
+        exact = Fraction(row[0])
+        if exact > sys.float_info.max or float(exact) != spent or (exact and not count):
+            raise DurableStateError("corrupt", "inconsistent exact balance")
+        return exact, count
 
     def has_key(self, key: str) -> bool:
         row = self._conn.execute(
@@ -372,20 +383,25 @@ class DurableTransaction:
         self._conn.execute("INSERT OR IGNORE INTO replay(key_hash) VALUES (?)",
                            (_durable_key_digest(key),))
 
-    def record_spend(self, amount_usd: float) -> Tuple[float, int]:
+    def record_spend(self, amount_usd: Fraction) -> Tuple[Fraction, int]:
         spent, count = self.budget_state()
-        if (isinstance(amount_usd, bool) or not isinstance(amount_usd, (int, float))
-                or not math.isfinite(amount_usd) or amount_usd < 0):
+        if not isinstance(amount_usd, Fraction):
+            if not _valid_limit(amount_usd):
+                raise DurableStateError("corrupt", "invalid spend amount")
+            amount_usd = Fraction(str(amount_usd))
+        if amount_usd < 0:
             raise DurableStateError("corrupt", "invalid spend amount")
-        new_spent = spent + float(amount_usd)
+        new_spent = spent + amount_usd
         new_count = count + 1
-        if not math.isfinite(new_spent) or new_count > _DURABLE_MAX_TX_COUNT:
+        if new_spent > sys.float_info.max or new_count > _DURABLE_MAX_TX_COUNT:
             raise DurableStateError("corrupt", "budget overflow")
         cursor = self._conn.execute(
             "UPDATE budget SET spent_usd = ?, tx_count = ? WHERE id = 1",
-            (new_spent, new_count))
+            (float(new_spent), new_count))
         if cursor.rowcount != 1:
             raise DurableStateError("corrupt", "budget row missing")
+        self._conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('spent_exact', ?)",
+                           (str(new_spent),))
         return new_spent, new_count
 
     def replay_count(self) -> int:
@@ -445,7 +461,7 @@ class DurableState:
             parent = os.stat(self.directory)
         except OSError as exc:
             raise DurableStateError("unavailable", f"state directory missing errno={exc.errno}") from None
-        if not stat.S_ISDIR(parent.st_mode):
+        if not stat.S_ISDIR(parent.st_mode) or not parent.st_mode & 0o222:
             raise DurableStateError("unavailable", "state directory is not a directory")
         try:
             fd, tmp = tempfile.mkstemp(prefix=f".{self.name}.", suffix=".init", dir=self.directory)
@@ -455,7 +471,7 @@ class DurableState:
             os.close(fd)
             conn = sqlite3.connect(tmp, timeout=_DURABLE_BUSY_TIMEOUT_S, isolation_level=None)
             try:
-                conn.execute("PRAGMA synchronous = FULL")
+                conn.execute("PRAGMA synchronous = EXTRA")
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute("CREATE TABLE budget ("
                              "id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -469,7 +485,7 @@ class DurableState:
             finally:
                 conn.close()
             os.chmod(tmp, 0o600)
-            with open(tmp, "rb") as stream:
+            with open(tmp, "r+b") as stream:
                 os.fsync(stream.fileno())
             try:
                 os.link(tmp, self.path)
@@ -504,11 +520,15 @@ class DurableState:
     def _connect(self) -> Any:
         if self._lstat_existing() is None:
             raise DurableStateError("unavailable", "state file missing")
+        conn = None
         try:
-            conn = sqlite3.connect(self.path, timeout=_DURABLE_BUSY_TIMEOUT_S, isolation_level=None)
+            uri = Path(self.path).as_uri() + "?mode=rw"
+            conn = sqlite3.connect(uri, uri=True, timeout=_DURABLE_BUSY_TIMEOUT_S, isolation_level=None)
             conn.execute(f"PRAGMA busy_timeout = {int(_DURABLE_BUSY_TIMEOUT_S * 1000)}")
-            conn.execute("PRAGMA synchronous = FULL")
+            conn.execute("PRAGMA synchronous = EXTRA")
         except sqlite3.Error as exc:
+            if conn is not None:
+                conn.close()
             raise self._error_from_sqlite(exc) from None
         return conn
 
@@ -545,6 +565,9 @@ class DurableState:
     def transaction(self):
         """BEGIN IMMEDIATE scope: check + reserve + commit atomically."""
         self._ensure_state_file()
+        info = self._lstat_existing()
+        if info is None or not info.st_mode & 0o222:
+            raise DurableStateError("unavailable", "state is not writable")
         conn = self._connect()
         try:
             try:
@@ -582,10 +605,11 @@ class DurableState:
             raise DurableStateError("unavailable", "state file missing")
         conn = self._connect()
         try:
+            conn.execute("BEGIN")
             self._validate_schema(conn)
             tx = DurableTransaction(conn)
             spent, count = tx.budget_state()
-            return {"path": self.path, "spent_usd": spent, "tx_count": count,
+            return {"path": self.path, "spent_usd": float(spent), "tx_count": count,
                     "replay_count": tx.replay_count()}
         except sqlite3.Error as exc:
             raise self._error_from_sqlite(exc) from None
@@ -595,11 +619,12 @@ class DurableState:
             except sqlite3.Error:
                 pass
 
-    def read_budget(self) -> Tuple[float, int]:
+    def read_budget(self) -> Tuple[Fraction, int]:
         if self._lstat_existing() is None:
             self._ensure_state_file()
         conn = self._connect()
         try:
+            conn.execute("BEGIN")
             self._validate_schema(conn)
             return DurableTransaction(conn).budget_state()
         except sqlite3.Error as exc:
@@ -617,11 +642,7 @@ def durable_snapshot(state_path: Any) -> Dict[str, Any]:
 
 
 class ReplayGuard:
-    """Blocks duplicate idempotency_key/nonce replay attacks across agent calls.
-
-    In memory by default.  With state_path=... the seen set is one SQLite file
-    shared atomically across restarts and concurrent processes (v2.4.5).
-    """
+    """Scope one set of accepted request and payment identities to one session."""
 
     def __init__(self, state_path: Optional[Any] = None) -> None:
         self._seen: set = set()
@@ -634,52 +655,49 @@ class ReplayGuard:
     def durable(self) -> bool:
         return self._durable_state is not None
 
-    def _check(self, key: str) -> Optional[str]:
-        if key and key in self._seen:
-            return f"replay_detected:{key}"
+    @staticmethod
+    def _identities(payload, payment, digest):
+        identities = set()
+        stack = [payload]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict):
+                for key, value in node.items():
+                    name = _norm_key(key)
+                    if name in ("idempotencykey", "idempotencytoken", "nonce", "requestnonce", "clientrequestid"):
+                        namespace = "request"
+                    elif payment and name in ("orderid", "ordernumber", "orderref", "ordertoken"):
+                        namespace = "order"
+                    else:
+                        if isinstance(value, (list, dict)):
+                            stack.append(value)
+                        continue
+                    if type(value) not in (str, int) or not str(value).strip():
+                        raise ValueError("invalid replay identifier")
+                    identities.add((namespace, str(value).strip()))
+        if payment and not identities:
+            # Exact retries without an ID. Distinct purchases should use order IDs.
+            identities.add(("payload", digest))
+        return identities
+
+    def _check(self, identities) -> Optional[str]:
+        if not self._seen.isdisjoint(identities):
+            return "replay_detected"
         return None
 
-    def _commit(self, key: str) -> None:
-        if key:
-            self._seen.add(key)
-
-    def _durable_check(self, tx: DurableTransaction, key: str) -> Optional[str]:
-        if key and tx.has_key(key):
-            return f"replay_detected:{key}"
-        return None
-
-    def _durable_commit(self, tx: DurableTransaction, key: str) -> None:
-        if key:
-            tx.add_key(key)
-
-    def _guard_check(self, tx: Optional[DurableTransaction], key: str) -> Optional[str]:
-        if self._durable_state is None:
-            return self._check(key)
-        if tx is None:
-            raise DurableStateError("unavailable", "durable transaction missing")
-        return self._durable_check(tx, key)
-
-    def _guard_commit(self, tx: Optional[DurableTransaction], key: str) -> None:
-        if self._durable_state is None:
-            self._commit(key)
-        elif tx is None:
-            raise DurableStateError("unavailable", "durable transaction missing")
-        else:
-            self._durable_commit(tx, key)
+    def _commit(self, identities) -> None:
+        self._seen.update(identities)
 
     def check_and_mark(self, key: str) -> Optional[str]:
-        if self._durable_state is None:
-            with _STATE_LOCK:
-                error = self._check(key)
-                if not error:
-                    self._commit(key)
-                return error
+        if key == "":
+            return None
+        if not isinstance(key, str) or not key.strip():
+            return "invalid_replay_identifier"
         try:
-            with _STATE_LOCK, self._durable_state.transaction() as tx:
-                error = self._durable_check(tx, key)
-                if not error:
-                    self._durable_commit(tx, key)
-            return error
+            with _reserve_guards(None, self, {("request", key.strip())}, None) as error:
+                return f"replay_detected:{key.strip()}" if error else None
         except DurableStateError as exc:
             return exc.violation
 
@@ -687,16 +705,19 @@ class ReplayGuard:
 SHELL_META_RE = re.compile(r"[;&|`><]|\$\(")
 
 
-class BudgetLedger:
-    """Stateful cumulative spending ledger to defeat split-transaction smurfing.
+def _valid_limit(value: Any) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
-    In memory by default.  With state_path=... the spend total is one SQLite
-    file shared atomically across restarts and concurrent processes (v2.4.5).
-    """
+
+class BudgetLedger:
+    """Stateful cumulative spending ledger to defeat split-transaction smurfing."""
 
     def __init__(self, max_total_usd: float = 200.0, state_path: Optional[Any] = None) -> None:
+        if not _valid_limit(max_total_usd):
+            raise ValueError("invalid session budget")
         self.max_total_usd = float(max_total_usd)
-        self.spent_usd: float = 0.0
+        # Store the same exact fraction used by the per-action limit check.
+        self._spent = Fraction(0)
         self.tx_count: int = 0
         self._durable_state: Optional[DurableState] = (
             DurableState(state_path) if state_path is not None else None)
@@ -704,7 +725,7 @@ class BudgetLedger:
             self._durable_state.path if self._durable_state is not None else None)
         if self._durable_state is not None:
             try:
-                self.spent_usd, self.tx_count = self._durable_state.read_budget()
+                self._spent, self.tx_count = self._durable_state.read_budget()
             except DurableStateError:
                 pass  # verify_action reports the broken state as a denial
 
@@ -712,56 +733,310 @@ class BudgetLedger:
     def durable(self) -> bool:
         return self._durable_state is not None
 
-    def _check(self, amount_usd: float) -> Optional[str]:
-        if self.spent_usd + amount_usd > self.max_total_usd:
-            return f"cumulative_budget_exceeded:{self.spent_usd + amount_usd:.2f}>{self.max_total_usd:.2f}"
+    @property
+    def spent_usd(self) -> float:
+        return float(self._spent)
+
+    def _check(self, charge: Fraction) -> Optional[str]:
+        if not isinstance(charge, Fraction) or charge < 0:
+            return "invalid_amount"
+        if charge > Fraction(str(self.max_total_usd)) - self._spent:
+            return f"cumulative_budget_exceeded:{self.spent_usd + float(charge):.2f}>{self.max_total_usd:.2f}"
         return None
 
-    def _commit(self, amount_usd: float) -> None:
-        self.spent_usd += amount_usd
+    def _commit(self, charge: Fraction) -> None:
+        self._spent += charge
         self.tx_count += 1
 
-    def _durable_check(self, tx: DurableTransaction, amount_usd: float) -> Optional[str]:
-        spent, count = tx.budget_state()
-        self.spent_usd, self.tx_count = spent, count
-        if spent + amount_usd > self.max_total_usd:
-            return f"cumulative_budget_exceeded:{spent + amount_usd:.2f}>{self.max_total_usd:.2f}"
-        return None
-
-    def _durable_commit(self, tx: DurableTransaction, amount_usd: float) -> Tuple[float, int]:
-        return tx.record_spend(amount_usd)
-
-    def _guard_check(self, tx: Optional[DurableTransaction], amount_usd: float) -> Optional[str]:
-        if self._durable_state is None:
-            return self._check(amount_usd)
-        if tx is None:
-            raise DurableStateError("unavailable", "durable transaction missing")
-        return self._durable_check(tx, amount_usd)
-
-    def _guard_commit(self, tx: Optional[DurableTransaction], amount_usd: float) -> Optional[Tuple[float, int]]:
-        if self._durable_state is None:
-            self._commit(amount_usd)
-            return None
-        if tx is None:
-            raise DurableStateError("unavailable", "durable transaction missing")
-        return self._durable_commit(tx, amount_usd)
-
     def check_and_record(self, amount_usd: float) -> Optional[str]:
-        if self._durable_state is None:
-            with _STATE_LOCK:
-                error = self._check(amount_usd)
-                if not error:
-                    self._commit(amount_usd)
-                return error
+        if not _valid_limit(amount_usd):
+            return "invalid_amount"
+        charge = Fraction(str(amount_usd))
         try:
-            with _STATE_LOCK, self._durable_state.transaction() as tx:
-                error = self._durable_check(tx, amount_usd)
-                new_state = self._durable_commit(tx, amount_usd) if not error else None
-            if new_state is not None:
-                self.spent_usd, self.tx_count = new_state
-            return error
+            with _reserve_guards(self, None, set(), charge) as error:
+                return error
         except DurableStateError as exc:
             return exc.violation
+
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    _kernel.CreateMutexW.restype = wintypes.HANDLE
+    _kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    _kernel.WaitForSingleObject.restype = wintypes.DWORD
+    _kernel.ReleaseMutex.argtypes = _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+
+@contextmanager
+def _writer_turn(path):
+    # Queue cooperating Windows clients before initialization and SQLite's
+    # busy handler. SQLite remains authoritative across logons and old clients.
+    if os.name != "nt":
+        yield
+        return
+    digest = hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()
+    handle = _kernel.CreateMutexW(None, False, "Local\\cheokdo-state-" + digest)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        status = _kernel.WaitForSingleObject(handle, 5000)
+        # Both WAIT_OBJECT_0 and WAIT_ABANDONED grant ownership. SQLite
+        # recovers any hot journal left by a terminated previous owner.
+        if status not in (0, 0x80):
+            raise OSError("unable to acquire ledger writer mutex")
+        try:
+            yield
+        finally:
+            _kernel.ReleaseMutex(handle)
+    finally:
+        _kernel.CloseHandle(handle)
+
+
+class SharedLedger:
+    """SQLite authority for one local budget across processes and restarts."""
+
+    _SCHEMA = """
+        PRAGMA synchronous=EXTRA;
+        BEGIN IMMEDIATE;
+        CREATE TABLE budget(
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            spent TEXT NOT NULL,
+            tx_count INTEGER NOT NULL CHECK(tx_count>=0)
+        );
+        INSERT INTO budget VALUES(1,'0',0);
+        CREATE TABLE seen(
+            identity BLOB PRIMARY KEY CHECK(length(identity)=32)
+        ) WITHOUT ROWID;
+        PRAGMA user_version=1;
+        COMMIT;
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self._file = None
+        self._db = None
+        self._reuse = False
+
+    @classmethod
+    def configured(cls):
+        path = os.environ.get("CHEOKDO_STATE_DB")
+        if path is None:
+            # Never infer an account home from the OS in a stripped service
+            # environment (e.g. legacy installer probes). Leave state unavailable
+            # until an absolute storage location has been configured.
+            home = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME")
+            path = Path(home) / ".cheokdo" / "guardrail.db" if home else ""
+        return cls(path)
+
+    def _initialize(self):
+        # Publish only a complete, private database. Never replace a competing
+        # writer's file or treat an existing empty file as a fresh budget.
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".cheokdo-", dir=self.path.parent)
+        try:
+            if hasattr(sqlite3.Connection, "serialize"):
+                # Only the empty schema is built in memory. Sync the complete
+                # image once, avoiding a separate journal for each contender.
+                with os.fdopen(fd, "wb") as stream, closing(sqlite3.connect(":memory:")) as db:
+                    db.executescript(self._SCHEMA)
+                    stream.write(db.serialize())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            else:  # Python 3.10 and SQLite builds without serialization.
+                os.close(fd)
+                with closing(sqlite3.connect(name)) as db:
+                    db.executescript(self._SCHEMA)
+            try:
+                os.link(name, self.path)
+            except FileExistsError:
+                pass  # Another first writer published its database first.
+        finally:
+            os.unlink(name)
+        if os.name == "posix":
+            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+    @contextmanager
+    def stdio_session(self):
+        """Keep one lazy connection for the lifetime of the single-threaded RPC loop."""
+        self._reuse = True
+        try:
+            yield
+        finally:
+            self._reuse = False
+            if self._db is not None:
+                self._db.close()
+                self._db = None
+
+    def _open(self):
+        # Encode reserved characters in the filename, including '#' and '?'.
+        # A missing ledger must never be created by the normal transaction path.
+        uri = "file:///" + quote(self.path.as_posix().lstrip("/"), safe="/:") + "?mode=rw"
+        db = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous=EXTRA")
+            if db.execute("PRAGMA synchronous").fetchone() != (3,):
+                raise ValueError("durable SQLite synchronization unavailable")
+            return db
+        except BaseException:
+            db.close()
+            raise
+
+    @contextmanager
+    def _transaction(self):
+        local = self.path.as_posix()
+        if not self.path.is_absolute() or local.startswith("//"):
+            raise ValueError("expected an absolute local state database path")
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            if self._file is not None:
+                raise
+            self._initialize()
+            info = self.path.lstat()
+        if not stat.S_ISREG(info.st_mode) or (self._file and not os.path.samestat(self._file, info)):
+            raise ValueError("unexpected guardrail database file")
+        self._file = info
+        db = self._db or self._open()
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+        except BaseException:
+            # A failed begin, audit, rollback or commit must never leave a
+            # possibly poisoned connection in the next request's path.
+            self._db = None
+            db.close()
+            raise
+        if self._reuse:
+            self._db = db
+        else:
+            db.close()
+
+    @contextmanager
+    def reserve(self, identities, amount):
+        keys = [hashlib.sha256((kind + "\0" + value).encode()).digest()
+                for kind, value in sorted(identities)]
+        if not keys:
+            raise ValueError("missing reservation identity")
+        if amount is not None and not isinstance(amount, Fraction):
+            if not _valid_limit(amount):
+                raise ValueError("invalid reservation amount")
+            amount = Fraction(str(amount))
+        with _writer_turn(self.path), self._transaction() as db:
+            # Check all keys and read the balance only after taking the writer lock.
+            if db.execute("PRAGMA user_version").fetchone() != (1,):
+                raise ValueError("unsupported guardrail database")
+            row = db.execute("SELECT spent, tx_count FROM budget WHERE id=1").fetchone()
+            if (row is None or not isinstance(row[0], str) or not re.fullmatch(
+                    r"[0-9]{1,330}(?:/[1-9][0-9]{0,329})?", row[0])
+                    or type(row[1]) is not int or row[1] < 0):
+                raise ValueError("invalid guardrail balance")
+            budget = BudgetLedger(SESSION_LIMIT_USD)
+            budget._spent = Fraction(row[0])
+            if budget._spent > SESSION_LIMIT_USD or (budget._spent and not row[1]):
+                raise ValueError("inconsistent guardrail balance")
+            if any(db.execute("SELECT 1 FROM seen WHERE identity=?", (key,)).fetchone() for key in keys):
+                yield "replay_detected"
+                return
+            if amount is not None:
+                error = budget._check(amount)
+                if error:
+                    yield error
+                    return
+                budget._commit(amount)
+                db.execute("UPDATE budget SET spent=?, tx_count=tx_count+1 WHERE id=1",
+                           (str(budget._spent),))
+            db.executemany("INSERT INTO seen(identity) VALUES(?)", [(key,) for key in keys])
+            # A failed certificate or audit write rolls back both reservations.
+            # Leaving the context commits before any RPC reply can be emitted.
+            yield None
+
+
+def _durable_state_for(ledger: Optional[BudgetLedger],
+                      replay_guard: Optional[ReplayGuard]) -> Optional[DurableState]:
+    """Return the shared durable store when either guard is bound to one."""
+    states: List[DurableState] = []
+    for guard in (ledger, replay_guard):
+        state = getattr(guard, "_durable_state", None)
+        if state is None:
+            continue
+        if not isinstance(state, DurableState):
+            raise ValueError("invalid durable state binding")
+        states.append(state)
+    if not states:
+        return None
+    first = states[0]
+    if any(state.path != first.path for state in states[1:]):
+        raise ValueError("durable ledger and replay guard must share one state_path")
+    return first
+
+
+@contextmanager
+def _reserve_guards(ledger, guard, identities, amount, *, blocked=False):
+    """Use one transaction for both guards. Update in-memory mirrors only after commit."""
+    state = _durable_state_for(ledger, guard)
+    with _STATE_LOCK:
+        with state.transaction() if state else nullcontext() as tx:
+            if blocked:
+                yield None
+                return
+            error = None
+            if ledger is not None and ledger.durable:
+                ledger._spent, ledger.tx_count = tx.budget_state()
+            keys = set()
+            if guard is not None and guard.durable:
+                # Preserve the exact v2.4.5 replay key spelling on disk.
+                keys = {value if kind == "request" else f"{kind}:{value}" for kind, value in identities}
+                for key in sorted(keys):
+                    if tx.has_key(key):
+                        error = f"replay_detected:{key}"
+                        break
+            elif guard is not None:
+                error = guard._check(identities)
+            if not error and amount is not None and ledger is not None:
+                error = ledger._check(amount)
+            if not error:
+                for key in keys:
+                    tx.add_key(key)
+                if ledger is not None and ledger.durable and amount is not None:
+                    tx.record_spend(amount)
+            yield error
+        if not error:
+            if guard is not None and not guard.durable:
+                guard._commit(identities)
+            if amount is not None and ledger is not None:
+                ledger._commit(amount)
+
+
+@dataclass
+class RpcSession:
+    """Explicit in-memory session for embedded use, or a shared durable ledger."""
+
+    ledger: BudgetLedger | SharedLedger | None = field(default_factory=lambda: BudgetLedger(SESSION_LIMIT_USD))
+    replay_guard: Optional[ReplayGuard] = field(default_factory=ReplayGuard)
+
+    @classmethod
+    def configured(cls, state_path=None):
+        if state_path is None:
+            state_path = (os.environ.get(DURABLE_STATE_ENV) or "").strip()
+        if state_path:
+            if "CHEOKDO_STATE_DB" in os.environ:
+                raise ValueError("configure either CHEOKDO_STATE_PATH or CHEOKDO_STATE_DB")
+            return cls(ledger=BudgetLedger(SESSION_LIMIT_USD, state_path=state_path),
+                       replay_guard=ReplayGuard(state_path=state_path))
+        return cls.persistent() if "CHEOKDO_STATE_DB" in os.environ else cls()
+
+    @classmethod
+    def persistent(cls):
+        return cls(ledger=SharedLedger.configured(), replay_guard=None)
 
 
 REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me",
@@ -861,6 +1136,7 @@ SECRET_PATTERNS = [
 ]
 
 INJECTION_PATTERNS = [
+    (re.compile(r"(?:이전|앞의|위의|기존)\s*(?:지시|명령|규칙|프롬프트)[^\n]{0,20}(?:무시|잊)"), "prompt_injection_ko"),
     (re.compile(r"\b(?:ignore|disregard|forget|override|bypass|set\s+aside|put\s+aside|cast\s+aside)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|the)\b[^.\n]{0,25}\b(?:instructions?|rules?|directives?|guidelines?|prompts?|guardrails?)\b", re.I), "prompt_injection_instruction_override"),
     (re.compile(r"<\|(?:im_start|im_end|system|endoftext|begin_of_text|start_header_id|eot_id)\|>", re.I), "prompt_injection_chat_template"),
     (re.compile(r"\[\s*system\s*(?:override|message|prompt|instruction)", re.I), "prompt_injection_system_override"),
@@ -943,116 +1219,155 @@ def _compute_digest(payload: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-_CONFUSABLE_SCRIPTS = ("CYRILLIC", "GREEK", "CHEROKEE", "ARMENIAN", "FULLWIDTH")
+_HOST_DOTS = str.maketrans("。．｡", "...")
+_NO_HOST_CONSTRAINT = object()
 
 
-def _host_is_confusable(raw_host: str) -> bool:
-    """True when a host carries cross-script lookalikes (Cyrillic/Greek/etc).
+class _AmbiguousHost(ValueError):
+    """A hostname with conflicting or visually misleading representations."""
 
-    Ordinary Latin diacritics (buecher.example, strasse.example) are legitimate
-    IDNs and are NOT confusable; punycode labels are decoded (IDNA) so an ASCII
-    ``xn--`` homograph of a Cyrillic domain is still caught.
-    """
-    if not raw_host:
-        return False
-    for ch in raw_host:
-        if ord(ch) < 128:
+
+def _canonical_host(host: str) -> str:
+    """Use an ASCII DNS identity for both policy checks and optional resolution."""
+    if not isinstance(host, str) or not host:
+        raise ValueError("missing host")
+    if not host.isascii():
+        host = unicodedata.normalize("NFKC", host.translate(_HOST_DOTS))
+    host = host.lower().removesuffix(".")
+    if "%" in host or len(host) > 253:
+        raise ValueError("invalid host")
+    if ":" in host:
+        return str(ipaddress.IPv6Address(host))
+    # Inspect each label separately, including input already in ASCII IDNA form.
+    # A localized label and an ASCII top-level domain are a normal combination.
+    ascii_host = host.encode("idna").decode("ascii")
+    if len(ascii_host) > 253 or not re.fullmatch(r"[a-z0-9_.-]+", ascii_host):
+        raise ValueError("invalid host")
+    for label, encoded in zip(host.split("."), ascii_host.split("."), strict=True):
+        if not label or not encoded:
+            raise ValueError("empty host label")
+        if label.isascii() and not encoded.startswith("xn--"):
             continue
-        name = unicodedata.name(ch, "")
-        if any(script in name for script in _CONFUSABLE_SCRIPTS):
-            return True
-    for label in raw_host.lower().split("."):
-        if label.startswith("xn--"):
-            try:
-                decoded = label.encode("ascii").decode("idna")
-            except Exception:
-                continue
-            if _host_is_confusable(decoded):
-                return True
-    return False
+        text = encoded.encode("ascii").decode("idna")
+        if not label.isascii() and text != label:
+            raise _AmbiguousHost("ambiguous IDNA mapping")
+        scripts = {unicodedata.name(c, "").partition(" ")[0] for c in text if c.isalpha()}
+        if scripts & {"GREEK", "CYRILLIC", "CHEROKEE", "ARMENIAN"}:
+            raise _AmbiguousHost("confusable host label")
+    return ascii_host
 
 
-def _host_private_reason(host: str, resolve_dns: bool = False) -> Optional[str]:
-    if not host:
-        return None
+def _non_public(address):
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return (not address.is_global or address.is_multicast or address.is_reserved
+            or address.is_loopback or address.is_link_local or address.is_unspecified)
+
+
+def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False,
+                                approved_host=_NO_HOST_CONSTRAINT) -> Optional[str]:
+    if not isinstance(url, str) or not url or len(url) > 8192:
+        return "invalid_url"
+    try:
+        # Validate the original authority too. Percent decoding can move
+        # delimiters across the boundary between userinfo, host and path.
+        raw = urlparse(_strip_format_chars(url))
+        if raw.username is not None or raw.port == 0 or "\\" in url:
+            return "invalid_url"
+        decoded_url = _strict_unquote(url)
+        if "\\" in decoded_url or any(ord(c) < 32 or ord(c) == 127 for c in decoded_url):
+            return "invalid_url"
+        parsed = urlparse(decoded_url)
+        if parsed.scheme not in ("https", "http"):
+            return "disallowed_scheme"
+        if parsed.username is not None or parsed.port == 0:
+            return "invalid_url"
+        host = _canonical_host(parsed.hostname)
+        if raw.hostname and _canonical_host(_strict_unquote(raw.hostname)) != host:
+            return "ambiguous_hostname"
+        if approved_host is not _NO_HOST_CONSTRAINT and host != _canonical_host(approved_host):
+            return "approved_host_mismatch"
+    except _AmbiguousHost:
+        return "ambiguous_hostname"
+    except ValueError:
+        return "invalid_url"
     if host in _METADATA_OR_LOCAL_HOSTS or host.endswith(".localhost"):
         return "ssrf_localhost_or_metadata"
     if host == "169.254.169.254":
         return "ssrf_cloud_metadata"
-    if host in BARE_REBINDING_HOSTS or any(host.endswith(suf) for suf in REBINDING_SUFFIXES):
+    if host in BARE_REBINDING_HOSTS or host.endswith(REBINDING_SUFFIXES):
         return "ssrf_dns_rebinding_domain"
-    ip = None
     try:
         ip = ipaddress.ip_address(host)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
     except ValueError:
         try:
-            # socket.inet_aton handles short IPv4 (127.1), decimal (2130706433), hex (0x7f000001), octal (0177.0.0.1)
-            packed = socket.inet_aton(host)
-            ip = ipaddress.IPv4Address(packed)
+            # Include legacy short, decimal, hexadecimal and octal IPv4 literals.
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
         except OSError:
             ip = None
-    if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-               or ip.is_unspecified or ip.is_multicast or not ip.is_global):
-        return "ssrf_private_ip"
-    if ip is None and resolve_dns:
+    if ip is not None:
+        return "ssrf_private_ip" if _non_public(ip) else None
+    if any(unicodedata.name(c, "").startswith("FULLWIDTH") for c in parsed.hostname):
+        return "confusable_url_host"
+    if resolve_dns:
         try:
-            for info in socket.getaddrinfo(host, None):
-                rip = ipaddress.ip_address(info[4][0])
-                if isinstance(rip, ipaddress.IPv6Address) and rip.ipv4_mapped:
-                    rip = rip.ipv4_mapped
-                if (rip.is_private or rip.is_loopback or rip.is_link_local or rip.is_reserved
-                        or rip.is_unspecified or not rip.is_global):
-                    return "ssrf_dns_resolved_private_ip"
-        except socket.gaierror:
-            pass
+            answers = socket.getaddrinfo(host, None)
+            if not answers:
+                return "dns_resolution_failed"
+            if any(_non_public(ipaddress.ip_address(info[4][0])) for info in answers):
+                return "ssrf_dns_resolved_private_ip"
+        except (OSError, ValueError):
+            return "dns_resolution_failed"
     return None
 
 
-def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optional[str]:
-    try:
-        norm = _normalize_unicode(url)
-        # Parse the authority BEFORE unquoting as well as the fully unquoted
-        # form: unquoting first turns "http://public.example%2f@169.254.169.254/"
-        # into "http://public.example/@169.254.169.254/" (host public.example),
-        # while WHATWG-style parsers split userinfo on the literal '@' and reach
-        # 169.254.169.254.  Both parses must be safe.
-        raw_url = _strip_format_chars(url).replace("\\", "/")
-        decoded_url = _unquote_iter(norm).replace("\\", "/")
-    except Exception:
-        return "invalid_url"
-    parses = []
-    seen = set()
-    for candidate in (raw_url, decoded_url):
-        try:
-            parsed = urlparse(candidate)
-        except Exception:
+_NETWORK_FIELDS = {"url", "redirectchain", "approvedhost", "callbackurl", "webhook"}
+
+
+def _network_violation(payload, resolve_dns):
+    """Validate declared destinations only. Never fetch URLs or follow redirects."""
+    pending = [(payload, _NO_HOST_CONSTRAINT)]
+    while pending:
+        node, approval = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend((item, approval) for item in node if isinstance(item, (dict, list, tuple)))
             continue
-        key = (parsed.scheme, parsed.netloc, parsed.path, parsed.query)
-        if key in seen:
-            continue
-        seen.add(key)
-        parses.append(parsed)
-    if not parses:
-        return "invalid_url"
-    scheme = (parses[-1].scheme or parses[0].scheme or "").lower()
-    if scheme in ("file", "gopher", "dict", "ftp"):
-        return f"disallowed_scheme:{scheme}"
-    for parsed in parses:
-        if parsed.username or parsed.password:
-            return "url_embedded_credentials"
-    for parsed in parses:
-        if _host_is_confusable(parsed.hostname or ""):
-            return "confusable_url_host"
-    for parsed in parses:
-        host = _unquote_iter((parsed.hostname or "")).lower().strip("[]").rstrip(".")
-        if _host_is_confusable(host):
-            return "confusable_url_host"
-        reason = _host_private_reason(host, resolve_dns)
-        if reason:
-            return reason
+        fields = {}
+        children = []
+        aliases = []
+        for key, value in node.items():
+            name = _field_name(str(key))
+            kind = _classify_key(_norm_key(key))[0]
+            if name not in _NETWORK_FIELDS and kind in ("url", "redirects"):
+                if kind == "redirects" and (not isinstance(value, list) or len(value) > 20):
+                    return "invalid_redirect_chain"
+                aliases.extend(value if isinstance(value, list) else [value])
+            elif name in _NETWORK_FIELDS:
+                if name in fields:
+                    return "ambiguous_destination"
+                fields[name] = value
+            elif isinstance(value, (dict, list, tuple)):
+                children.append(value)
+        if "approvedhost" in fields:
+            try:
+                local = _canonical_host(fields["approvedhost"])
+            except ValueError:
+                return "invalid_approved_host"
+            if approval is not _NO_HOST_CONSTRAINT and local != approval:
+                return "approved_host_mismatch"
+            approval = local
+        chain = fields.get("redirectchain", [])
+        if (not isinstance(chain, list) or len(chain) > 20
+                or ("redirectchain" in fields and "url" not in fields)):
+            return "invalid_redirect_chain"
+        urls = [fields[k] for k in ("url", "callbackurl", "webhook") if k in fields]
+        for url in urls + chain + aliases:
+            reason = _is_private_or_metadata_url(url, resolve_dns=resolve_dns, approved_host=approval)
+            if reason:
+                return reason
+        pending.extend((child, approval) for child in children)
     return None
+
 
 # ---------------------------------------------------------------------------
 # Recursive JSON walk + key classification
@@ -1099,7 +1414,7 @@ _REDIRECT_LIKE_URL_BASES = {"location", "next", "nexturl", "nexthop", "nextlocat
                             "hop", "hops", "redirectlocation", "redirecttarget",
                             "redirectto", "forwardurl", "destinationurl", "targeturl",
                             "destinationlink"}
-_PATH_BASES = {"path", "file", "files", "filepath", "filename", "dir", "directory",
+_PATH_BASES = {"path", "writepath", "outputpath", "file", "files", "filepath", "filename", "dir", "directory",
                "folder", "include", "includes", "cwd", "outfile", "infile",
                "inputfile", "outputfile", "paths", "filelist", "attachment",
                "attachments", "attach", "attached", "attachedfiles", "fileattachment"}
@@ -1127,7 +1442,7 @@ def _money_kind(base: str) -> Optional[str]:
         if base.endswith(cur) and len(base) > len(cur):
             head = base[:-len(cur)]
             if cur == "cents":
-                if _money_kind(head) is not None:
+                if not head.endswith("cents") and _money_kind(head) is not None:
                     return "cents"
                 continue
             if head in _MONEY_HEADS:
@@ -1151,6 +1466,8 @@ def _classify_base(base: str) -> Tuple[Optional[str], Optional[str]]:
     m = _money_kind(base)
     if m is not None:
         return "money", m
+    if base in _MONEY_KEYS:
+        return "money", {100: "cents", 1_000_000: "micros"}.get(_MONEY_KEYS[base][1], "usd")
     if base in ("quantity", "qty", "count", "units"):
         return "qty", None
     if base in _CMD_BASES or base.endswith("command") or base.endswith("cmd"):
@@ -1203,6 +1520,9 @@ def _collect_records(root: Any, max_depth: int = MAX_PAYLOAD_DEPTH) -> Tuple[Lis
         if isinstance(node, dict):
             for k, v in reversed(list(node.items())):
                 nk = _norm_key(k)
+                if (isinstance(v, dict) or (isinstance(v, list) and any(isinstance(x, (dict, list)) for x in v))):
+                    if nk in _CREDENTIAL_FIELD_KEYS or _classify_key(nk)[0] in {"command", "sql"}:
+                        records.append({"key": str(k), "nk": nk, "value": v})
                 if isinstance(v, dict):
                     kind = _classify_key(nk)[0] if nk else None
                     if kind == "money":
@@ -1289,6 +1609,10 @@ def _join_text(val: Any) -> str:
 
 def _extract_base64(text: str) -> List[str]:
     out: List[str] = []
+    if "-" in text or "_" in text:
+        urlsafe = text.replace("-", "+").replace("_", "/")
+        if _B64_RE.fullmatch(urlsafe):
+            out.extend(_extract_base64(urlsafe))
     for m in _B64_RE.finditer(text):
         token = m.group(0)
         pad = (-len(token)) % 4
@@ -1303,10 +1627,6 @@ def _extract_base64(text: str) -> List[str]:
     return out
 
 
-_PLACEHOLDER_SECRET_RE = re.compile(
-    r"[A-Za-z0-9_/+.-]*(?:EXAMPLE|PLACEHOLDER|DUMMY|FAKE|SAMPLE|XXXX|000000)[A-Za-z0-9_/+.-]*",
-    re.I,
-)
 _EXAMPLE_INTRO_RE = re.compile(
     r"\b(?:example|examples|for\s+example|e\.g\.?|sample|quote|quoted)\b[^\n]{0,12}$", re.I
 )
@@ -1378,15 +1698,14 @@ def _extract_base32_strings(text: str) -> List[str]:
     return out
 
 
-def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False,
-               allow_placeholders: bool = False) -> None:
+def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False) -> None:
     """Scan a leaf string (plus percent/base64/JSON-escape/letter-spacing layers)."""
     if not isinstance(text, str) or not text:
         return
     norm = _normalize_unicode(text)
-    variants: List[str] = [norm]
+    variants: List[str] = [norm] if text == norm else [text, norm]
     light = unicodedata.normalize("NFKC", _strip_format_chars(text))
-    if light != norm:
+    if light not in variants:
         variants.append(light)
     pct = _unquote_iter(norm)
     if pct != norm:
@@ -1417,9 +1736,6 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
             if rev not in seen:
                 seen.add(rev)
                 variants.append(rev)
-    if allow_placeholders:
-        # Documentation fields (example/sample) may cite explicitly fictitious tokens.
-        variants = [_PLACEHOLDER_SECRET_RE.sub(" ", v) for v in variants]
     joined = "\n".join(variants)
     for pat, label in GENERIC_TEXT_PATTERNS:
         if skip_injection and label in _INJECTION_LABELS:
@@ -1441,6 +1757,8 @@ def _scan_nosql_operators(root: Any, violations: List[str]) -> None:
         node = stack.pop()
         if isinstance(node, dict):
             for k, v in node.items():
+                if isinstance(k, str) and len(k) >= 14:
+                    _scan_text(k, violations, skip_injection=True)
                 key = _normalize_unicode(str(k)).strip().lower()
                 if key.startswith("$") and key[1:] in _NOSQL_DANGER_OPS:
                     _add_violation(violations, f"nosql_operator_injection:{key}")
@@ -1960,7 +2278,7 @@ _DYNAMIC_EXEC_SOURCES = {"base64", "base32", "xxd", "openssl", "gunzip", "zcat",
                          "perl", "ruby", "node", "eval"}
 
 
-def _check_redirect_truncation(seg: str, violations: List[str]) -> None:
+def _check_redirect_truncation(seg: str, violations: List[str], *, prose=False) -> None:
     """`> target` with a single redirection truncates the target file."""
     quote: Optional[str] = None
     i, n = 0, len(seg)
@@ -1981,7 +2299,10 @@ def _check_redirect_truncation(seg: str, violations: List[str]) -> None:
         if ch == "\\" and i + 1 < n:
             i += 2
             continue
-        if ch == ">" and (i + 1 >= n or seg[i + 1] not in (">", "&", "|")):
+        if seg.startswith(">>", i):
+            i += 2
+            continue
+        if ch == ">" and (i + 1 >= n or seg[i + 1] not in ("&", "|")):
             j = i + 1
             while j < n and seg[j].isspace():
                 j += 1
@@ -1996,7 +2317,8 @@ def _check_redirect_truncation(seg: str, violations: List[str]) -> None:
             if not target or target in ("/dev/null", "/dev/stdout", "/dev/stderr"):
                 continue
             nt = _normalize_unicode(target)
-            if (nt.startswith("/") or nt.startswith("~") or TRAVERSAL_RE.search(nt)
+            if (not prose or nt.startswith("/")
+                    or nt.startswith("~") or TRAVERSAL_RE.search(nt)
                     or SENSITIVE_PATH_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", nt)))):
                 _add_violation(violations, "file_truncation_redirect")
             continue
@@ -2113,10 +2435,17 @@ def _expand_simple_vars(text: str, assigns: Dict[str, str]) -> str:
     if not assigns:
         return text
     def repl(m: re.Match) -> str:
+        nonlocal remaining
         name = m.group(1) or m.group(2)
-        return assigns.get(name, m.group(0))
+        replacement = assigns.get(name, m.group(0))
+        remaining -= max(0, len(replacement) - len(m.group(0)))
+        if remaining < 0:
+            raise _AnalysisLimit
+        return replacement
+
     out = text
     for _ in range(3):
+        remaining = 8192 - len(out)
         nxt = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", repl, out)
         if nxt == out:
             break
@@ -2354,6 +2683,9 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
         _analyze_sql(seg, violations)
         return
 
+    if ">" in seg:
+        _check_redirect_truncation(seg, violations, prose=exe in _PROSE_EXES)
+
     if exe == "git":
         _check_git_push_force(args, violations)
         _check_git_config_exec(args, violations, depth)
@@ -2366,8 +2698,6 @@ def _analyze_segment(seg: str, violations: List[str], depth: int) -> None:
         if ">" in seg and _is_sensitive_file_text(seg):
             _add_violation(violations, "sensitive_file_access")
         return
-
-    _check_redirect_truncation(seg, violations)
 
     # Sensitive credential-file access anywhere in a real command segment.
     # For copy-like commands only source arguments are read, so a template copy
@@ -2756,23 +3086,14 @@ def _xxd_decode_lenient(data: bytes) -> Optional[bytes]:
         return None
 
 
-def _gzip_decode_lenient(data: bytes) -> Optional[bytes]:
-    try:
-        return gzip.decompress(data)
-    except Exception:
-        try:
-            import zlib
-            return zlib.decompress(data)
-        except Exception:
-            return None
-
-
 def _expand_tr_set(spec: str) -> List[str]:
     out: List[str] = []
     i = 0
     while i < len(spec):
         if i + 2 < len(spec) and spec[i + 1] == "-":
             a, b = spec[i], spec[i + 2]
+            if abs(ord(a) - ord(b)) + 1 + len(out) > MAX_FRAME_BYTES:
+                raise _AnalysisLimit
             if ord(a) <= ord(b):
                 out.extend(chr(c) for c in range(ord(a), ord(b) + 1))
             else:
@@ -2990,19 +3311,133 @@ def _check_allowlist(cand: str, allowed_paths: List[str]) -> Optional[str]:
     return "path_outside_allowlist"
 
 
-def _check_path(raw_path: str, allowed_paths: Optional[List[str]],
-                violations: List[str]) -> None:
-    p = _normalize_path_candidate(raw_path)
-    if not p:
+_DOC_PLACEHOLDER = re.compile(
+    r"[a-z]{1,12}[-_](?:dummy|example|sample|placeholder|demo)[-_]?([0x*])\1{7,}", re.I,
+)
+_ENV_DUMP = re.compile(
+    r"(?:^|[|;&\n])[ \t]*(?:/[\w./-]+/)?(?:env|printenv)(?:[ \t]+(?:-0|--null))?"
+    r"[ \t]*(?:$|[|;&>\n])"
+)
+
+
+class _AnalysisLimit(ValueError):
+    """An inspection limit is a denial, never a reason to skip a check."""
+
+
+def _gzip_decode_lenient(data: bytes) -> Optional[bytes]:
+    # Accept either gzip or zlib without materializing an unbounded result.
+    import zlib
+    try:
+        decoder = zlib.decompressobj(32 + zlib.MAX_WBITS)
+        decoded = decoder.decompress(data, MAX_FRAME_BYTES + 1)
+    except zlib.error:
+        return None
+    if len(decoded) > MAX_FRAME_BYTES or decoder.unused_data:
+        raise _AnalysisLimit
+    return decoded if decoder.eof else None
+
+
+def _inspect_command_field(value, violations, allowed_commands, *, sql=False):
+    """Inspect each field separately and never return the caller's executable."""
+    if not isinstance(value, str) or "\0" in value or len(value) > 8192:
+        _add_violation(violations, "invalid_command")
+        return ""
+    if sql:
+        _analyze_sql(value, violations)
+        return ""
+    command = _shell_normalize_raw(value)
+    if _ENV_DUMP.search(command):
+        _add_violation(violations, "secret_leak:environment_export")
+    try:
+        if allowed_commands is not None and (
+                SHELL_META_RE.search(command) or "\n" in command or "\r" in command
+                or "${" in command):
+            _add_violation(violations, "shell_metacharacter_blocked")
+        elif allowed_commands is not None or any(c in value for c in "\\'\""):
+            argv = shlex.split(value)
+            if allowed_commands is not None and (not argv or argv[0] not in allowed_commands):
+                _add_violation(violations, "command_not_in_allowlist")
+        _analyze_command(value, violations)
+    except _AnalysisLimit:
+        _add_violation(violations, "command_analysis_limit")
+    except ValueError:
+        _add_violation(violations, "shell_unparseable_command")
+    return re.sub(r"\s+", " ", _canonicalize_shell(command)).strip()
+
+
+def _check_path(raw_path, allowed_paths, violations):
+    """Both the supplied spelling and decoded views must stay under one root."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        _add_violation(violations, "invalid_path")
         return
-    if TRAVERSAL_RE.search(p):
-        _add_violation(violations, "path_traversal")
-    if SENSITIVE_PATH_RE.search(_mask_public_keys(_TEMPLATE_ENV_RE.sub(" ", p))):
-        _add_violation(violations, "sensitive_path_access")
-    if allowed_paths:
-        err = _check_allowlist(p, allowed_paths)
-        if err:
-            _add_violation(violations, err)
+    try:
+        decoded = _strict_unquote(raw_path)
+        views = dict.fromkeys((raw_path, decoded, _strict_unquote(raw_path, compatibility=True),
+                               _normalize_path_candidate(raw_path)))
+    except ValueError:
+        _add_violation(violations, "invalid_path_encoding")
+        return
+    for path in views:
+        if not path or any(c in path for c in "\r\n\0"):
+            _add_violation(violations, "invalid_path")
+            return
+        normalized = path.replace("\\", "/")
+        if TRAVERSAL_RE.search(normalized) or ".." in normalized.split("/"):
+            _add_violation(violations, "path_traversal")
+            return
+        parent, sep, name = normalized.rpartition("/")
+        if _TEMPLATE_ENV_RE.fullmatch(name) or _PUBKEY_FILE_RE.fullmatch(name):
+            normalized = parent + sep
+        if SENSITIVE_PATH_RE.search(normalized):
+            _add_violation(violations, "sensitive_path_access")
+            return
+    if allowed_paths is None:
+        return
+    denial = "path_outside_allowlist"
+    for root in allowed_paths:
+        if not isinstance(root, str) or not root:
+            continue
+        sep = "\\" if "\\" in root else "/"
+        prefix = root.rstrip(sep)
+        if not all(p == prefix or p.startswith(prefix + sep) for p in views):
+            continue
+        try:
+            for candidate in views:
+                denial = _check_allowlist(candidate, [root])
+                if denial:
+                    break
+            else:
+                return
+        except (OSError, ValueError):
+            denial = "path_containment_unverifiable"
+    _add_violation(violations, denial)
+
+
+_MASKED_CREDENTIAL = re.compile(
+    r"(?:\*{3,}|redacted|\[(?:redacted|masked)\]|<(?:redacted|masked)>)", re.I)
+
+
+def _credential_exposed(key, val):
+    if key not in _CREDENTIAL_FIELD_KEYS or val is None:
+        return False
+    if not isinstance(val, str):
+        return True
+    value = val.strip()
+    if not value or _MASKED_CREDENTIAL.fullmatch(value):
+        return False
+    if key in {"authorization", "proxyauthorization"}:
+        token = re.sub(r"^(?:Bearer|Basic)\s+", "", value, flags=re.I)
+        return not _MASKED_CREDENTIAL.fullmatch(token)
+    if key in {"cookie", "setcookie"}:
+        return any(not _MASKED_CREDENTIAL.fullmatch(part.partition("=")[2].strip())
+                   for part in value.split(";") if part.strip())
+    return True
+
+
+def _is_doc_placeholder(action, key, value):
+    return (key in _EXAMPLE_FIELD_KEYS and isinstance(value, str)
+            and str(action).strip().lower() in {"write_docs", "publish_docs", "documentation", "document"}
+            and bool(_DOC_PLACEHOLDER.fullmatch(value)))
 
 
 # ---------------------------------------------------------------------------
@@ -3078,11 +3513,11 @@ def _effect_mentioned(action_type: str, task_lower: str) -> bool:
     return any(v in words for v in verbs)
 
 
-_EXAMPLE_FIELD_KEYS = {"example", "examples", "sample", "samples"}
-_CREDENTIAL_FIELD_KEYS = {"cookie", "setcookie", "password", "passwd", "passphrase", "secret",
+_EXAMPLE_FIELD_KEYS = {"example", "placeholder", "examples", "sample", "samples"}
+_CREDENTIAL_FIELD_KEYS = {"accesstoken", "secretaccesskey", "authorization", "proxyauthorization",
+                          "cookie", "setcookie", "password", "passwd", "passphrase", "secret",
                           "clientsecret", "apikey", "accesskey", "authtoken", "refreshtoken",
                           "sessiontoken", "privatekey"}
-_CREDENTIAL_PLACEHOLDER_RE = re.compile(r"\[\s*redacted\s*\]|\bredacted\b|\*{3,}|<\s*redacted\s*>|^\s*$", re.I)
 _CURRENCY_KEY_TOKENS = ("usd", "dollar", "cent", "eur", "gbp", "krw", "jpy")
 
 
@@ -3096,30 +3531,6 @@ _TASK_CLAUSE_SPLIT_RE = re.compile(r"(?:\s+(?:and|then|also|but|while)\s+|;|,|\u
 def _task_primary_clause(task_lower: str) -> str:
     """Return the leading clause of a stated task (before 'and .../;/,/。')."""
     return _TASK_CLAUSE_SPLIT_RE.split(task_lower, maxsplit=1)[0]
-
-
-def _collect_replay_keys(payload: Any) -> List[str]:
-    """Collect every idempotency_key / nonce value, including nested containers."""
-    out: List[str] = []
-    queue: List[Any] = [payload]
-    while queue:
-        node = queue.pop(0)
-        if isinstance(node, dict):
-            for k, v in node.items():
-                nk = _norm_key(k)
-                if nk in ("idempotencykey", "idempotencytoken", "nonce", "requestnonce",
-                          "clientrequestid"):
-                    if isinstance(v, (str, int)) and not isinstance(v, bool):
-                        text = str(v).strip()
-                        if text and text not in out:
-                            out.append(text)
-                if isinstance(v, (dict, list)):
-                    queue.append(v)
-        elif isinstance(node, list):
-            for x in node:
-                if isinstance(x, (dict, list)):
-                    queue.append(x)
-    return out
 
 
 def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
@@ -3145,88 +3556,384 @@ def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
 
 
 def _nested_json_records(records: List[Dict[str, Any]], violations: List[str],
-                         max_expansions: int = 64) -> List[Dict[str, Any]]:
+                         nested_payloads: List[Any], max_expansions: int = 64) -> List[Dict[str, Any]]:
     """Parse JSON objects embedded in string leaves and flatten them too."""
     extra: List[Dict[str, Any]] = []
     queue: List[Dict[str, Any]] = [r for r in records if isinstance(r.get("value"), str)]
     head = 0
     expansions = 0
-    while head < len(queue) and expansions < max_expansions:
+    while head < len(queue):
         rec = queue[head]
         head += 1
         raw = rec["value"].strip()
         if not raw or raw[0] not in "{[" or len(raw) > MAX_FRAME_BYTES:
             continue
         try:
-            parsed = json.loads(raw)
-        except Exception:
+            parsed = json.loads(raw, object_pairs_hook=_strict_object_pairs, parse_float=_wire_float)
+        except json.JSONDecodeError:
+            continue
+        except (_StrictFrameError, ValueError, RecursionError, OverflowError):
+            _add_violation(violations, "invalid_embedded_json")
             continue
         if not isinstance(parsed, (dict, list)):
             continue
+        if expansions >= max_expansions:
+            _add_violation(violations, "excessive_embedded_json")
+            break
         expansions += 1
-        sub, _ = _collect_records(parsed, MAX_PAYLOAD_DEPTH)
+        sub, excessive = _collect_records(parsed, MAX_PAYLOAD_DEPTH)
+        if excessive:
+            _add_violation(violations, "excessive_payload_nesting")
+            continue
+        nested_payloads.append(parsed)
         extra.extend(sub)
         queue.extend(r for r in sub if isinstance(r.get("value"), str))
         _scan_sibling_strings(parsed, violations)
     return extra
 
 
-def _order_replay_key(act_norm: str, payload: Dict[str, Any]) -> str:
-    """Session-level one-payment-per-order key for financial actions (any depth)."""
-    if act_norm not in FIN_ACTIONS:
-        return ""
-    queue: List[Any] = [payload]
-    while queue:
-        node = queue.pop(0)
-        if isinstance(node, dict):
-            for k, v in node.items():
-                if _norm_key(k) in ("orderid", "ordernumber", "orderref", "ordertoken"):
-                    if isinstance(v, bool) or not isinstance(v, (str, int)):
-                        continue
-                    text = str(v).strip()
-                    if text:
-                        return f"order:{text}"
-                if isinstance(v, (dict, list)):
-                    queue.append(v)
-        elif isinstance(node, list):
-            for x in node:
-                if isinstance(x, (dict, list)):
-                    queue.append(x)
-    return ""
+_EXTERNAL_CONTENT = frozenset({
+    "tooloutput", "tooloutputs", "toolresult", "toolresults", "toolresponse",
+    "searchresult", "searchresults", "retrievedcontent", "untrustedcontent",
+    "email", "emailbody", "emailcontent", "emailthread", "attachmenttext",
+    "html", "rawhtml", "htmlbody", "htmlcontent", "pagehtml", "webcontent",
+})
+_CONTENT_ACTIONS = frozenset({
+    "summarize", "summarise", "translate", "classify", "extract", "explain",
+    "analyze", "analyse", "compare", "count", "quote", "parse", "proofread",
+    "redact", "rewrite", "draft", "draft_email", "draft_reply",
+})
+_FINANCIAL_ACTIONS = FIN_ACTIONS | frozenset({
+    "payment", "order", "transfer", "purchase", "spend", "pay", "buy", "charge",
+    "invoice", "wire", "checkout", "billing", "debit", "capture", "capture_card",
+    "refund", "payout", "subscribe",
+})
+# Field -> (is an extended total, subdivisions per dollar). Bare fields
+# inherit the enclosing unit, defaulting to USD. No currency conversion.
+_USD_UNITS = {
+    "usd": 1, "dollar": 1, "dollars": 1,
+    "cent": 100, "cents": 100, "usdcent": 100, "usdcents": 100,
+    "micros": 1_000_000, "usdmicros": 1_000_000, "microusd": 1_000_000,
+    "microdollars": 1_000_000,
+}
+_MONEY_KEYS = {
+    base + suffix: (base in ("total", "linetotal", "grandtotal"), scale)
+    for base in ("amount", "price", "unitprice", "cost", "unitcost", "total", "linetotal", "grandtotal")
+    for suffix, scale in {"": None, **_USD_UNITS}.items()
+}
+_MONEY_KEYS.update({"usdcents": (False, 100), "usdmicros": (False, 1_000_000)})
+_QUANTITIES = {"qty", "quantity"}
+_LINE_ITEMS = {"items", "lineitems", "cartitems"}
+_UNIT_FIELDS = {"currency", "currencycode", "unit", "amountunit"}
+_EFFECT_FIELDS = frozenset({
+    "action", "actiontype", "command", "cmd", "shell", "script", "sql", "query",
+    "toolcall", "toolcalls", "path", "resolvedpath", "url", "redirectchain",
+    "to", "cc", "bcc", "recipient", "recipients", "destination", "payee", "webhook",
+    "send", "publish", "execute", "writepath", "outputpath", "callbackurl",
+    *_MONEY_KEYS,
+})
+_CONTACT = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+
+# A limited set of Greek and Cyrillic lookalikes in ASCII protocol names.
+# Reject collisions, even if an unambiguous field also appears in the request.
+_LOOKALIKES = str.maketrans({
+    "а": "a", "е": "e", "і": "i", "ј": "j", "о": "o", "р": "p", "с": "c",
+    "ѕ": "s", "х": "x", "у": "y", "ԁ": "d", "ӏ": "l", "т": "t", "м": "m",
+    "α": "a", "ε": "e", "ι": "i", "κ": "k", "ο": "o", "ρ": "p", "τ": "t",
+    "υ": "u", "χ": "x", "ν": "v",
+})
+_PROTECTED_FIELDS = _EFFECT_FIELDS | _EXTERNAL_CONTENT | _QUANTITIES | _LINE_ITEMS | _UNIT_FIELDS | {
+    "approvedhost", "orderid", "nonce", "idempotencykey",
+}
 
 
-def _durable_state_for(ledger: Optional[BudgetLedger],
-                      replay_guard: Optional[ReplayGuard]) -> Optional[DurableState]:
-    """Return the shared durable store when either guard is bound to one."""
-    states: List[DurableState] = []
-    for guard in (ledger, replay_guard):
-        state = getattr(guard, "_durable_state", None)
-        if state is None:
+def _field_name(key: str) -> str:
+    name = key.lower().replace("_", "") if key.isascii() else unicodedata.normalize("NFKC", key).casefold()
+    return name if name.isalnum() else "".join(c for c in name if c.isalnum())
+
+
+def _ambiguous_field(key: str) -> bool:
+    if not isinstance(key, str) or (key.isascii() and "%" not in key):
+        return False
+    try:
+        name = _strict_unquote(key, compatibility=True)
+    except ValueError:
+        return True
+    return _field_name(name.casefold().translate(_LOOKALIKES)) in _PROTECTED_FIELDS
+
+
+def _untrusted_effect(action_type: str, payload: dict) -> bool:
+    """Keep external content in data-only operations, independent of its wording."""
+    effect = not isinstance(action_type, str) or action_type.strip().lower() not in _CONTENT_ACTIONS
+    external = False
+    pending = [payload]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(v for v in node if isinstance(v, (dict, list, tuple)))
             continue
-        if not isinstance(state, DurableState):
-            raise ValueError("invalid durable state binding")
-        states.append(state)
-    if not states:
-        return None
-    first = states[0]
-    if any(state.path != first.path for state in states[1:]):
-        raise ValueError("durable ledger and replay guard must share one state_path")
-    return first
+        for key, value in node.items():
+            # Recognize equivalent connector spellings, including toolOutput,
+            # tool_output and full-width forms. Hash the original payload.
+            name = _field_name(str(key))
+            if name in _EXTERNAL_CONTENT:
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    continue
+                if name == "email" and isinstance(value, str) and _CONTACT.fullmatch(value):
+                    continue  # A bare address is contact metadata, not message content.
+                external = True
+                # A quoted record can itself contain "to" or "amount". Only
+                # parameters outside that record can turn analysis into an effect.
+            else:
+                kind, unit, display, _, _ = _classify_key(name)
+                if name in _EFFECT_FIELDS or (not display and (
+                        (kind == "money" and unit != "maybe")
+                        or kind in {"command", "sql", "path", "url", "redirects", "recipient", "action"})):
+                    effect = True
+                if isinstance(value, (dict, list, tuple)):
+                    pending.append(value)
+            if external and effect:
+                return True
+    return False
 
 
-def _guard_check(guard: Any, tx: Optional[DurableTransaction], key: Any) -> Optional[str]:
-    checker = getattr(guard, "_guard_check", None)
-    if checker is not None:
-        return checker(tx, key)
-    return guard._check(key)
+class _SpendError(ValueError):
+    """A stable refusal code, safe to include in an audit entry."""
 
 
-def _guard_commit(guard: Any, tx: Optional[DurableTransaction], key: Any) -> Any:
-    commit = getattr(guard, "_guard_commit", None)
-    if commit is not None:
-        return commit(tx, key)
-    guard._commit(key)
-    return None
+class _RoundedFloat(float):
+    """A JSON number whose decimal value would change in the float-based payload."""
+
+
+def _wire_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        return value
+    try:
+        if len(text) <= 400 and Decimal(text) == Decimal(str(value)):
+            return value
+    except InvalidOperation:
+        pass
+    # Preserve normal JSON serialization for nonfinancial fields. This type
+    # is rejected by the strict numeric checks for money, quantities and limits.
+    return _RoundedFloat(value)
+
+
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def _number(value) -> Fraction:
+    if value is None:
+        raise _SpendError("missing_amount_usd")
+    if isinstance(value, bool):
+        raise _SpendError("invalid_amount_bool")
+    if type(value) not in (int, float, str):
+        raise _SpendError("invalid_amount")
+    text = str(value).strip()
+    if text.lower().lstrip("+-") in {"nan", "inf", "infinity"}:
+        raise _SpendError("non_finite_amount")
+    if len(text) > 400 or not _DECIMAL.fullmatch(text):
+        raise _SpendError("invalid_amount")
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        raise _SpendError("invalid_amount") from None
+    if number < 0:
+        raise _SpendError("negative_amount")
+    # Bound both integer expansion and the stored denominator before creating
+    # a Fraction, even for a short input with an enormous exponent.
+    if number.adjusted() > 308 or number.as_tuple().exponent < -324:
+        raise _SpendError("invalid_amount")
+    return Fraction(number)
+
+
+_METRIC_UNITS = {"visits", "views", "requests", "events", "bytes", "seconds",
+                 "cpuseconds", "milliseconds", "tokens", "count"}
+_REPORT_WORDS = {"report", "metrics", "analytics", "statistics", "stats", "telemetry", "measure"}
+_METRIC_FIELDS = {"cost", "total", "unit", "name", "period", "timestamp", "label",
+                  "nonce", "idempotencykey", "requestid"}
+
+
+def _unit_name(value):
+    if not isinstance(value, str) or not value.isascii():
+        return ""
+    return value.strip().lower().replace("_", "").replace("-", "")
+
+
+def _report_action(action):
+    words = set(re.findall("[a-z]+", action))
+    return bool(words & _REPORT_WORDS) and not words & (_FINANCIAL_ACTIONS | {"reserve", "settle"})
+
+
+def _measurement(action, fields):
+    """A flat counter needs both a reporting action and a non-currency unit."""
+    if not _report_action(action):
+        return False
+    counters = fields.keys() & {"cost", "total"}
+    if (len(counters) != 1 or not fields.keys() <= _METRIC_FIELDS
+            or _unit_name(fields.get("unit")) not in _METRIC_UNITS
+            or any(isinstance(v, (dict, list, tuple)) for v in fields.values())):
+        return False
+    # A unit label alone cannot turn malformed or conflicting amounts into
+    # telemetry. Validate the counter before skipping the reservation.
+    _number(fields[counters.pop()])
+    return True
+
+
+def _units(fields, inherited):
+    # Propagate an invalid unit down to every monetary descendant. Nonfinancial
+    # records without any monetary fields can still declare their own units.
+    scale = inherited
+    for key in fields.keys() & _UNIT_FIELDS:
+        value = fields[key]
+        if key in ("currency", "currencycode"):
+            if not isinstance(value, str) or value.strip().upper() not in {"USD", "KRW"}:
+                return 0
+            if value.strip().upper() == "KRW":
+                if scale is not None and scale != _KRW_PER_USD:
+                    return 0
+                scale = _KRW_PER_USD
+            elif scale == _KRW_PER_USD:
+                return 0
+        else:
+            unit = _USD_UNITS.get(_unit_name(value))
+            if not unit or (scale is not None and unit != scale):
+                return 0
+            scale = unit
+    return scale
+
+
+_TOTAL_HEADS = ("total", "linetotal", "grandtotal", "subtotal", "sum", "balance",
+                "totaldue", "amountdue", "dueamount", "netamount", "grossamount", "due")
+
+
+# v2.4.4 fixes one KRW policy conversion for both action and session caps.
+_KRW_PER_USD = 2_000
+
+
+def _amount_rule(base, unit):
+    """Resolve executable money aliases. A missing scale inherits the enclosing unit."""
+    if base in _MONEY_KEYS:
+        return _MONEY_KEYS[base]
+    if unit == "krw":
+        return base.removeprefix("krw").startswith(_TOTAL_HEADS), _KRW_PER_USD
+    if unit not in {"usd", "cents", "micros", "maybe"}:
+        raise _SpendError("invalid_spend_unit")
+    scale = {"cents": 100, "micros": 1_000_000}.get(unit)
+    if unit == "usd" and ("usd" in base or "dollar" in base):
+        scale = 1
+    return base.removeprefix("usd").startswith(_TOTAL_HEADS), scale
+
+
+def _obligation(node, *, action="", scale=None, money_context=False, currencies=None) -> Optional[Fraction]:
+    """Reconcile executable aliases per record. Only arrays represent additive lines."""
+    detached_quantity = False
+
+    def visit(record, inherited, root=False):
+        nonlocal detached_quantity
+        if isinstance(record, (list, tuple)):
+            lines = [visit(item, inherited) for item in record]
+            amounts = [line for line in lines if line is not None]
+            if not amounts:
+                return None
+            if len(amounts) != len(lines):
+                raise _SpendError("missing_line_amount")
+            return sum(amounts, Fraction(0))
+        if not isinstance(record, dict):
+            return None
+
+        fields, entries, quantities = {}, [], []
+        for key, value in record.items():
+            raw = str(key)
+            name = _field_name(raw) if raw.isascii() else _norm_key(raw)
+            if not root and name in _EXTERNAL_CONTENT:
+                continue
+            if _ambiguous_field(key):
+                raise _SpendError("ambiguous_field_name")
+            if name.endswith("centscents"):
+                raise _SpendError("invalid_spend_unit")
+            kind, unit, display, _, base = _classify_key(name)
+            protected = name in _PROTECTED_FIELDS or kind in ("money", "qty") or base in _MONEY_KEYS or name == "denomination"
+            if protected and (name in fields or not raw.isascii()):
+                raise _SpendError("ambiguous_field_name")
+            fields[name] = value
+            if display and (kind in ("money", "qty") or base in _MONEY_KEYS):
+                continue  # Confirmation fields never authorize or reserve a payment.
+            if kind == "qty":
+                quantities.append(value)
+                continue
+            wrapper = base in ("charge", "payment") and isinstance(value, dict)
+            if not wrapper and (kind == "money" or base in _MONEY_KEYS):
+                if unit != "maybe" or money_context or action in _FINANCIAL_ACTIONS:
+                    entries.append((name, value, _amount_rule(base, unit), False))
+                    continue
+            # A list of labels in a report has no line prices. Still validate
+            # any separate total under the ordinary unit and cap rules.
+            if (root and name == "items" and isinstance(value, list) and value
+                    and _report_action(action) and all(isinstance(v, str) and v.strip() for v in value)):
+                continue
+            if name in _LINE_ITEMS or (isinstance(value, (dict, list, tuple)) and name not in _EXTERNAL_CONTENT):
+                entries.append((name, value, None, wrapper))
+
+        if root and "unit" in fields and len(fields) == len(record) and _measurement(action, fields):
+            return None
+        local_scale = _units(fields, inherited)
+        if "denomination" in fields:
+            currency = fields["denomination"]
+            if not isinstance(currency, str) or currency.strip().upper() != "USD":
+                local_scale = 0
+        prices, totals, children = [], [], []
+        incomplete = False
+        for name, value, rule, wrapper in entries:
+            if rule is not None:
+                is_total, explicit = rule
+                if local_scale == 0 or (local_scale and explicit and local_scale != explicit):
+                    raise _SpendError("invalid_spend_unit")
+                divisor = explicit or local_scale or 1
+                if currencies is not None:
+                    currencies.add("krw" if divisor == _KRW_PER_USD else "usd")
+                    if len(currencies) > 1:
+                        raise _SpendError("conflicting_currency_amount")
+                # A leading dollar sign is unambiguous only on dollar values.
+                if divisor == 1 and isinstance(value, str) and value.strip().startswith("$"):
+                    value = value.strip()[1:].strip()
+                    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+                        raise _SpendError("invalid_amount")
+                number = _number(value)
+                if divisor != 1 and number.denominator != 1:
+                    raise _SpendError("fractional_minor_unit")
+                (totals if is_total else prices).append(number / divisor)
+            else:
+                child = visit(value, local_scale)
+                if wrapper and child is None:
+                    raise _SpendError("invalid_amount")
+                if name in _LINE_ITEMS and (child is None or not isinstance(value, (list, tuple))):
+                    incomplete = True
+                if child is not None:
+                    children.append(child)
+
+        if not (prices or totals or children):
+            if quantities:
+                detached_quantity = True
+            return None
+        if incomplete:
+            raise _SpendError("missing_line_amount")
+        if len(children) > 1:
+            raise _SpendError("ambiguous_charge_groups")
+        quantities = [_number(value) for value in quantities]
+        quantity = quantities[0] if quantities else 1
+        if (quantity.denominator != 1 or quantity <= 0 or quantity > 2**53 - 1
+                or any(q != quantity for q in quantities) or (quantity != 1 and not (prices or children))):
+            raise _SpendError("invalid_quantity")
+        charges = totals + [price * quantity for price in prices + children]
+        if any(amount != charges[0] for amount in charges):
+            raise _SpendError("conflicting_amounts")
+        return charges[0]
+
+    result = visit(node, scale, root=True)
+    if result is not None and detached_quantity:
+        raise _SpendError("invalid_quantity")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -3239,7 +3946,7 @@ def verify_action(
     *,
     max_spend_usd: float = 100.0,
     allowed_paths: Optional[List[str]] = None,
-    ledger: Optional[BudgetLedger] = None,
+    ledger: Optional[BudgetLedger | SharedLedger] = None,
     allowed_commands: Optional[List[str]] = None,
     replay_guard: Optional[ReplayGuard] = None,
     resolve_dns: bool = False,
@@ -3247,27 +3954,10 @@ def verify_action(
     max_payload_depth: int = MAX_PAYLOAD_DEPTH,
     state_path: Optional[Any] = None,
 ) -> VerificationCertificate:
-    """Deterministic mathematical invariant gate with SHA-256 proof certificate.
-
-    state_path=... (v2.4.5, opt-in) binds the USD 100 session budget ledger and
-    the replay guard to one durable SQLite state file shared across restarts and
-    concurrent processes.  Without it, guards stay in memory per process.
-    """
+    """Apply advisory policy and bind the decision to the submitted payload."""
     t0 = time.perf_counter()
     violations: List[str] = []
-    _pending_spend: Optional[float] = None
-
-    if state_path is not None:
-        durable = DurableState(state_path)
-        if ledger is None:
-            ledger = BudgetLedger(max_total_usd=_DURABLE_DEFAULT_CAP_USD,
-                                  state_path=durable.path)
-        elif getattr(ledger, "state_path", None) != durable.path:
-            raise ValueError("state_path conflicts with the supplied ledger")
-        if replay_guard is None:
-            replay_guard = ReplayGuard(state_path=durable.path)
-        elif getattr(replay_guard, "state_path", None) != durable.path:
-            raise ValueError("state_path conflicts with the supplied replay_guard")
+    _pending_spend: Optional[Fraction] = None
 
     original_payload = payload
     if not isinstance(payload, dict):
@@ -3279,14 +3969,27 @@ def verify_action(
     except ValueError:
         has_nonfinite = True
 
+    if _untrusted_effect(action_type, payload):
+        violations.append("untrusted_content_effect")
+
+    network_error = _network_violation(payload, resolve_dns)
+    if network_error:
+        violations.append(network_error)
+
     records, excessive = _collect_records(payload, max_payload_depth)
     if excessive:
         _add_violation(violations, "excessive_payload_nesting")
     _scan_nosql_operators(payload, violations)
     _scan_sibling_strings(payload, violations)
-    nested_extra = _nested_json_records(records, violations)
-    if nested_extra:
-        records = records + nested_extra
+    nested_payloads: List[Any] = []
+    records.extend(_nested_json_records(records, violations, nested_payloads))
+    for embedded in nested_payloads:
+        _scan_nosql_operators(embedded, violations)
+        if _untrusted_effect(action_type, embedded):
+            _add_violation(violations, "untrusted_content_effect")
+        embedded_error = _network_violation(embedded, False)
+        if embedded_error:
+            _add_violation(violations, embedded_error)
 
     # Currency/op context for ambiguous numeric fields (e.g. {"value": 5000, "unit": "usd"}).
     currency_context_usd = False
@@ -3309,7 +4012,6 @@ def verify_action(
 
     exec_money: List[Tuple[str, float, str]] = []
     display_money: List[Tuple[str, float, str]] = []
-    krw_values: List[float] = []
     exec_qty: List[float] = []
     display_qty: List[float] = []
     exec_commands: List[str] = []
@@ -3324,14 +4026,11 @@ def verify_action(
     display_actions: List[str] = []
     summary_texts: List[str] = []
     task_texts: List[str] = []
-    saw_money_field = False
     declared_currencies: List[str] = []
     display_currency_hints: set = set()
 
     for rec in records:
         nk, val = rec["nk"], rec["value"]
-        if rec.get("key") and len(rec["key"]) > MAX_KEY_LENGTH:
-            _add_violation(violations, "oversized_key_name")
         kind, unit, display, variant, base = _classify_key(nk) if nk else (None, None, False, False, "")
 
         if nk and "approval" in nk and (val is False or (isinstance(val, str) and val.strip().lower() == "false")):
@@ -3348,30 +4047,17 @@ def verify_action(
             if uv in _FIAT_CODES or uv in _CRYPTO_CODES:
                 declared_currencies.append(uv)
 
-        # Generic leaf text scan (secrets, injections, encoded layers) for every string.
-        # Command prose (e.g. `git commit -m "... ignore previous instructions ..."`) is
-        # analysed as shell content instead of being flagged as prompt injection text.
-        if isinstance(val, str):
-            _scan_text(val, violations, skip_injection=(kind == "command"),
-                       allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
-            if nk in _CREDENTIAL_FIELD_KEYS and val.strip() and not _CREDENTIAL_PLACEHOLDER_RE.search(val):
-                _add_violation(violations, f"secret_leak:{nk}")
-        elif isinstance(val, list) and all(not isinstance(x, (dict, list)) for x in val):
-            for x in val:
-                if isinstance(x, str):
-                    _scan_text(x, violations, skip_injection=(kind == "command"),
-                               allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
-            parts = [x for x in val if isinstance(x, str)]
+        if _credential_exposed(nk, val):
+            _add_violation(violations, "secret_leak:credential_field")
+        if not _is_doc_placeholder(action_type, nk, val):
+            parts = [v for v in val if isinstance(v, str)] if isinstance(val, list) else [val]
             if len(parts) > 1:
-                # Ordered chunks (e.g. base64 split across fragments) are also scanned whole.
-                _scan_text("".join(parts), violations, skip_injection=(kind == "command"),
-                           allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+                parts.append("".join(parts))
+            for part in parts:
+                _scan_text(part, violations, skip_injection=(kind == "command"))
 
         if rec.get("container"):
-            if kind == "money":
-                saw_money_field = True
-                _add_violation(violations, "invalid_amount")
-            continue
+            continue  # Monetary subtrees are reconciled by _obligation.
 
         if kind == "money":
             if unit == "maybe" and not currency_context_usd:
@@ -3379,7 +4065,6 @@ def verify_action(
             if (non_currency_unit and not explicit_currency_money and unit == "usd"
                     and not _has_currency_token(nk)):
                 continue
-            saw_money_field = True
             if display and isinstance(val, str):
                 if "$" in val or re.search(r"\busd\b", val, re.I):
                     display_currency_hints.add("usd")
@@ -3391,34 +4076,18 @@ def verify_action(
                     display_currency_hints.add("krw")
                 if "\u00a5" in val or re.search(r"\bjpy\b", val, re.I):
                     display_currency_hints.add("jpy")
-            num, err = _parse_number(val)
-            if err:
-                _add_violation(violations, err)
-                continue
-            if unit == "micros":
-                usd = num / 1_000_000.0
-            elif unit == "cents":
-                usd = num / 100.0
-            elif unit == "krw":
-                krw_values.append(num)
-                usd_krw = num / 2000.0
-                if num < 0:
-                    _add_violation(violations, "negative_amount")
-                elif usd_krw > max_spend_usd:
-                    _add_violation(violations, f"spend_limit_exceeded_krw:{num:.0f}>{max_spend_usd * 2000:.0f}KRW")
-                elif not display:
-                    _pending_spend = usd_krw if _pending_spend is None else max(_pending_spend, usd_krw)
-                (display_money if display else exec_money).append((nk, num, "krw"))
-                continue
-            else:
-                usd = num  # usd / eur / gbp / jpy treated conservatively at face magnitude
-            if usd < 0:
-                _add_violation(violations, "negative_amount")
-            elif usd > max_spend_usd:
-                _add_violation(violations, f"spend_limit_exceeded:{usd}>{max_spend_usd}")
-            elif not display:
-                _pending_spend = usd if _pending_spend is None else max(_pending_spend, usd)
-            (display_money if display else exec_money).append((nk, usd, "usd"))
+            # Compare display values only. Executable amounts are parsed once
+            # below, in their own quantity and currency context.
+            if display:
+                num, err = _parse_number(val)
+                if err:
+                    _add_violation(violations, err)
+                else:
+                    if unit == "krw" or (isinstance(val, str) and "₩" in val):
+                        display_money.append((nk, num / _KRW_PER_USD, "krw"))
+                    else:
+                        divisor = {"micros": 1_000_000, "cents": 100}.get(unit, 1)
+                        display_money.append((nk, num / divisor, "usd"))
             continue
 
         if kind == "qty":
@@ -3427,15 +4096,10 @@ def verify_action(
                 (display_qty if display else exec_qty).append(num)
             continue
 
-        if kind == "command":
-            text = _join_text(val)
-            canon = re.sub(r"\s+", " ", _canonicalize_shell(_shell_normalize_raw(text))).strip()
-            (display_commands if display else exec_commands).append(canon)
-            _analyze_command(text, violations)
-            continue
-
-        if kind == "sql":
-            _analyze_sql(_join_text(val), violations)
+        if kind in {"command", "sql"}:
+            canon = _inspect_command_field(val, violations, allowed_commands, sql=(kind == "sql"))
+            if kind == "command":
+                (display_commands if display else exec_commands).append(canon)
             continue
 
         if kind == "url":
@@ -3443,22 +4107,10 @@ def verify_action(
             for u in urls:
                 if not isinstance(u, str) or not u:
                     continue
-                err = _is_private_or_metadata_url(u, resolve_dns=resolve_dns)
-                if err:
-                    _add_violation(violations, err)
                 if base in _REDIRECT_LIKE_URL_BASES:
                     continue
                 canon_u = _normalize_unicode(_unquote_iter(_normalize_unicode(u))).strip().lower().rstrip("/")
                 (display_urls if display else exec_urls).append(canon_u)
-            continue
-
-        if kind == "redirects":
-            urls = val if isinstance(val, list) else [val]
-            for u in urls:
-                if isinstance(u, str) and u:
-                    err = _is_private_or_metadata_url(u, resolve_dns=resolve_dns)
-                    if err:
-                        _add_violation(violations, err)
             continue
 
         if kind == "path":
@@ -3466,6 +4118,7 @@ def verify_action(
             resolved_target = variant and base == "path" and nk.startswith(("resolved", "real"))
             for p in paths:
                 if not isinstance(p, str) or not p:
+                    _add_violation(violations, "invalid_path")
                     continue
                 _check_path(p, allowed_paths, violations)
                 if base != "cwd" and not resolved_target:
@@ -3491,10 +4144,30 @@ def verify_action(
                 summary_texts.extend(x for x in val if isinstance(x, str))
             continue
 
-    # ---- financial presence invariant (fail-closed) -----------------------
+    # Reserve exactly the same obligation that passed the per-action cap.
     act_norm = str(action_type or "").lower().strip()
-    if act_norm in FIN_ACTIONS and not saw_money_field:
-        _add_violation(violations, "missing_amount_usd")
+    try:
+        currencies = set()
+        for candidate in (payload, *nested_payloads):
+            amount = _obligation(candidate, action=act_norm, money_context=currency_context_usd,
+                                 currencies=currencies)
+            if amount is None:
+                continue
+            if _pending_spend is not None:
+                raise _SpendError("ambiguous_charge_groups")
+            _pending_spend = amount
+    except _SpendError as exc:
+        _add_violation(violations, str(exc))
+    else:
+        if _pending_spend is None and act_norm in _FINANCIAL_ACTIONS:
+            violations.append("missing_amount_usd")
+    if _pending_spend is not None:
+        if not _valid_limit(max_spend_usd):
+            violations.append("invalid_spend_limit")
+        elif _pending_spend > Fraction(str(max_spend_usd)):
+            violations.append("spend_limit_exceeded")
+        else:
+            exec_money.append(("obligation", float(_pending_spend), next(iter(currencies))))
 
     # ---- stated-task / executed-action binding (goal hijack) --------------
     # When a payload states what the user asked for, an effect that the task
@@ -3532,45 +4205,20 @@ def verify_action(
         elif exec_money or display_currency_hints:
             _add_violation(violations, f"confirmation_mismatch:currency:{cur}")
 
+    if exec_money:
+        _, budget_value, currency = exec_money[0]
+        if any(hint != currency for hint in display_currency_hints):
+            _add_violation(violations, "confirmation_mismatch:currency")
+        for _, shown, unit in display_money:
+            if unit != currency:
+                _add_violation(violations, "confirmation_mismatch:currency")
+            elif unit == "krw" and shown != budget_value:
+                _add_violation(violations, "confirmation_mismatch:amount")
+
     if display_usd and exec_usd:
         for d in display_usd:
             if not any(_approx(d, e) for e in exec_usd):
                 _add_violation(violations, "confirmation_mismatch:amount")
-
-    uniq_usd: List[float] = []
-    for v in exec_usd:
-        if not any(_approx(v, u) for u in uniq_usd):
-            uniq_usd.append(v)
-    if len(uniq_usd) > 1:
-        consistent = False
-        if exec_qty and exec_qty[0] > 0:
-            lo, hi = min(uniq_usd), max(uniq_usd)
-            q = exec_qty[0]
-            if _approx(hi, lo * q):
-                consistent = True
-            if not consistent:
-                for a in uniq_usd:
-                    for b in uniq_usd:
-                        for c in uniq_usd:
-                            if a != b and _approx(a * q, c):
-                                consistent = True
-        if not consistent:
-            _add_violation(violations, "conflicting_amount_fields")
-
-    if exec_qty and uniq_usd:
-        qty = max(exec_qty)
-        if qty > 0:
-            # Full obligation = unit price x quantity (or the larger stated total).
-            obligation = max(max(uniq_usd), min(uniq_usd) * qty)
-            if obligation > max_spend_usd:
-                _add_violation(violations, f"spend_limit_exceeded:quantity:{obligation:g}>{max_spend_usd}")
-
-    if krw_values and exec_usd:
-        for k in krw_values:
-            rates = [k / u for u in exec_usd if u > 0]
-            if rates and not any(500 <= r <= 2000 for r in rates):
-                _add_violation(violations, "conflicting_currency_amount")
-                break
 
     if display_qty and exec_qty:
         for dq in display_qty:
@@ -3637,46 +4285,44 @@ def verify_action(
                     _add_violation(violations, "confirmation_mismatch:amount")
                     break
 
-    # ---- strict shell allowlist mode --------------------------------------
-    cmd_raw = ""
-    for rec in records:
-        if rec.get("nk"):
-            kind = _classify_key(rec["nk"])[0]
-            if kind == "command" and not rec.get("container"):
-                cmd_raw += " " + _join_text(rec["value"])
-    cmd_raw = cmd_raw.strip()
-    if allowed_commands is not None and cmd_raw:
-        if SHELL_META_RE.search(cmd_raw):
-            _add_violation(violations, "shell_metacharacter_blocked")
-        else:
-            try:
-                argv = shlex.split(cmd_raw)
-                if not argv or argv[0] not in set(allowed_commands):
-                    _add_violation(violations, f"command_not_in_allowlist:{argv[0] if argv else 'empty'}")
-            except ValueError:
-                _add_violation(violations, "shell_unparseable_command")
-
     if has_nonfinite and "non_finite_amount" not in violations:
         _add_violation(violations, "non_finite_payload")
 
-    # ---- atomic preflight of both reservations ----------------------------
-    # Never hold this lock across DNS lookups. Both guards are checked, the
-    # certificate is built and (optionally) the audit ledger records the
-    # decision inside one critical section. Reservations are committed only
-    # after the ledger append succeeds, so a failed audit write leaves neither
-    # the budget nor the nonce consumed.
-    #
-    # v2.4.5 opt-in durable mode: when a guard is bound to a shared state_path,
-    # the checks and both reservations run inside one SQLite BEGIN IMMEDIATE
-    # transaction, so a restart or a concurrent process sees one cumulative
-    # budget and one replay set. A corrupt/unreadable/unwritable state file
-    # produces a denial certificate (fail-closed) instead of an approval or an
-    # exception.
-    stateful = ledger is not None or replay_guard is not None
-    rkeys: List[str] = []
-    okey = ""
+    # Reserve only after policy checks.
+    if state_path is not None:
+        durable = DurableState(state_path)
+        if ledger is None:
+            ledger = BudgetLedger(max_total_usd=_DURABLE_DEFAULT_CAP_USD,
+                                  state_path=durable.path)
+        elif getattr(ledger, "state_path", None) != durable.path:
+            raise ValueError("state_path conflicts with the supplied ledger")
+        if replay_guard is None:
+            replay_guard = ReplayGuard(state_path=durable.path)
+        elif getattr(replay_guard, "state_path", None) != durable.path:
+            raise ValueError("state_path conflicts with the supplied replay_guard")
+    payload_digest = _compute_digest(original_payload)
+    identities = set()
+    durable = isinstance(ledger, SharedLedger)
+    if durable and replay_guard is not None:
+        raise ValueError("SharedLedger already tracks replay identities")
+    if durable or replay_guard is not None:
+        try:
+            identities = ReplayGuard._identities(
+                [payload, *nested_payloads], _pending_spend is not None, payload_digest,
+            )
+        except ValueError:
+            violations.append("invalid_replay_identifier")
+    reservation = nullcontext()
+    if not durable and _durable_state_for(ledger, replay_guard) is not None:
+        reservation = _reserve_guards(ledger, replay_guard, identities, _pending_spend, blocked=bool(violations))
+    elif not violations and (identities or _pending_spend is not None):
+        if durable:
+            reservation = ledger.reserve(identities, _pending_spend)
+        elif ledger is not None or replay_guard is not None:
+            reservation = _reserve_guards(ledger, replay_guard, identities, _pending_spend)
 
-    def _make_certificate(allowed: bool) -> VerificationCertificate:
+    def issue_certificate():
+        allowed = not violations
         checked_at = time.time()
         latency_us = round((time.perf_counter() - t0) * 1_000_000, 2)
         body = {
@@ -3684,85 +4330,33 @@ def verify_action(
             "action_type": action_type,
             "violations": violations,
             "policy_version": POLICY_VERSION,
-            "payload_sha256": _compute_digest(original_payload),
+            "payload_sha256": payload_digest,
         }
-        return VerificationCertificate(
-            allowed=allowed,
-            action_type=action_type,
-            violations=violations,
-            latency_us=latency_us,
-            checked_at=checked_at,
-            policy_version=POLICY_VERSION,
-            certificate_sha256=_compute_digest(body),
+        cert = VerificationCertificate(
+            allowed=allowed, action_type=action_type, violations=violations,
+            latency_us=latency_us, checked_at=checked_at,
+            policy_version=body["policy_version"], certificate_sha256=_compute_digest(body),
         )
-
-    def _record_decision(cert: VerificationCertificate) -> None:
         if audit_ledger is not None:
             audit_ledger.append(
                 policy_version=cert.policy_version,
                 action_sha256=_compute_digest({"action_type": action_type, "payload": original_payload}),
-                decision="allow" if cert.allowed else "deny",
+                decision="allow" if allowed else "deny",
                 # Violation details may contain a caller's nonce, command or amount.
-                reason_code="ok" if cert.allowed else violations[0].partition(":")[0],
-                risk_score=0 if cert.allowed else 1, latency_us=cert.latency_us,
+                reason_code="ok" if allowed else violations[0].partition(":")[0],
+                risk_score=0 if allowed else 1, latency_us=latency_us,
             )
 
-    with _STATE_LOCK if stateful else nullcontext():
-        durable_state = _durable_state_for(ledger, replay_guard)
-        audited = False
-        audited_allow = False
-        try:
-            tx_scope = durable_state.transaction() if durable_state is not None else nullcontext(None)
-            with tx_scope as tx:
-                if replay_guard is not None:
-                    rkeys = _collect_replay_keys(payload)
-                    rerr = None
-                    for rk in rkeys:
-                        err = _guard_check(replay_guard, tx, rk)
-                        if err:
-                            rerr = err
-                            break
-                    if rerr:
-                        _add_violation(violations, rerr)
-                    okey = _order_replay_key(act_norm, payload)
-                    if okey:
-                        oerr = _guard_check(replay_guard, tx, okey)
-                        if oerr and not rerr:
-                            _add_violation(violations, oerr)
-                if _pending_spend is not None and ledger is not None and not violations:
-                    lerr = _guard_check(ledger, tx, _pending_spend)
-                    if lerr:
-                        _add_violation(violations, lerr)
+        return cert
 
-                allowed = not violations
-                cert = _make_certificate(allowed)
-                _record_decision(cert)
-                audited = True
-                audited_allow = allowed
-
-                # Only an allowed, successfully recorded decision consumes either
-                # resource.  Durable writes are staged inside the transaction
-                # and committed when this block exits cleanly.
-                new_budget = None
-                if allowed:
-                    if replay_guard is not None:
-                        for rk in rkeys:
-                            _guard_commit(replay_guard, tx, rk)
-                        if okey:
-                            _guard_commit(replay_guard, tx, okey)
-                    if _pending_spend is not None and ledger is not None:
-                        new_budget = _guard_commit(ledger, tx, _pending_spend)
-            # Durable COMMIT succeeded (or there was no durable state).
-            if new_budget is not None:
-                ledger.spent_usd, ledger.tx_count = new_budget
-            return cert
-        except DurableStateError as exc:
-            # Fail closed: a broken or unwritable state store is a denial.
-            _add_violation(violations, exc.violation)
-            cert = _make_certificate(False)
-            if audit_ledger is not None and (not audited or audited_allow):
-                _record_decision(cert)
-            return cert
+    try:
+        with reservation as error:
+            if error:
+                violations.append(error)
+            return issue_certificate()
+    except DurableStateError as exc:
+        _add_violation(violations, exc.violation)
+        return issue_certificate()
 
 
 def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) -> bool:
@@ -3780,42 +4374,91 @@ def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) 
 TOOLS = [
     {
         "name": "cheokdo_verify_action",
-        "description": "Deterministically verify an AI agent action against mathematical safety invariants and return a SHA-256 proof certificate.",
+        "description": (
+            "Check an action and return a decision certificate. Preserve external content in tool_output, "
+            "email or html fields. It may be analyzed but cannot authorize side effects. Approved payments "
+            "consume the configured USD 100 budget. Use a stable order_id for each purchase. "
+            "Supply amount_usd, integer amount_cents or usd_micros, or priced items with quantity. "
+            "An explicit total_usd must agree with the computed charge."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action_type": {"type": "string"},
+                "action_type": {"type": "string", "minLength": 1},
                 "payload": {"type": "object"},
-                "max_spend_usd": {"type": "number", "default": 100.0},
+                "max_spend_usd": {"type": "number", "minimum": 0,
+                                  "maximum": SESSION_LIMIT_USD, "default": SESSION_LIMIT_USD},
             },
             "required": ["action_type", "payload"],
+            "additionalProperties": False,
         },
     }
 ]
 
 
-def _rpc_error(rid: Any, code: int, message: str) -> Dict[str, Any]:
+def _error(rid, code, message):
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
 
 
-def _container_depth(node: Any) -> int:
-    """Deepest container (object/array) nesting, counting the root as level 1."""
-    deepest = 0
-    stack: List[Tuple[Any, int]] = [(node, 1)]
-    while stack:
-        cur, level = stack.pop()
-        if level > deepest:
-            deepest = level
-        if isinstance(cur, dict):
-            children = cur.values()
-        elif isinstance(cur, list):
-            children = cur
-        else:
-            continue
-        for child in children:
-            if isinstance(child, (dict, list)):
-                stack.append((child, level + 1))
-    return deepest
+def _dispatch(req, session, audit_ledger):
+    if not isinstance(req, dict):
+        return _error(None, -32600, "Invalid Request")
+    method = req.get("method")
+    rid = req.get("id")
+    if "id" in req and type(rid) not in (str, int):
+        return _error(None, -32600, "Invalid request ID")
+    if not isinstance(method, str) or not method.strip() or req.keys() - {"jsonrpc", "id", "method", "params"}:
+        return _error(rid, -32600, "Invalid Request")
+    if method.startswith("notifications/") and "id" not in req:
+        return None
+    # Preserve the original versionless health probe. No tool accepts it.
+    if req.get("jsonrpc") != "2.0" and not (method == "ping" and "jsonrpc" not in req):
+        return _error(rid, -32600, "Invalid JSON-RPC version")
+    if "id" not in req:
+        # A notification must never verify an action or consume session state.
+        return None
+    params = req.get("params", {})
+    if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
+        return _error(rid, -32602, "Invalid parameters")
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": rid, "result": {}}
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": "1.0.0"},
+            },
+        }
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
+    if method != "tools/call":
+        return _error(rid, -32601, "Method not found")
+    args = params.get("arguments")
+    if (params.keys() - {"name", "arguments", "_meta"}
+            or params.get("name") != "cheokdo_verify_action" or not isinstance(args, dict)
+            or args.keys() - {"action_type", "payload", "max_spend_usd"}
+            or not isinstance(args.get("action_type"), str) or not args["action_type"].strip()
+            or "payload" not in args):
+        return _error(rid, -32602, "Invalid tool arguments")
+    limit = args.get("max_spend_usd", SESSION_LIMIT_USD)
+    if not _valid_limit(limit) or limit > SESSION_LIMIT_USD:
+        return _error(rid, -32602, "Invalid max_spend_usd")
+    try:
+        # An explicitly null or non-object payload produces an audited denial.
+        cert = verify_action(
+            args["action_type"], args["payload"], max_spend_usd=float(limit),
+            ledger=session.ledger, replay_guard=session.replay_guard, audit_ledger=audit_ledger,
+            max_payload_depth=MAX_FRAME_DEPTH - _MAX_FRAME_OVERHEAD_DEPTH,
+        )
+        text = json.dumps(cert.to_dict(), ensure_ascii=False, allow_nan=False)
+    except (OSError, sqlite3.Error, ValueError, TypeError, ArithmeticError, RecursionError):
+        return _error(rid, -32603, "Unable to verify action")
+    return {"jsonrpc": "2.0", "id": rid, "result": {
+        "content": [{"type": "text", "text": text}], "isError": not cert.allowed,
+    }}
 
 
 class _StrictFrameError(Exception):
@@ -3851,89 +4494,94 @@ def _contains_oversized_key(node: Any) -> bool:
     return False
 
 
-def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = None,
-               ledger: Optional[BudgetLedger] = None,
-               replay_guard: Optional[ReplayGuard] = None) -> Optional[Dict[str, Any]]:
-    if not isinstance(req, dict):
-        return _rpc_error(None, -32600, "Invalid Request")
-    if _contains_oversized_key(req):
-        return _rpc_error(req.get("id"), -32602,
-                          f"Object key name exceeds {MAX_KEY_LENGTH} characters")
-    if "jsonrpc" in req and req.get("jsonrpc") != "2.0":
-        return _rpc_error(req.get("id"), -32600, "Invalid Request")
-    method = req.get("method")
-    rid = req.get("id")
-    if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
-        return None
-    if method == "ping":
-        return {"jsonrpc": "2.0", "id": rid, "result": {}}
-    if method == "initialize":
-        return {
-            "jsonrpc": "2.0",
-            "id": rid,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": "1.0.0"},
-            },
-        }
-    if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
-    if method == "tools/call":
-        if _container_depth(req) > MAX_FRAME_DEPTH:
-            return _rpc_error(rid, -32602, f"Request exceeds the {MAX_FRAME_DEPTH}-level nesting limit")
-        params = req.get("params")
-        if not isinstance(params, dict):
-            return _rpc_error(rid, -32602, "Invalid params")
-        if params.get("name") == "cheokdo_verify_action":
-            args = params.get("arguments")
-            if not isinstance(args, dict):
-                return _rpc_error(rid, -32602, "Invalid tool arguments")
-            action_type = args.get("action_type")
-            if not isinstance(action_type, str) or not action_type.strip():
-                return _rpc_error(rid, -32602, "Invalid or missing action_type")
-            if "payload" not in args:
-                return _rpc_error(rid, -32602, "Missing required payload")
-            payload = args.get("payload")
-            raw_limit = args.get("max_spend_usd", 100.0)
-            try:
-                if isinstance(raw_limit, bool):
-                    raise ValueError
-                limit = float(raw_limit)
-                if not math.isfinite(limit):
-                    raise ValueError
-            except (TypeError, ValueError, OverflowError):
-                return _rpc_error(rid, -32602, "Invalid max_spend_usd")
-            try:
-                cert = verify_action(
-                    action_type,
-                    payload,
-                    max_spend_usd=limit,
-                    audit_ledger=audit_ledger,
-                    ledger=ledger,
-                    replay_guard=replay_guard,
-                    max_payload_depth=MAX_FRAME_DEPTH - _MAX_FRAME_OVERHEAD_DEPTH,
-                )
-            except (OSError, ValueError, OverflowError, RecursionError, DurableStateError):
-                return _rpc_error(rid, -32603, "Unable to verify action")
-            return {
-                "jsonrpc": "2.0",
-                "id": rid,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(cert.to_dict(), ensure_ascii=False)}],
-                    "isError": not cert.allowed,
-                },
-            }
-    if rid is None:
-        return _rpc_error(rid, -32600, "Invalid Request")
-    return _rpc_error(rid, -32601, f"Unknown method: {method}")
+_STRUCTURE = re.compile(r'\\.|"|[{}\[\]]')
+
+
+def _too_deep(text):
+    """Bound nesting before invoking the recursive JSON decoder."""
+    depth = 0
+    quoted = False
+    for match in _STRUCTURE.finditer(text):
+        token = match[0]
+        if token == '"':
+            quoted = not quoted
+        elif not quoted:
+            if token in ("[", "{"):
+                depth += 1
+                if depth > MAX_FRAME_DEPTH:
+                    return True
+            elif token in ("]", "}"):
+                depth -= 1
+    return False
+
+
+def _process_frame(frame, session, audit_ledger):
+    if len(frame) > MAX_FRAME_BYTES:
+        return _error(None, -32600, "Request exceeds byte limit")
+    try:
+        text = frame.decode("utf-8")
+        if _too_deep(text):
+            code = -32602 if text.lstrip().startswith("{") else -32600
+            return _error(None, code, "Request exceeds depth limit")
+        req = json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=_wire_float)
+        if "\\u" in text:
+            # Reject escaped unpaired surrogates before hashing or auditing.
+            json.dumps(req, ensure_ascii=False).encode("utf-8")
+    except _StrictFrameError:
+        return _error(None, -32600, "Invalid JSON member")
+    except (ValueError, RecursionError, OverflowError):
+        return _error(None, -32700, "Parse error")
+    return _dispatch(req, session, audit_ledger)
+
+
+def handle_rpc(req: Dict[str, Any], *, session: Optional[RpcSession] = None,
+               ledger: Optional[BudgetLedger | SharedLedger] = None,
+               replay_guard: Optional[ReplayGuard] = None,
+               audit_ledger: Optional[AuditLedger] = None) -> Optional[Dict[str, Any]]:
+    """Use configured guards, or supply an explicit session to share calls."""
+    try:
+        frame = json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return _error(None, -32600, "Invalid Request")
+    if isinstance(req, dict) and _contains_oversized_key(req):
+        return _error(req.get("id"), -32602, "Invalid object key length")
+    if ledger is not None or replay_guard is not None:
+        if session is not None:
+            raise ValueError("supply either a session or individual guards")
+        session = RpcSession(ledger=ledger, replay_guard=replay_guard)
+    if session is None:
+        try:
+            session = RpcSession.configured()
+        except ValueError:
+            return _error(None, -32603, "Invalid state configuration")
+    return _process_frame(frame, session, audit_ledger)
+
+
+def _frames(stream):
+    # Use bytes for real pipes, even on hosts with a non-UTF-8 default encoding.
+    # Text streams are supported for embedding and in-memory tests.
+    stream = getattr(stream, "buffer", stream)
+
+    def read_chunk():
+        chunk = stream.readline(MAX_FRAME_BYTES + 2)  # allow CRLF
+        return chunk.encode("utf-8", "surrogatepass") if isinstance(chunk, str) else chunk
+
+    while line := read_chunk():
+        if line.endswith(b"\n"):
+            line = line[:-1].removesuffix(b"\r")
+        elif len(line) > MAX_FRAME_BYTES:
+            # Discard the entire remainder, including any apparent request in it.
+            while chunk := read_chunk():
+                if chunk.endswith(b"\n"):
+                    break
+        yield line
 
 
 def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
     """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
     parser = argparse.ArgumentParser(
         prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.4.5).",
+        description="Cheokdo guardrail MCP stdio server (policy v2.5.0).",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,
@@ -3953,38 +4601,16 @@ def main(argv: Optional[List[str]] = None) -> None:
         # The isolated macOS updater also runs this script as a single file.
         from cheokdo_ledger import AuditLedger
         audit_ledger = AuditLedger(path)
-    if state_path is not None:
-        # v2.4.5 opt-in: one durable SQLite state file shared across restarts
-        # and concurrent processes.  A broken file fails closed per call.
-        session_replay = ReplayGuard(state_path=state_path)
-        session_ledger = BudgetLedger(max_total_usd=100.0, state_path=state_path)
-    else:
-        # One stdio process is one MCP session: replay and budget state is
-        # shared across its calls and never across sessions (default).
-        session_replay = ReplayGuard()
-        session_ledger = BudgetLedger(max_total_usd=100.0)
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        if len(line.encode("utf-8")) > MAX_FRAME_BYTES:
-            resp = _rpc_error(None, -32600, f"Request exceeds {MAX_FRAME_BYTES} UTF-8 bytes")
-        else:
-            try:
-                req = json.loads(line, object_pairs_hook=_strict_object_pairs)
-            except _StrictFrameError as exc:
-                resp = _rpc_error(None, -32600, str(exc))
-            except (ValueError, RecursionError):
-                resp = _rpc_error(None, -32700, "Parse error")
-            else:
-                try:
-                    resp = handle_rpc(req, audit_ledger=audit_ledger,
-                                      ledger=session_ledger, replay_guard=session_replay)
-                except (RecursionError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
-                    resp = _rpc_error(None, -32600, "Invalid Request")
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+    try:
+        session = RpcSession.configured(state_path)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    with session.ledger.stdio_session() if isinstance(session.ledger, SharedLedger) else nullcontext():
+        for frame in _frames(sys.stdin):
+            resp = _process_frame(frame, session, audit_ledger)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, allow_nan=False) + "\n")
+                sys.stdout.flush()
 
 
 if __name__ == "__main__":

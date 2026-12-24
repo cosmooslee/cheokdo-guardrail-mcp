@@ -38,6 +38,8 @@ def _run_stdio(*frames: str):
     out = io.StringIO()
     with patch.dict(os.environ, {"CHEOKDO_LEDGER_PATH": ""}), \
             patch.object(sys, "stdin", io.StringIO(wire)), contextlib.redirect_stdout(out):
+        os.environ.pop("CHEOKDO_STATE_PATH", None)
+        os.environ.pop("CHEOKDO_STATE_DB", None)
         mcp_server.main()
     return [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
 
@@ -306,7 +308,7 @@ class FalsePositiveFixTests(unittest.TestCase):
         self.assertFalse(bad.allowed)
 
     def test_policy_version_bumped(self):
-        self.assertEqual(POLICY_VERSION, "cheokdo-mcp-v2.4.4")
+        self.assertEqual(POLICY_VERSION, "cheokdo-mcp-v2.5.0")
 
 
 if __name__ == "__main__":

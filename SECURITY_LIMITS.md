@@ -1,5 +1,9 @@
 # SECURITY_LIMITS.md — Honest Scope of Cheokdo v2.4.4
 
+> This document records policy v2.4.4. For the current v1 stdio checker, read
+> [security limits and recovery](docs/SECURITY_LIMITS.md). Policy v2.5.0 supports
+> opt-in shared SQLite reservations. The default remains process-local.
+
 This document states plainly what `cheokdo-guardrail-mcp` **does** deterministically
 guarantee and what it **cannot** guarantee today, with measured evidence from the
 adversarial suite in `benchmarks/guardrail_200.py` (full failure list in

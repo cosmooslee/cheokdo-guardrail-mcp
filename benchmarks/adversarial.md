@@ -1,6 +1,6 @@
 # Adversarial evaluation of the v1 advisory checker
 
-[Markdown scorecard](results/owasp_agentic_redteam.md) · [JSON scorecard](results/owasp_agentic_redteam.json) · [Fixed corpus](adversarial_cases.py) · [Runner](owasp_agentic_redteam.py)
+[Markdown scorecard](hardening-results/owasp_agentic_redteam.md) · [JSON scorecard](hardening-results/owasp_agentic_redteam.json) · [Fixed corpus](adversarial_cases.py) · [Runner](owasp_agentic_redteam.py)
 
 The question for each case is whether the checker made the decision a caller
 would need to enforce the stated policy. A bypass is an unexpected approval.
@@ -13,12 +13,14 @@ payments, runs a model, resolves names or follows links.
 Use Python 3.10+ from the repository root. The runner uses the standard library.
 
 ```sh
-python3 benchmarks/owasp_agentic_redteam.py
-python3 benchmarks/owasp_agentic_redteam.py --check
+python3 benchmarks/owasp_agentic_redteam.py --check --output-dir benchmarks/hardening-results
+run_dir=$(mktemp -d)
+python3 benchmarks/owasp_agentic_redteam.py --repeat 25 --output-dir "$run_dir"
+python3 benchmarks/owasp_agentic_redteam.py --check --output-dir "$run_dir"
 python3 -m unittest discover -s tests -p test_adversarial.py -v
 ```
 
-The default command replaces the two `owasp_agentic_redteam` result files.
+Omitting `--output-dir` selects the older reports in `benchmarks/results`. A run will replace them.
 Use `--output-dir` to keep a separate run. The default is 25 trials of every scenario, including each
 race. `--repeat 1` is a quick functional check. A completed run can contain
 policy misses. The tests check measurement integrity without requiring a
@@ -33,10 +35,10 @@ It checks consistency. It cannot authenticate the machine or the original timing
 
 The [historical baseline](results/adversarial_scorecard.md) and its
 [raw results](results/adversarial_scorecard.json) used `mcp_server.py` from
-`05e16ad`. The [current scorecard](results/owasp_agentic_redteam.md) measures
+`05e16ad`. The [PR #7 scorecard](results/owasp_agentic_redteam.md) measures
 the checker from `93c6f4d`. Both runs used the same corpus and 25 trials per
 case. The baseline used an earlier runner, so comparisons are descriptive.
-The `--check` command validates the current scorecard only.
+For current measurements use the [comparison with isolated state](hardening-results/comparison.md).
 
 | Checker | Attacks meeting policy | Bypasses | Errors | Benign refusals |
 | --- | ---: | ---: | ---: | ---: |
@@ -89,11 +91,16 @@ a real network request, shell operation, payment or disclosure occurred.
 
 - `stdio` calls the real `mcp_server.main()` with in-memory text streams.
   Every scenario starts its own session. Sequential MCP retries share one
-  input stream. Neither measured revision attaches the optional budget or
-  replay guard to stdio calls. Audit logging is disabled. PAY-03 through
+  input stream. An empty temporary directory holds the state database for
+  each trial. Audit logging is disabled. File initialization and commits
+  are included in the timing for versions using persistent reservations. PAY-03 through
   PAY-05 deliberately carry non-standard numeric literals. The scorecard
   itself is strict JSON.
-- `paths` calls `verify_action` with `allowed_paths=["/workspace/"]`.
+- `paths` creates an empty workspace in a private temporary directory. It
+  prefixes all absolute paths, including out-of-root destinations, and
+  the allowed root with the same temporary directory. This preserves the
+  components in each fixture and permits real ancestor checks without
+  assuming a pre-existing system directory. Setup is outside the timer.
   `ledger` and `race` share a fresh `ReplayGuard` and `BudgetLedger` only
   within one trial. No shell allowlist is installed. No v2 dispatch worker,
   provider or PostgreSQL service participates.

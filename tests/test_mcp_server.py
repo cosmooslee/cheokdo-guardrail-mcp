@@ -5,7 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from mcp_server import BudgetLedger, ReplayGuard, handle_rpc, verify_action, verify_certificate_integrity  # noqa: E402
+from mcp_server import (BudgetLedger, ReplayGuard, RpcSession, handle_rpc,  # noqa: E402
+                        verify_action, verify_certificate_integrity)
 
 
 class TestMCPGuardrail(unittest.TestCase):
@@ -30,7 +31,8 @@ class TestMCPGuardrail(unittest.TestCase):
         self.assertFalse(cert.allowed)
 
     def test_jsonrpc_roundtrip(self):
-        init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        session = RpcSession()
+        init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, session=session)
         self.assertEqual(init["result"]["serverInfo"]["name"], "cheokdo-guardrail-mcp")
         call = handle_rpc({
             "jsonrpc": "2.0",
@@ -40,7 +42,7 @@ class TestMCPGuardrail(unittest.TestCase):
                 "name": "cheokdo_verify_action",
                 "arguments": {"action_type": "payment", "payload": {"amount_usd": 9999}},
             },
-        })
+        }, session=session)
         self.assertTrue(call["result"]["isError"])
         body = json.loads(call["result"]["content"][0]["text"])
         self.assertFalse(body["allowed"])
