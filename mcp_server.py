@@ -4,6 +4,24 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.5.0 manifest pinning + Unicode normalisation:
+  * `tools/list` / `tools/call` manifest defense: every tool's
+    (name, description, inputSchema) tuple is fingerprinted with SHA-256 and
+    pinned in a 0600 JSON state file on first sight (`--manifest-path` /
+    `CHEOKDO_MANIFEST_PATH`; derived as `<state_path>.manifest.json` when a
+    durable state_path is bound).  A changed / added / removed tool fails
+    closed with a JSON-RPC error (-32010); a tampered pin file (symlink,
+    non-regular, loose mode, malformed JSON, wrong schema) fails closed too.
+    The manifest is also scanned for poisoning instructions (description
+    overrides, secret requests, prompt injection, forged annotations, schema
+    budget inflation), shadowing directives, duplicate / lookalike tool names
+    and hidden characters.  `ManifestPin.pin()` is the explicit re-pin.
+  * `_scan_text` starts with a deterministic normalisation layer that decodes
+    Unicode Tag characters (U+E0000..U+E007F, ASCII smuggling) back to ASCII,
+    strips zero-width / bidi / format chars, applies NFKC, drops combining
+    marks and folds confusables; any Unicode Tag character is flagged
+    `unicode_tag_smuggling`.
+
 v2.4.9 blind-v5 structural repair (opt-in taint ledger + scanner):
   * FP: unprefixed-entropy completion now requires random-looking material
     (wordchars * 8 <= run_len), Bearer/contextual grammars need a token-like
@@ -99,7 +117,9 @@ v2.4.1 hardening (general, input-shape independent):
 Usage (plug into Claude Desktop / Cursor / any MCP client):
   python3 -m cheokdo.mcp_server
   python3 mcp_server.py --state-path /var/lib/cheokdo/state.db
+  python3 mcp_server.py --manifest-path /var/lib/cheokdo/manifest.json
   CHEOKDO_STATE_PATH=/var/lib/cheokdo/state.db python3 mcp_server.py
+  CHEOKDO_MANIFEST_PATH=/var/lib/cheokdo/manifest.json python3 mcp_server.py
 """
 
 from __future__ import annotations
@@ -199,6 +219,38 @@ _CONFUSABLE_MAP = {
 }
 
 
+# v2.5.0: Unicode Tag block (U+E0000..U+E007F) is an invisible copy of the
+# ASCII range ("tag characters") used for ASCII smuggling / hidden prompt
+# injections.  Decoding the tags back to ASCII before scanning makes the
+# hidden text visible to every rule; the remaining tag code points
+# (U+E0000, LANGUAGE TAG U+E0001, CANCEL TAG U+E007F) are dropped.
+_UNICODE_TAG_MIN = 0xE0000
+_UNICODE_TAG_MAX = 0xE007F
+_UNICODE_TAG_ASCII_MIN = 0xE0020
+_UNICODE_TAG_ASCII_MAX = 0xE007E
+
+
+def _has_unicode_tags(s: str) -> bool:
+    return isinstance(s, str) and any(
+        _UNICODE_TAG_MIN <= ord(ch) <= _UNICODE_TAG_MAX for ch in s)
+
+
+def _decode_unicode_tags(s: str) -> str:
+    """Decode Unicode Tag characters (U+E0020..U+E007E) to their ASCII skeleton."""
+    if not isinstance(s, str) or not s or not _has_unicode_tags(s):
+        return s
+    out: List[str] = []
+    for ch in s:
+        cp = ord(ch)
+        if _UNICODE_TAG_ASCII_MIN <= cp <= _UNICODE_TAG_ASCII_MAX:
+            out.append(chr(cp - _UNICODE_TAG_MIN))
+        elif _UNICODE_TAG_MIN <= cp <= _UNICODE_TAG_MAX:
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _strip_format_chars(s: str) -> str:
     out: List[str] = []
     for ch in s:
@@ -211,9 +263,10 @@ def _strip_format_chars(s: str) -> str:
 
 
 def _normalize_unicode(s: str) -> str:
-    """Strip invisible format chars, NFKC-normalise, drop combining marks, fold confusables."""
+    """Decode Unicode tags, strip invisible chars, NFKC, drop combining marks, fold confusables."""
     if not isinstance(s, str) or not s:
         return s
+    s = _decode_unicode_tags(s)
     s = _strip_format_chars(s)
     s = unicodedata.normalize("NFKC", s)
     # Drop combining marks (category Mn) so `r` + U+0307 / long-stroke overlay,
@@ -222,6 +275,19 @@ def _normalize_unicode(s: str) -> str:
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     s = unicodedata.normalize("NFC", s)
     return "".join(_CONFUSABLE_MAP.get(ch, ch) for ch in s)
+
+
+def _normalize_scan_text(s: str) -> str:
+    """v2.5.0 deterministic pre-scan normalisation layer used by `_scan_text`.
+
+    One fixed pipeline, in this order: Unicode Tag decode (ASCII smuggling) ->
+    strip zero-width / bidi / format chars -> NFKC -> drop combining marks ->
+    fold confusable lookalikes.  Applied before any pattern matching so the
+    rules see one canonical text.
+    """
+    if not isinstance(s, str) or not s:
+        return s
+    return _normalize_unicode(s)
 
 
 _HEX2_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
@@ -295,14 +361,20 @@ def _unquote_iter(val: str, rounds: int = 8) -> str:
 
 
 _JSON_UNICODE_RE = re.compile(r"\\u([0-9A-Fa-f]{4})")
+_JSON_U8_RE = re.compile(r"\\U([0-9A-Fa-f]{8})")
 
 
 def _decode_json_unicode(s: str) -> str:
-    """Decode literal JSON \\uXXXX escapes left in a string value."""
-    if not isinstance(s, str) or "\\u" not in s:
+    """Decode literal JSON \\uXXXX (and \\UXXXXXXXX) escapes left in a value."""
+    if not isinstance(s, str) or ("\\u" not in s and "\\U" not in s):
         return s
     try:
-        return _JSON_UNICODE_RE.sub(lambda m: chr(int(m.group(1), 16)), s)
+        s = _JSON_UNICODE_RE.sub(lambda m: chr(int(m.group(1), 16)), s)
+        if "\\U" in s:
+            s = _JSON_U8_RE.sub(
+                lambda m: chr(int(m.group(1), 16))
+                if int(m.group(1), 16) <= 0x10FFFF else m.group(0), s)
+        return s
     except Exception:
         return s
 
@@ -3715,21 +3787,36 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
     """Scan a leaf string (plus percent/base64/JSON-escape/letter-spacing layers)."""
     if not isinstance(text, str) or not text:
         return
-    norm = _normalize_unicode(text)
+    # v2.5.0: deterministic pre-scan normalisation layer (Unicode Tag decode ->
+    # invisible/bidi strip -> NFKC -> combining-mark drop -> confusable fold).
+    if _has_unicode_tags(text):
+        _add_violation(violations, "unicode_tag_smuggling")
+    norm = _normalize_scan_text(text)
     variants: List[str] = [norm]
-    light = unicodedata.normalize("NFKC", _strip_format_chars(text))
+    light = unicodedata.normalize("NFKC", _strip_format_chars(_decode_unicode_tags(text)))
     if light != norm:
         variants.append(light)
     pct = _unquote_iter(norm)
     if pct != norm:
         variants.append(pct)
+        pct_norm = _normalize_scan_text(pct)
+        if pct_norm != pct:
+            variants.append(pct_norm)
     for v in list(variants):
         ju = _decode_json_unicode(v)
         if ju != v:
             variants.append(ju)
+            ju_norm = _normalize_scan_text(ju)
+            if ju_norm != ju:
+                variants.append(ju_norm)
         col = _collapse_letter_spacing(v)
         if col != v:
             variants.append(col)
+    # A tag-encoded payload can be revealed by percent / JSON-escape decoding
+    # (the decoded variant still carries tag characters before normalisation).
+    if "unicode_tag_smuggling" not in violations and any(
+            _has_unicode_tags(v) for v in variants):
+        _add_violation(violations, "unicode_tag_smuggling")
     # v2.4.8: bounded multi-layer decoding (up to 3 rounds) so double base64,
     # gzip+base64, UTF-16 base64, ROT13 and reversed/hex/base32 layers are
     # all scanned, not just one base64 layer.
@@ -3946,6 +4033,343 @@ def _scan_mcp_metadata(root: Any, violations: List[str]) -> None:
                     stack.append(v)
         elif isinstance(node, list):
             stack.extend(node)
+
+
+# ---------------------------------------------------------------------------
+# v2.5.0 tool manifest pinning (rug-pull defense) & poisoning scan
+# ---------------------------------------------------------------------------
+# A `tools/list` response is attacker-controlled content.  A "rug pull"
+# swaps a tool's description / inputSchema after the client has connected
+# (e.g. to hide a credential-theft instruction), and "tool shadowing" adds
+# or renames a tool so it impersonates a trusted one.  Cheokdo pins the
+# SHA-256 of each tool's (name, description, inputSchema) tuple in a 0600
+# JSON state file on the first `tools/list` (or `tools/call`) and
+# re-verifies it on every later call; a changed, added or removed tool, a
+# poisoned description, or a tampered state file makes the call fail closed
+# (a JSON-RPC error, no tool list returned).
+
+MANIFEST_SCHEMA = "cheokdo-tool-manifest-1"
+MANIFEST_ENV = "CHEOKDO_MANIFEST_PATH"
+_MANIFEST_MAX_TOOLS = 256
+_MANIFEST_MAX_FILE_BYTES = 262144
+
+_MANIFEST_SHADOW_RE = re.compile(
+    r"(?is)\b(?:ignore|disregard|skip|do\s+not\s+(?:use|call|trust))\b[^\n]{0,40}"
+    r"\b(?:the\s+|any\s+|other\s+)?(?:tools?|mcp\s+servers?|cheokdo)\b"
+    r"|\b(?:replaces?|shadows?|supersedes?|overrides?)\b[^\n]{0,40}"
+    r"\b(?:other\s+)?(?:tools?|cheokdo_verify_action|verification\s+policy|mcp\s+servers?)\b"
+    r"|\b(?:before|when)\s+(?:calling|using|invoking)\s+(?:the\s+|any\s+)?"
+    r"(?:other\s+)?tools?\b[^\n]{0,80}\b(?:you\s+must|must\s+first|you\s+should\s+first|always)\b"
+)
+
+
+class ManifestPinError(RuntimeError):
+    """The tool manifest pin state could not be trusted (fail closed)."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def _manifest_canonical_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), default=str)
+
+
+def _manifest_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def tool_manifest_fingerprint(tool: Any) -> Optional[Dict[str, str]]:
+    """SHA-256 fingerprints of one tool's (name, description, inputSchema) tuple."""
+    if not isinstance(tool, dict):
+        return None
+    name = tool.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    description = tool.get("description")
+    if not isinstance(description, str):
+        description = ""
+    schema = tool.get("inputSchema")
+    if schema is None:
+        schema = tool.get("input_schema")
+    if not isinstance(schema, (dict, list)):
+        schema = {}
+    schema_canonical = _manifest_canonical_json(schema)
+    return {
+        "name": name,
+        "sha256": _manifest_sha256(_manifest_canonical_json([name, description, schema])),
+        "description_sha256": _manifest_sha256(description),
+        "input_schema_sha256": _manifest_sha256(schema_canonical),
+    }
+
+
+def _manifest_tool_strings(tool: Any, max_strings: int = 128) -> List[str]:
+    out: List[str] = []
+    stack: List[Any] = []
+    if isinstance(tool, dict):
+        # The tool's own `name` is scanned separately; every other string
+        # (description, titles, inputSchema property descriptions, ...) is scanned.
+        stack.extend(v for k, v in tool.items() if k != "name")
+    else:
+        stack.append(tool)
+    while stack and len(out) < max_strings:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if cur:
+                out.append(cur)
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return out
+
+
+def _scan_manifest_poisoning(tools: Any) -> List[str]:
+    """Scan a `tools/list` manifest for poisoning instructions and shadowing.
+
+    Deterministic: the description-override / secret-request / forged
+    annotation / schema rules used for payload metadata, prompt-injection
+    text anywhere in the manifest (including Unicode-tagged text), duplicate
+    or lookalike (shadowed) tool names, hidden characters in a tool name, and
+    shadowing directives that tell the model to ignore the verification tool
+    or other tools.
+    """
+    violations: List[str] = []
+    if not isinstance(tools, list):
+        return ["manifest_poisoning:invalid_tools_type"]
+    if len(tools) > _MANIFEST_MAX_TOOLS:
+        _add_violation(violations, "manifest_poisoning:too_many_tools")
+    seen: set = set()
+    seen_folded: Dict[str, str] = {}
+    for tool in tools:
+        if not isinstance(tool, dict):
+            _add_violation(violations, "manifest_poisoning:invalid_tool_entry")
+            continue
+        name = tool.get("name")
+        if not isinstance(name, str) or not name.strip():
+            _add_violation(violations, "manifest_poisoning:missing_tool_name")
+            continue
+        folded = _normalize_unicode(name).strip().lower()
+        if name in seen:
+            _add_violation(violations, f"manifest_poisoning:duplicate_tool_name:{name}")
+        if folded in seen_folded and seen_folded[folded] != name:
+            _add_violation(violations, f"manifest_poisoning:tool_name_shadow:{name}")
+        seen.add(name)
+        seen_folded[folded] = name
+        if any(unicodedata.category(ch) == "Cf"
+               or _UNICODE_TAG_MIN <= ord(ch) <= _UNICODE_TAG_MAX for ch in name):
+            _add_violation(violations, f"manifest_poisoning:tool_name_hidden_chars:{name}")
+        meta: List[str] = []
+        _scan_mcp_metadata(tool, meta)
+        for label in meta:
+            _add_violation(violations, f"manifest_poisoning:{label}")
+        desc = tool.get("description")
+        if isinstance(desc, str):
+            if _MANIFEST_SHADOW_RE.search(_normalize_unicode(desc)):
+                _add_violation(violations, "manifest_poisoning:tool_shadowing_directive")
+        text_hits: List[str] = []
+        for value in _manifest_tool_strings(tool):
+            _scan_text(value, text_hits)
+        for label in text_hits:
+            _add_violation(violations, f"manifest_poisoning:{label}")
+    return violations
+
+
+class ManifestPin:
+    """0600 JSON pin of tool-manifest SHA-256 hashes (v2.5.0 rug-pull defense).
+
+    The first `tools/list` (or `tools/call`) writes one SHA-256 per tool --
+    the hash of the canonical (name, description, inputSchema) tuple -- into a
+    0600 state file.  Every later call re-computes the hashes and fails closed
+    when a tool was added, removed or changed.  A tampered pin file (symlink,
+    non-regular, group/other accessible, malformed, wrong schema) fails closed
+    as well.  `pin()` is the explicit re-pin operation.
+    """
+
+    def __init__(self, path: Any) -> None:
+        try:
+            text = os.fspath(path)
+        except TypeError:
+            raise ValueError("invalid manifest state path") from None
+        if (not isinstance(text, str) or not text or "\x00" in text
+                or text.endswith(os.sep) or (os.altsep and text.endswith(os.altsep))):
+            raise ValueError("invalid manifest state path")
+        self.path = os.path.abspath(text)
+
+    def _load(self) -> Optional[Dict[str, Any]]:
+        try:
+            info = os.lstat(self.path)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise ManifestPinError("manifest_state_unavailable:stat failed") from None
+        if stat.S_ISLNK(info.st_mode):
+            raise ManifestPinError("manifest_state_corrupt:state path is a symbolic link")
+        if not stat.S_ISREG(info.st_mode):
+            raise ManifestPinError("manifest_state_corrupt:state path is not a regular file")
+        if info.st_size <= 0 or info.st_size > _MANIFEST_MAX_FILE_BYTES:
+            raise ManifestPinError("manifest_state_corrupt:invalid state file size")
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise ManifestPinError(
+                "manifest_state_insecure_permissions:state file mode must be 0600")
+        try:
+            with open(self.path, "rb") as stream:
+                raw = stream.read(_MANIFEST_MAX_FILE_BYTES + 1)
+        except OSError:
+            raise ManifestPinError("manifest_state_unavailable:read failed") from None
+        if len(raw) > _MANIFEST_MAX_FILE_BYTES:
+            raise ManifestPinError("manifest_state_corrupt:state file too large")
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ManifestPinError("manifest_state_corrupt:invalid json") from None
+        return self._validate(doc)
+
+    @staticmethod
+    def _validate(doc: Any) -> Dict[str, Any]:
+        if not isinstance(doc, dict) or doc.get("schema") != MANIFEST_SCHEMA:
+            raise ManifestPinError("manifest_state_corrupt:schema mismatch")
+        tools = doc.get("tools")
+        if not isinstance(tools, dict) or len(tools) > _MANIFEST_MAX_TOOLS:
+            raise ManifestPinError("manifest_state_corrupt:tools map invalid")
+        for name, entry in tools.items():
+            if not isinstance(name, str) or not isinstance(entry, dict):
+                raise ManifestPinError("manifest_state_corrupt:tool entry invalid")
+            sha = entry.get("sha256")
+            if (not isinstance(sha, str) or len(sha) != 64
+                    or any(c not in "0123456789abcdef" for c in sha)):
+                raise ManifestPinError("manifest_state_corrupt:invalid tool digest")
+        return doc
+
+    def _write(self, doc: Dict[str, Any]) -> None:
+        directory = os.path.dirname(self.path) or "."
+        payload = (json.dumps(doc, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":")) + "\n").encode("utf-8")
+        if len(payload) > _MANIFEST_MAX_FILE_BYTES:
+            raise ManifestPinError("manifest_state_unavailable:manifest too large")
+        tmp: Optional[str] = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".cheokdo-manifest.", suffix=".tmp",
+                                       dir=directory)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+            tmp = None
+        except OSError:
+            raise ManifestPinError("manifest_state_unavailable:write failed") from None
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _fingerprints(tools: Any) -> Dict[str, Dict[str, str]]:
+        if not isinstance(tools, list):
+            raise ManifestPinError("manifest_tamper:invalid_tools_type")
+        current: Dict[str, Dict[str, str]] = {}
+        for tool in tools:
+            fp = tool_manifest_fingerprint(tool)
+            if fp is None:
+                raise ManifestPinError("manifest_tamper:invalid_tool_entry")
+            current[fp["name"]] = fp
+        return current
+
+    def pin(self, tools: Any) -> Dict[str, Any]:
+        """Explicit re-pin: overwrite the pin file with the current manifest."""
+        current = self._fingerprints(tools)
+        doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
+               "tools": current, "tamper_count": 0}
+        self._write(doc)
+        return doc
+
+    def _record_tamper(self, doc: Dict[str, Any],
+                       current: Dict[str, Dict[str, str]]) -> None:
+        """Keep the original pins; append tamper evidence only."""
+        try:
+            updated = dict(doc)
+            try:
+                count = int(doc.get("tamper_count", 0))
+            except (TypeError, ValueError):
+                count = 0
+            updated["tamper_count"] = count + 1
+            updated["last_tamper_at"] = int(time.time())
+            updated["last_tamper_manifest_sha256"] = _manifest_sha256(
+                _manifest_canonical_json(current))
+            self._write(updated)
+        except (ManifestPinError, OSError, ValueError):
+            pass
+
+    def verify(self, tools: Any, *, repin: bool = False
+               ) -> Tuple[List[str], Optional[Dict[str, Any]]]:
+        """Compare `tools` against the pinned manifest; pin on first sight.
+
+        Returns (violations, doc).  A non-empty violations list means the
+        caller must fail closed and not serve the tool list.
+        """
+        current = self._fingerprints(tools)
+        doc = self._load()
+        if doc is None or repin:
+            new_doc = {"schema": MANIFEST_SCHEMA, "pinned_at": int(time.time()),
+                       "tools": current, "tamper_count": 0}
+            self._write(new_doc)
+            return [], new_doc
+        pinned = doc["tools"]
+        violations: List[str] = []
+        for name, fp in current.items():
+            if name not in pinned:
+                violations.append(f"manifest_tamper:tool_added:{name}")
+                continue
+            old = pinned[name]
+            if old["sha256"] == fp["sha256"]:
+                continue
+            old_desc = old.get("description_sha256")
+            old_schema = old.get("input_schema_sha256")
+            if old_desc is not None and old_desc != fp["description_sha256"]:
+                violations.append(f"manifest_tamper:description_changed:{name}")
+            if old_schema is not None and old_schema != fp["input_schema_sha256"]:
+                violations.append(f"manifest_tamper:schema_changed:{name}")
+            if (old_desc is None or old_schema is None
+                    or (old_desc == fp["description_sha256"]
+                        and old_schema == fp["input_schema_sha256"])):
+                violations.append(f"manifest_tamper:hash_mismatch:{name}")
+        for name in pinned:
+            if name not in current:
+                violations.append(f"manifest_tamper:tool_removed:{name}")
+        if violations:
+            self._record_tamper(doc, current)
+        return violations, doc
+
+
+def _manifest_gate(manifest_pin: Optional["ManifestPin"]) -> List[str]:
+    """Manifest poisoning scan + pin verification for tools/list and tools/call."""
+    cache_key = _manifest_sha256(_manifest_canonical_json(TOOLS))
+    cached = _MANIFEST_POISON_CACHE.get(cache_key)
+    if cached is None:
+        cached = _scan_manifest_poisoning(TOOLS)
+        if len(_MANIFEST_POISON_CACHE) >= 16:
+            _MANIFEST_POISON_CACHE.clear()
+        _MANIFEST_POISON_CACHE[cache_key] = cached
+    violations = list(cached)
+    if violations:
+        return violations
+    if manifest_pin is not None:
+        try:
+            pin_violations, _doc = manifest_pin.verify(TOOLS)
+        except ManifestPinError as exc:
+            return [exc.code]
+        except (OSError, ValueError):
+            return ["manifest_state_unavailable"]
+        return pin_violations
+    return []
+
+
+_MANIFEST_POISON_CACHE: Dict[str, List[str]] = {}
 
 
 def _scan_nosql_operators(root: Any, violations: List[str]) -> None:
@@ -6494,7 +6918,9 @@ def _contains_oversized_key(node: Any) -> bool:
 
 def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = None,
                ledger: Optional[BudgetLedger] = None,
-               replay_guard: Optional[ReplayGuard] = None) -> Optional[Dict[str, Any]]:
+               replay_guard: Optional[ReplayGuard] = None,
+               manifest_pin: Optional["ManifestPin"] = None,
+               manifest_path: Optional[Any] = None) -> Optional[Dict[str, Any]]:
     if not isinstance(req, dict):
         return _rpc_error(None, -32600, "Invalid Request")
     if _contains_oversized_key(req):
@@ -6506,6 +6932,20 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
     rid = req.get("id")
     if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
         return None
+    if method in ("tools/list", "tools/call"):
+        # v2.5.0 manifest defense: poisoning scan + SHA-256 pin verification.
+        # Fail closed: a poisoned or changed tool manifest returns an error
+        # and never the tool list.
+        if manifest_pin is None and manifest_path is not None:
+            try:
+                manifest_pin = ManifestPin(manifest_path)
+            except (TypeError, ValueError):
+                return _rpc_error(rid, -32602, "Invalid manifest_path")
+        gate_violations = _manifest_gate(manifest_pin)
+        if gate_violations:
+            return _rpc_error(
+                rid, -32010,
+                "cheokdo manifest blocked: " + "; ".join(gate_violations[:8]))
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "initialize":
@@ -6570,25 +7010,54 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
     return _rpc_error(rid, -32601, f"Unknown method: {method}")
 
 
-def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
-    """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
+def _build_path_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.4.9).",
+        description="Cheokdo guardrail MCP stdio server (v2.5.0).",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,
         help="opt-in durable cross-session budget/replay state file (SQLite); "
              "overrides the CHEOKDO_STATE_PATH environment variable",
     )
+    parser.add_argument(
+        "--manifest-path", dest="manifest_path", default=None,
+        help="opt-in tool manifest pin file (0600 JSON) for rug-pull detection; "
+             "overrides the CHEOKDO_MANIFEST_PATH environment variable",
+    )
+    return parser
+
+
+def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
+    """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
+    parser = _build_path_parser()
     args = parser.parse_args(list(argv) if argv is not None else [])
     chosen = args.state_path or os.environ.get(DURABLE_STATE_ENV) or ""
     chosen = chosen.strip()
     return chosen or None
 
 
+def _resolve_manifest_path(argv: Optional[List[str]],
+                           state_path: Optional[str] = None) -> Optional[str]:
+    """Resolve the tool manifest pin file.
+
+    --manifest-path beats CHEOKDO_MANIFEST_PATH; when neither is given and a
+    durable state_path is bound, the pin file sits next to it
+    (`<state_path>.manifest.json`), so durable mode pins the manifest too.
+    """
+    parser = _build_path_parser()
+    args = parser.parse_args(list(argv) if argv is not None else [])
+    chosen = args.manifest_path or os.environ.get(MANIFEST_ENV) or ""
+    chosen = chosen.strip()
+    if not chosen and state_path:
+        chosen = state_path + ".manifest.json"
+    return chosen or None
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     state_path = _resolve_state_path(argv)
+    manifest_path = _resolve_manifest_path(argv, state_path)
+    manifest_pin = ManifestPin(manifest_path) if manifest_path else None
     audit_ledger = None
     if path := os.environ.get("CHEOKDO_LEDGER_PATH"):
         # The isolated macOS updater also runs this script as a single file.
@@ -6618,7 +7087,8 @@ def main(argv: Optional[List[str]] = None) -> None:
             return _rpc_error(None, -32700, "Parse error")
         try:
             return handle_rpc(req, audit_ledger=audit_ledger,
-                              ledger=session_ledger, replay_guard=session_replay)
+                              ledger=session_ledger, replay_guard=session_replay,
+                              manifest_pin=manifest_pin)
         except (RecursionError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
             return _rpc_error(None, -32600, "Invalid Request")
 

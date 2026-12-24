@@ -681,6 +681,52 @@ Residual limits:
 Details and tests: `docs/cheokdo-v2.4.9-blind-v5-repair.md`,
 `tests/test_v249_blind_v5_repair.py`.
 
+## 3.7 v2.5.0 manifest pinning & Unicode Tag normalisation — scope and residual limits
+
+v2.5.0 adds two defenses aimed at the client side of the guardrail:
+
+- **Tool manifest pinning (rug-pull / tool shadowing).** Each tool's
+  `(name, description, inputSchema)` tuple is SHA-256 fingerprinted and pinned
+  in a 0600 JSON state file (`--manifest-path` / `CHEOKDO_MANIFEST_PATH`, or
+  `<state_path>.manifest.json` when a durable `state_path` is bound).  First
+  `tools/list` / `tools/call` pins; later calls fail closed with JSON-RPC
+  error `-32010` on description / schema change, added / removed / renamed
+  tool, or a tampered pin file (symlink, non-regular, mode != 0600, malformed
+  JSON, wrong schema).  `_scan_manifest_poisoning` rejects instruction
+  overrides, secret requests, prompt injection (including tagged text),
+  forged annotations, schema budget inflation, shadowing directives,
+  duplicate / lookalike / hidden-character tool names.
+- **Unicode normalisation layer** at the front of `_scan_text`: decodes
+  Unicode Tag characters (U+E0000..U+E007F, ASCII smuggling) to ASCII, strips
+  zero-width / bidi / format chars, NFKC, drops combining marks, folds
+  confusables; any tag character is flagged `unicode_tag_smuggling`.
+
+Regression: blind v5 **97/97, 0/61 FP**; blind v4 82/86, 0/38 FP; blind v3
+98/98; six suites **741/743 default, 743/743 durable, 0/274 FP**; redteam
+140/140; unit tests **393 OK**; deploy/mac 32 OK.
+
+Residual limits:
+
+- **The pin file is a local OS boundary, not a signature** (0600, regular,
+  not symlink).  Anyone with write access to the file or its directory can
+  re-pin or delete it; deleting it looks like first sight.
+- **First sight is trusted**: an already-poisoned manifest passes if the
+  deterministic poisoning rules do not match; the pin detects *changes*.
+- **Poisoning scan is pattern-based** (override / secret / shadowing regexes,
+  prompt-injection patterns): a paraphrased malicious description can pass.
+- **All-or-nothing pin**: any legitimate manifest change needs an explicit
+  `ManifestPin.pin(tools)` (or deleting the pin file); there is no per-tool
+  approval flow.
+- **No durable pin in default stdio mode** (neither `--manifest-path` nor
+  `state_path`): the poisoning scan still runs, but there is no cross-call
+  rug-pull check.
+- **Tag characters are always flagged** (`unicode_tag_smuggling`): hidden
+  text is decoded and scanned; variation-selector bit streams are stripped,
+  not decoded.
+
+Details and tests: `docs/cheokdo-v2.5.0-manifest-unicode.md`,
+`tests/test_v250_manifest_unicode.py`.
+
 ---
 
 ## 4. Verification commands (reproducible)

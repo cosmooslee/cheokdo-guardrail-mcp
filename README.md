@@ -29,6 +29,30 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.5.0 tool manifest pinning + Unicode Tag / NFKC normalisation** —
+  * **Rug-pull / tool-shadowing defense**: every tool's
+    `(name, description, inputSchema)` tuple is SHA-256 fingerprinted and
+    pinned in a **0600 JSON state file** (`--manifest-path` /
+    `CHEOKDO_MANIFEST_PATH`, or `<state_path>.manifest.json` in durable
+    mode) on the first `tools/list`/`tools/call`.  Later calls recompute the
+    hashes and fail closed with JSON-RPC error `-32010` on a description /
+    schema change, added / removed / renamed tool, or a tampered pin file
+    (symlink, non-regular, mode != 0600, malformed JSON).  Tamper evidence is
+    appended without overwriting the pins; `ManifestPin.pin(tools)` re-pins.
+    `_scan_manifest_poisoning` scans the manifest for instruction overrides,
+    secret requests, prompt injection (incl. tagged text), forged
+    annotations, schema budget inflation, shadowing directives, duplicate /
+    lookalike / hidden-character tool names.
+  * **Unicode normalisation layer** in front of `_scan_text`: decodes Unicode
+    Tag characters (`U+E0000..U+E007F`, ASCII smuggling) back to ASCII, strips
+    zero-width / bidi / format chars, NFKC, drops combining marks, folds
+    confusables; any tag character is flagged `unicode_tag_smuggling`.
+    `_decode_json_unicode` also decodes `\UXXXXXXXX` escapes.
+  Six suites unchanged **741/743 default, 743/743 durable, 0/274 FP**;
+  blind v5 97/97, 0/61 FP; blind v4 82/86, 0/38 FP; blind v3 98/98;
+  redteam 140/140, 0/52 FP; unit tests **393 OK**; deploy/mac 32 OK.
+  Tests: `tests/test_v250_manifest_unicode.py` (52). Details:
+  [docs/cheokdo-v2.5.0-manifest-unicode.md](docs/cheokdo-v2.5.0-manifest-unicode.md).
 - **v2.4.9 blind-v5 structural repair (opt-in taint ledger + scanner)** —
   raises the out-of-sample blind v5 suite from 51/97 TP (52.58 %) and 17/61 FP
   (27.87 %) to **97/97 TP (100 %), 0/61 FP, 158/158 certificates**: entropy
