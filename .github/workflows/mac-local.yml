@@ -23,6 +23,7 @@ jobs:
         run: |
           python3 -W error -m unittest discover -s tests -p test_mcp_server.py -v
           python3 -W error -m unittest discover -s tests -p test_cheokdo_ledger.py -v
+          python3 -W error -m unittest discover -s tests -p test_adversarial.py -v
           python3 -W error -m unittest deploy.mac.test_local_mcp -v
           python3 -W error -m unittest deploy.mac.test_shared_client deploy.mac.test_shared_release -v
       - name: Check the optional native library on an ephemeral PostgreSQL 16 database
