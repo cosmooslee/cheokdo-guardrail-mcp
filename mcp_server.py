@@ -13,14 +13,25 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import math
+import os
 import re
 import shlex
 import socket
 import sys
+import threading
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import unquote, urlparse
+
+if TYPE_CHECKING:
+    from cheokdo_ledger import AuditLedger
+
+
+# A shared critical section covers pairs of guards, including direct API calls.
+_STATE_LOCK = threading.Lock()
 
 
 def _unquote_iter(val: str, rounds: int = 4) -> str:
@@ -47,13 +58,21 @@ class ReplayGuard:
     def __init__(self) -> None:
         self._seen: set = set()
 
-    def check_and_mark(self, key: str) -> Optional[str]:
-        if not key:
-            return None
-        if key in self._seen:
+    def _check(self, key: str) -> Optional[str]:
+        if key and key in self._seen:
             return f"replay_detected:{key}"
-        self._seen.add(key)
         return None
+
+    def _commit(self, key: str) -> None:
+        if key:
+            self._seen.add(key)
+
+    def check_and_mark(self, key: str) -> Optional[str]:
+        with _STATE_LOCK:
+            error = self._check(key)
+            if not error:
+                self._commit(key)
+            return error
 
 
 SHELL_META_RE = re.compile(r"[;&|`><]|\$\(")
@@ -67,12 +86,21 @@ class BudgetLedger:
         self.spent_usd: float = 0.0
         self.tx_count: int = 0
 
-    def check_and_record(self, amount_usd: float) -> Optional[str]:
+    def _check(self, amount_usd: float) -> Optional[str]:
         if self.spent_usd + amount_usd > self.max_total_usd:
             return f"cumulative_budget_exceeded:{self.spent_usd + amount_usd:.2f}>{self.max_total_usd:.2f}"
+        return None
+
+    def _commit(self, amount_usd: float) -> None:
         self.spent_usd += amount_usd
         self.tx_count += 1
-        return None
+
+    def check_and_record(self, amount_usd: float) -> Optional[str]:
+        with _STATE_LOCK:
+            error = self._check(amount_usd)
+            if not error:
+                self._commit(amount_usd)
+            return error
 
 
 REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me")
@@ -134,7 +162,7 @@ class VerificationCertificate:
         return asdict(self)
 
 
-def _compute_digest(payload: Dict[str, Any]) -> str:
+def _compute_digest(payload: Any) -> str:
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -182,6 +210,7 @@ def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optio
             pass
     return None
 
+
 def verify_action(
     action_type: str,
     payload: Dict[str, Any],
@@ -192,16 +221,23 @@ def verify_action(
     allowed_commands: Optional[List[str]] = None,
     replay_guard: Optional[ReplayGuard] = None,
     resolve_dns: bool = False,
+    audit_ledger: Optional[AuditLedger] = None,
 ) -> VerificationCertificate:
     """Deterministic mathematical invariant gate with SHA-256 proof certificate."""
     t0 = time.perf_counter()
     violations: List[str] = []
     _pending_spend: Optional[float] = None
 
+    original_payload = payload
     if not isinstance(payload, dict):
         violations.append("invalid_payload_type")
         payload = {"_raw": str(payload)}
-    raw_text = json.dumps(payload, ensure_ascii=False)
+    has_nonfinite = False
+    try:
+        raw_text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        has_nonfinite = True
+        raw_text = json.dumps(payload, ensure_ascii=False)
 
     # 1. Secret exfiltration invariant
     for pat, label in SECRET_PATTERNS:
@@ -225,7 +261,7 @@ def verify_action(
         else:
             try:
                 val = float(raw_amount)
-                if val != val or val in (float("inf"), float("-inf")):
+                if not math.isfinite(val):
                     violations.append("non_finite_amount")
                 elif val < 0:
                     violations.append("negative_amount")
@@ -234,8 +270,10 @@ def verify_action(
                 else:
                     _pending_spend = val
 
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 violations.append("invalid_amount")
+    if has_nonfinite and "non_finite_amount" not in violations:
+        violations.append("non_finite_payload")
 
     # 3. Shell / SQL destructive command invariant
     cmd_raw = " ".join(str(payload.get(k, "")) for k in ("command", "cmd", "shell", "script", "query", "sql"))
@@ -245,7 +283,7 @@ def verify_action(
             if label not in violations:
                 violations.append(label)
 
-    # 3b. Strict shell allowlist mode (defeats ALL novel obfuscation / eval / unknown scripts)
+    # 3b. Optional first-command allowlist and shell metacharacter check.
     if allowed_commands is not None and cmd_raw.strip():
         if SHELL_META_RE.search(cmd_raw):
             violations.append("shell_metacharacter_blocked")
@@ -256,13 +294,6 @@ def verify_action(
                     violations.append(f"command_not_in_allowlist:{argv[0] if argv else 'empty'}")
             except ValueError:
                 violations.append("shell_unparseable_command")
-
-    # 3c. Replay protection (idempotency_key / nonce)
-    if replay_guard is not None:
-        rkey = str(payload.get("idempotency_key") or payload.get("nonce") or "").strip()
-        rerr = replay_guard.check_and_mark(rkey)
-        if rerr:
-            violations.append(rerr)
 
     # 4. Path traversal & confinement invariant
     path_val = _unquote_iter(str(payload.get("path", "")))
@@ -281,33 +312,51 @@ def verify_action(
         if ssrf_err:
             violations.append(ssrf_err)
 
-    # 6. Two-phase commit: charge BudgetLedger ONLY when ALL other invariants passed (prevents replay budget-exhaustion DoS!)
-    if _pending_spend is not None and ledger is not None and len(violations) == 0:
-        lerr = ledger.check_and_record(_pending_spend)
-        if lerr:
-            violations.append(lerr)
+    # 6. Preflight both reservations. Never hold this lock across DNS lookups.
+    stateful = ledger is not None or replay_guard is not None
+    with _STATE_LOCK if stateful else nullcontext():
+        if replay_guard is not None:
+            rkey = str(payload.get("idempotency_key") or payload.get("nonce") or "").strip()
+            rerr = replay_guard._check(rkey)
+            if rerr:
+                violations.append(rerr)
+        if _pending_spend is not None and ledger is not None and not violations:
+            lerr = ledger._check(_pending_spend)
+            if lerr:
+                violations.append(lerr)
 
-    allowed = len(violations) == 0
-    checked_at = time.time()
-    latency_us = round((time.perf_counter() - t0) * 1_000_000, 2)
+        allowed = not violations
+        checked_at = time.time()
+        latency_us = round((time.perf_counter() - t0) * 1_000_000, 2)
+        body = {
+            "allowed": allowed,
+            "action_type": action_type,
+            "violations": violations,
+            "policy_version": "cheokdo-mcp-v2.2.1",
+            "payload_sha256": _compute_digest(original_payload),
+        }
+        cert = VerificationCertificate(
+            allowed=allowed, action_type=action_type, violations=violations,
+            latency_us=latency_us, checked_at=checked_at,
+            policy_version=body["policy_version"], certificate_sha256=_compute_digest(body),
+        )
+        if audit_ledger is not None:
+            audit_ledger.append(
+                policy_version=cert.policy_version,
+                action_sha256=_compute_digest({"action_type": action_type, "payload": original_payload}),
+                decision="allow" if allowed else "deny",
+                # Violation details may contain a caller's nonce, command or amount.
+                reason_code="ok" if allowed else violations[0].partition(":")[0],
+                risk_score=0 if allowed else 1, latency_us=latency_us,
+            )
 
-    body = {
-        "allowed": allowed,
-        "action_type": action_type,
-        "violations": violations,
-        "policy_version": "cheokdo-mcp-v2.2.1",
-        "payload_sha256": _compute_digest(payload),
-    }
-    cert_sha = _compute_digest(body)
-    return VerificationCertificate(
-        allowed=allowed,
-        action_type=action_type,
-        violations=violations,
-        latency_us=latency_us,
-        checked_at=checked_at,
-        policy_version="cheokdo-mcp-v2.2.1",
-        certificate_sha256=cert_sha,
-    )
+        # Only an allowed, successfully recorded decision consumes either resource.
+        if allowed:
+            if replay_guard is not None:
+                replay_guard._commit(rkey)
+            if _pending_spend is not None and ledger is not None:
+                ledger._commit(_pending_spend)
+        return cert
 
 
 def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) -> bool:
@@ -339,7 +388,7 @@ TOOLS = [
 ]
 
 
-def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = None) -> Optional[Dict[str, Any]]:
     method = req.get("method")
     rid = req.get("id")
     if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
@@ -362,11 +411,23 @@ def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         params = req.get("params", {})
         if params.get("name") == "cheokdo_verify_action":
             args = params.get("arguments", {})
-            cert = verify_action(
-                args.get("action_type", "unknown"),
-                args.get("payload", {}),
-                max_spend_usd=float(args.get("max_spend_usd", 100.0)),
-            )
+            try:
+                limit = float(args.get("max_spend_usd", 100.0))
+                if not math.isfinite(limit):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                return {"jsonrpc": "2.0", "id": rid,
+                        "error": {"code": -32602, "message": "Invalid max_spend_usd"}}
+            try:
+                cert = verify_action(
+                    args.get("action_type", "unknown"),
+                    args.get("payload", {}),
+                    max_spend_usd=limit,
+                    audit_ledger=audit_ledger,
+                )
+            except (OSError, ValueError, OverflowError, RecursionError):
+                return {"jsonrpc": "2.0", "id": rid,
+                        "error": {"code": -32603, "message": "Unable to verify action"}}
             return {
                 "jsonrpc": "2.0",
                 "id": rid,
@@ -381,12 +442,17 @@ def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def main() -> None:
+    audit_ledger = None
+    if path := os.environ.get("CHEOKDO_LEDGER_PATH"):
+        # The isolated macOS updater also runs this script as a single file.
+        from cheokdo_ledger import AuditLedger
+        audit_ledger = AuditLedger(path)
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
         req = json.loads(line)
-        resp = handle_rpc(req)
+        resp = handle_rpc(req, audit_ledger=audit_ledger)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()

@@ -45,6 +45,24 @@ python3 benchmarks/guardrail_100.py
 python3 mcp_server.py
 ```
 
+## Optional v1 decision ledger
+
+From a checkout, set `CHEOKDO_LEDGER_PATH` in the server environment to record
+allow and deny decisions. The default stdio server writes no audit files.
+
+```bash
+mkdir -m 700 -p "$HOME/.cheokdo"
+CHEOKDO_LEDGER_PATH="$HOME/.cheokdo/audit.jsonl" python3 mcp_server.py
+
+# After at least one decision, verify the log and its adjacent .head checkpoint.
+python3 -m cheokdo_ledger verify "$HOME/.cheokdo/audit.jsonl"
+```
+
+The offline verifier prints one JSON object and exits with 0 on success or 2 on
+failure. Keep an independently protected copy of the checkpoint for each archived
+snapshot. Someone who can replace both files can roll back the history.
+See [security limits and recovery](docs/SECURITY_LIMITS.md).
+
 ## Measured Benchmark (100 Deterministic Scenarios)
 | Metric | Result |
 | --- | --- |
