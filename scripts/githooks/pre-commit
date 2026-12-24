@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Cheokdo pre-commit guard — scans only what is staged for this commit:
+#   python3 scripts/check_no_secrets.py --staged
+# Install once per clone (enables both hooks):
+#   git config core.hooksPath scripts/githooks
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+exec python3 scripts/check_no_secrets.py --staged

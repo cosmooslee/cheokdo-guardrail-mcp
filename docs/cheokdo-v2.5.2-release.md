@@ -87,6 +87,12 @@ stored scorecards also carried token-shaped previews (`ghp_…`, `sk-proj-…`,
   the only allowed exceptions.  `--staged` and explicit-file modes supported.
   Current tree: **192 files, blocking=0, total findings=4** (3 placeholders +
   1 marker on `benchmarks/guardrail_100.py:63`).
+* **Local hooks** — `scripts/githooks/pre-commit` runs
+  `python3 scripts/check_no_secrets.py --staged` (only staged files) and
+  `scripts/githooks/pre-push` scans the files added/modified by the commits
+  being pushed (`git diff <remote>..<local>`), or the whole working tree for
+  a new branch or a manual run. Enable both with one command:
+  `git config core.hooksPath scripts/githooks`.
 * **Stored scorecards regenerated** on the v2.5.2 engine: `blind_v3/4/5/6_post_repair`,
   `guardrail_200`, `guardrail_blind_100`, `owasp_blind_v2`,
   `owasp_agentic_redteam` (so `owasp_agentic_redteam.py --check` exits 0).

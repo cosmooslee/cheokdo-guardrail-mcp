@@ -1,5 +1,12 @@
 # cheokdo-guardrail-mcp
 
+## Quick start
+
+```bash
+uvx cheokdo-guardrail-mcp   # zero install: run the stdio MCP server straight from PyPI
+cheokdo-guardrail-mcp --manifest-repin --manifest-path ~/.cheokdo/manifest.json   # accept a reviewed tool-manifest update after a -32010 refusal
+```
+
 **Shared MCP for Codex, Claude Desktop and Cursor** · [One P2-H dispatch budget, trusted operator setup and recovery](docs/shared-mcp.md)
 
 **P2-H developer preview** · [Bounded database waits, HTTPS recovery and endurance tests](docs/postgres-p2h.md) · Experimental
@@ -36,6 +43,14 @@ Installs the `cheokdo-guardrail-mcp` console command (short alias `cheokdo-mcp`)
 a stdio MCP server speaking JSON-RPC 2.0. Python 3.10+, standard library only,
 no runtime dependencies. From a checkout `python3 mcp_server.py` runs the same
 server.
+
+From a checkout, turn on the local secret guards (block GH013 secret shapes
+before they leave the machine):
+
+```bash
+git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
+python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
+```
 
 ## v2.4.2 hackathon package (Trust Layer Lab Sprint)
 

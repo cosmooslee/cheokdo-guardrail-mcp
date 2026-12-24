@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Cheokdo pre-push guard — blocks a push that carries a GitHub Push Protection
+# (GH013) secret shape.
+#
+# Install once per clone:
+#   git config core.hooksPath scripts/githooks
+#
+# What it checks: every file added/modified by the commits being pushed
+# (git diff <remote>..<local>), or the whole working tree when the push creates
+# a new remote branch or the hook is run by hand (no refs on stdin).
+# For staged changes before a commit, the companion pre-commit hook runs
+#   python3 scripts/check_no_secrets.py --staged
+#
+# Placeholder fixtures (EXAMPLE / FIXTURE / DUMMY / ...) and lines carrying an
+# inline `no-secret-scan: <reason>` marker are allowed; everything else blocks.
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"
+
+zero="0000000000000000000000000000000000000000"
+status=0
+checked=0
+
+scan() {
+  # Explicit file list mode (empty list -> nothing to scan).
+  if [ "$#" -eq 0 ]; then
+    return 0
+  fi
+  python3 scripts/check_no_secrets.py -- "$@" || status=1
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_sha:-}" ] && continue
+  # Deleting a remote ref pushes no content.
+  [ "$local_sha" = "$zero" ] && continue
+  checked=1
+  if [ "${remote_sha:-$zero}" = "$zero" ] || ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    # New remote branch: what a push would send is the whole tree.
+    python3 scripts/check_no_secrets.py || status=1
+    continue
+  fi
+  mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$remote_sha..$local_sha")
+  if [ "${#files[@]}" -gt 0 ]; then
+    scan "${files[@]}"
+  fi
+done
+
+if [ "$checked" -eq 0 ]; then
+  # Run by hand (no refs on stdin): scan everything a push would send.
+  python3 scripts/check_no_secrets.py || status=1
+fi
+
+if [ "$status" -ne 0 ]; then
+  echo "pre-push: blocking secret-shaped content found; mask it or add 'no-secret-scan: <reason>' for genuine fixtures." >&2
+  exit 1
+fi
+exit 0

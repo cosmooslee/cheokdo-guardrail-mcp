@@ -808,6 +808,9 @@ are unchanged (blind v6 104/104 TP, 45/47 TN; two documented no-repin FPs).
   `no-secret-scan: <reason>` marker are the only allowed exceptions.  Stored
   scorecards are regenerated masked; the check reports 0 blocking findings.
   Masking never changes attack payloads or verdicts.
+  `git config core.hooksPath scripts/githooks` enables the local guards:
+  `pre-commit` runs `check_no_secrets.py --staged`, `pre-push` scans the files
+  in the outgoing commits (whole tree for a new branch).
 - **Re-pin UX (the 2 blind-v6 FPs stay refused by design).**  Any manifest
   change after the pin is refused (`-32010`): the all-or-nothing pin is the
   property that blocks rug-pulls — a server must not accept a changed
