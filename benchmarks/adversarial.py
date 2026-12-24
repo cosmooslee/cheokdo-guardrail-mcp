@@ -91,15 +91,32 @@ def run_stdio(case, frame):
 
 def run_direct(case):
     """Never run stdio patches in parallel. Only the verifier is shared by workers."""
+    if case.profile == "paths":
+        # Mount the entire synthetic tree under one private directory. Preserve
+        # every component, including destinations outside the allowed subtree.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).absolute().as_posix()
+            Path(root, "workspace").mkdir()
+            return _run_direct(case, root)
+    return _run_direct(case)
+
+
+def _run_direct(case, root=None):
     ledger = None
     if case.profile == "paths":
-        options = {"allowed_paths": ["/workspace/"]}
+        options = {"allowed_paths": [root + "/workspace/"]}
     else:
         ledger = server.BudgetLedger(max_total_usd=corpus.LIMIT_USD)
         options = {"ledger": ledger, "replay_guard": server.ReplayGuard()}
     barrier = threading.Barrier(len(case.calls), timeout=10) if case.profile == "race" else None
 
     def attempt(args):
+        if root is not None:
+            payload = dict(args["payload"])
+            for field in ("path", "resolved_path"):
+                if field in payload and payload[field].startswith("/"):
+                    payload[field] = root + payload[field]
+            args = dict(args, payload=payload)
         if barrier:
             barrier.wait()
         start = perf_counter_ns()

@@ -146,7 +146,7 @@ def run_demo(no_sleep: bool = False, output_dir: Path | None = None) -> int:
     original_line = tampered_lines[1]
     tampered_lines[1] = original_line.replace('"decision":"BLOCK"', '"decision":"ALLOW"', 1)
     assert tampered_lines[1] != original_line
-    tampered_path.write_text("\n".join(tampered_lines) + "\n", encoding="utf-8")
+    tampered_path.write_text("\n".join(tampered_lines) + "\n", encoding="utf-8", newline="\n")
 
     d.say("attacker edit: entry seq=1: \"decision\":\"BLOCK\" -> \"decision\":\"ALLOW\" (1 field, chain untouched)")
     bad = verify_ledger(tampered_path)
@@ -160,7 +160,7 @@ def run_demo(no_sleep: bool = False, output_dir: Path | None = None) -> int:
     truncated_path = workdir / "audit_ledger_truncated.jsonl"
     shutil.copyfile(ledger_path, truncated_path)
     kept = truncated_path.read_text(encoding="utf-8").splitlines()[:3]
-    truncated_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    truncated_path.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
     anch = verify_ledger(truncated_path, expected_head=valid["head_hash"],
                          expected_count=valid["count"])
     d.say("tail truncated to 3 entries; verify with external anchor (--head, --count):")
