@@ -186,7 +186,7 @@ def latency(samples, elapsed):
                 dispatch_max_ms=ordered[-1]/1e6, over_5ms=sum(t > 5_000_000 for t in samples))
 
 
-def run(center, pair, orders, cycles):
+def run(center, pair, orders, cycles, *, observe=None):
     require(NODES == 4 and CONCURRENCY == NODES * WIDTH == 100 and orders % CONCURRENCY == 0
             and 1 <= cycles <= orders // CONCURRENCY, "need at least 100 orders per cycle")
     keys = tuple(Ed25519PrivateKey.generate() for _ in range(3))
@@ -225,6 +225,8 @@ def run(center, pair, orders, cycles):
             FULL JOIN nomos_pg.frame_settled s USING(fid)""").fetchone()
     frames = orders // CONCURRENCY + cycles
     require(actual == (frames, frames) and len(samples) == orders, "incomplete staged coverage")
+    if observe is not None:
+        observe(samples)
     return dict(single_host=True, staged=True, simulated_provider=True, concurrency=CONCURRENCY,
                 ledgers_per_catalog=NODES, catalogs=len(batches), orders=orders,
                 recovered_orders=cycles*CONCURRENCY, verified_orders=frames*CONCURRENCY,

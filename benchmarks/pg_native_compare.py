@@ -1,4 +1,4 @@
-"""Compare P2-F or P2-G and pinned P2-D through final settlement on synchronous PG16.
+"""Compare a native candidate and pinned P2-D through final settlement on synchronous PG16.
 
 Each trial gets fresh databases on the same two disposable primary/standby
 pairs. This keeps the native storage schema off the baseline's write path.
@@ -67,7 +67,8 @@ async def measure(engine, shards, waves, phases=None):
             await asyncio.gather(*(execute(i, f"{i}-{wave*width+j}", start)
                                    for j in range(width) for i in range(len(shards))))
             if phases is not None:
-                phases.append((*engine.last_phase_ns, perf_counter_ns() - start))
+                duration = perf_counter_ns() - start
+                phases.append((*engine.last_phase_ns, duration, duration - sum(engine.last_phase_ns)))
         elapsed = perf_counter_ns() - begin
     finally:
         await queue.close()
@@ -96,7 +97,7 @@ def native_trial(center, spending, keys, parts, waves, label, atomic, direct=Fal
         elapsed, samples, ops = asyncio.run(measure(engine, shards, waves, phases))
         if direct:
             breakdown = {}
-            for name, values in zip(("plan_sign", "claim", "sign_record", "finish", "wave"),
+            for name, values in zip(("plan_sign", "claim", "sign_record", "finish", "wave", "outside_phases"),
                                     zip(*phases, strict=True), strict=True):
                 ordered = sorted(values)
                 breakdown[name] = dict(p50_us=_rank(ordered, 50)/1e3, p95_us=_rank(ordered)/1e3,
@@ -151,7 +152,7 @@ def stats(elapsed, samples):
     return dict(receipts=n, committed=n*PRICE, elapsed_ns=elapsed, elapsed_s=elapsed/1e9,
                 mean_wave_ms=elapsed/(n//CONCURRENCY)/1e6, rps=n*1e9/elapsed,
                 p50_ms=_rank(ordered, 50)/1e6, p95_ns=_rank(ordered), p95_ms=_rank(ordered)/1e6,
-                p99_ms=_rank(ordered, 99)/1e6, max_ms=ordered[-1]/1e6)
+                p99_ns=_rank(ordered, 99), p99_ms=_rank(ordered, 99)/1e6, max_ms=ordered[-1]/1e6)
 
 
 def comparison(pair):
@@ -159,12 +160,15 @@ def comparison(pair):
     require(old["receipts"] == new["receipts"], "unpaired workload")
     speed = old["elapsed_ns"] >= 100*new["elapsed_ns"]
     latency = new["p95_ns"] <= 5_000_000
-    return dict(scalar=old, native=new, throughput_speedup=old["elapsed_ns"]/new["elapsed_ns"],
+    p95, p99 = new["p95_ns"] <= 3_000_000, new["p99_ns"] <= 5_000_000
+    return dict(p95_3ms=p95, p99_5ms=p99, passed_h=speed and p95 and p99,
+                scalar=old, native=new, throughput_speedup=old["elapsed_ns"]/new["elapsed_ns"],
                 target_mean_wave_ms=old["mean_wave_ms"]/100, throughput_100x=speed,
                 p95_5ms=latency, passed=speed and latency)
 
 
-def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=False, direct=False):
+def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=False, direct=False,
+        strict_h=False):
     if baseline is None:
         raise ValueError("--baseline is required")
     require(CONCURRENCY == 100 and nodes in (1, 4) and 1 <= waves <= 200 and 1 <= rounds <= 10,
@@ -176,7 +180,7 @@ def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=Fals
     config = dict(nodes=nodes, waves_per_trial=waves, concurrency=CONCURRENCY, rounds=rounds,
                   baseline_release=RELEASE, atomic=atomic, direct=direct)
     totals = {"scalar": [0, []], "native": [0, []]}
-    passes = []
+    passes, passes_h = [], []
     with baseline_engine(baseline) as scalar:
         for i in range(rounds):
             order = ["scalar", "native"] if i % 2 == 0 else ["native", "scalar"]
@@ -192,14 +196,20 @@ def run(center, spending, baseline, waves=20, rounds=2, nodes=NODES, atomic=Fals
                 totals[mode][1].extend(samples)
             result = comparison(pair)
             passes.append(result["passed"])
+            passes_h.append(result["passed_h"])
             print("native pair", json.dumps(dict(**config, round=i+1, order=order, **result)),
                   flush=True)
     pooled = comparison(totals)
     pooled["all_rounds_passed"] = all(passes)
     pooled["passed"] &= all(passes)
+    pooled["all_rounds_passed_h"] = all(passes_h)
+    pooled["passed_h"] &= all(passes_h)
     print("native pooled", json.dumps(dict(**config, **pooled)), flush=True)
     if not pooled["passed"]:
         raise SystemExit("Merge threshold missed: require 100x throughput and P95 <= 5 ms")
+
+    if strict_h and not pooled["passed_h"]:
+        raise SystemExit("P2-H threshold missed: require 100x throughput, P95 <= 3 ms, P99 <= 5 ms")
 
 
 if __name__ == "__main__":
@@ -210,6 +220,7 @@ if __name__ == "__main__":
     parser.add_argument("--nodes", type=int, default=NODES, choices=(1, NODES))
     parser.add_argument("--atomic", action="store_true")
     parser.add_argument("--direct", action="store_true", help="use the Rust PostgreSQL worker")
+    parser.add_argument("--strict-h", action="store_true", help="also enforce P2-H tails in every round")
     args = parser.parse_args()
     profile = DirectCluster if args.direct else DsyncCluster
     with Cluster() as allocator, profile() as local:

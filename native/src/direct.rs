@@ -5,12 +5,12 @@ use crate::{
     proof::Keys,
     Engine, MAX_BATCH, MAX_REQUEST_BYTES,
 };
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, CStr, CString};
 use std::fs::File;
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SETUP: &str = "SELECT (
     set_config('search_path','pg_catalog',false)='pg_catalog' AND
@@ -106,8 +106,9 @@ impl Session {
         })
     }
 
-    fn execute(&mut self, raw: &str, out: &mut Reply) -> Result<i32, Error> {
+    fn execute(&mut self, raw: &str, out: &mut Reply, budget: Duration) -> Result<i32, Error> {
         let start = Instant::now();
+        let until = start + budget;
         let (plan, positions) = self.engine.plan_mapped(raw).ok_or(Error::Denied)?;
         let mut random = [0; 15];
         self.rng
@@ -137,19 +138,28 @@ impl Session {
                 .ticket(scope, fid, ts, &plan, self.inline, &sig)
                 .ok_or(Error::Unknown)
         };
-        let time = ts.to_string();
-        let proof = if self.inline { Some(receipt()?) } else { None };
-        let mut args = [
-            Some(scope),
-            Some(fid),
-            Some(&time),
-            Some(&plan),
-            Some(&sig),
-            proof.as_deref(),
-            None,
+        // Encode each field once. The first five parameters are identical
+        // for all three commits and stay pinned for the whole exchange.
+        let text = |s: &str| CString::new(s).map_err(|_| Error::Unknown);
+        let fields = [
+            text(scope)?,
+            text(fid)?,
+            text(&ts.to_string())?,
+            text(&plan)?,
+            text(&sig)?,
         ];
+        let mut args = [None; 7];
+        for (slot, field) in args.iter_mut().zip(&fields) {
+            *slot = Some(field.as_c_str());
+        }
+        let payment = if self.inline {
+            Some(text(&receipt()?)?)
+        } else {
+            None
+        };
+        args[5] = payment.as_deref();
         let ready = Instant::now();
-        let claim = self.db.execute("claim", &args[..6])?;
+        let claim = self.db.execute(c"claim", &args[..6], until)?;
         let claimed = Instant::now();
         if claim != if self.inline { "COMMITTED" } else { "CLAIMED" } {
             return Err(Error::Unknown);
@@ -158,22 +168,25 @@ impl Session {
         let mut recorded = claimed;
         if !self.inline {
             // No ticket until the claim's synchronous commit has been confirmed.
-            let proof = receipt()?;
-            args[5] = Some("COMMITTED");
+            let proof = text(&receipt()?)?;
+            args[5] = Some(c"COMMITTED");
             args[6] = Some(&proof);
-            // A later SQL denial or sync loss cannot undo the confirmed
-            // hold. Report uncertainty so callers audit instead of retrying.
+            // Once the hold is durable, later failures are never denials.
+            let unresolved = |err| match err {
+                Error::Deadline => Error::Deadline,
+                _ => Error::Unknown,
+            };
             let winner = self
                 .db
-                .execute("record", &args)
-                .map_err(|_| Error::Unknown)?;
+                .execute(c"record", &args, until)
+                .map_err(unresolved)?;
             recorded = Instant::now();
             match winner.as_str() {
                 "t" => {
                     if self
                         .db
-                        .execute("finish", &args)
-                        .map_err(|_| Error::Unknown)?
+                        .execute(c"finish", &args, until)
+                        .map_err(unresolved)?
                         != "COMMITTED"
                     {
                         return Err(Error::Unknown);
@@ -277,7 +290,28 @@ pub unsafe extern "C" fn nomos_dispatch(
     len: usize,
     out: *mut Reply,
 ) -> i32 {
-    if session.is_null() || out.is_null() {
+    // SAFETY: the bounded entry point has the same pointer contract.
+    match unsafe { nomos_dispatch_timed(session, data, len, out, 15_000) } {
+        -4 => -3, // Preserve the original ABI for all uncertain outcomes.
+        code => code,
+    }
+}
+
+/// Use one monotonic budget for planning, signing and all database waits.
+/// A deadline returns -4. Like -3, this requires audit and a new session.
+/// An expired client wait cannot establish a server rollback.
+///
+/// # Safety
+/// The same exclusive session and buffer requirements as nomos_dispatch apply.
+#[no_mangle]
+pub unsafe extern "C" fn nomos_dispatch_timed(
+    session: *mut Session,
+    data: *const u8,
+    len: usize,
+    out: *mut Reply,
+    timeout_ms: u32,
+) -> i32 {
+    if session.is_null() || out.is_null() || !(1..=60_000).contains(&timeout_ms) {
         return -1;
     }
     // SAFETY: the owner serializes dispatch and close.
@@ -288,12 +322,20 @@ pub unsafe extern "C" fn nomos_dispatch(
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: caller guarantees valid, disjoint buffers.
         let raw = unsafe { input(data, len, MAX_REQUEST_BYTES) }.ok_or(Error::Denied)?;
-        session.execute(raw, unsafe { &mut *out })
+        session.execute(
+            raw,
+            unsafe { &mut *out },
+            Duration::from_millis(timeout_ms.into()),
+        )
     }));
     match result {
         Ok(Ok(code)) => code,
         Ok(Err(Error::Denied)) => -1,
         Ok(Err(Error::Sync)) => -2,
+        Ok(Err(Error::Deadline)) => {
+            session.poisoned = true;
+            -4
+        }
         _ => {
             session.poisoned = true;
             -3

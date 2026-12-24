@@ -173,3 +173,41 @@ class DirectTests(fixtures.FrameFixture):
             self.assertNotEqual(previous, versions())
         self.assertEqual([s.balances() for s in self.shards], balances)
         self.assertEqual(len(worker.audit()), 2)
+
+    def test_invalid_wire_boundaries_never_claim_an_order(self):
+        worker = self.connect()
+        lid, user, job = self.request(0)
+        for group in ([], [self.request(0)] * 129, [(lid, user)], [(lid, user, b"a-000")],
+                      [(lid, user, job + "\n" + "|".join(self.request(1)))],
+                      [(lid, user + "|", job)], [(lid, user, job + "\r")],
+                      [(lid, user, "한")], [(lid, user, job + "\x00")]):
+            self.assertRaises(Denied, worker.run, group)
+        self.assertEqual(worker.audit(), {})
+        for value in (0, 60_001, -1, True, 0.5):
+            self.assertRaises(ValueError, DirectEngine, self.shards, self.issuer, self.provider,
+                              dispatch_timeout_ms=value)
+
+    def test_deadline_after_ticket_discards_connection_and_recovers_once(self):
+        FrameEngine.install(self.shards)
+        worker = DirectEngine(self.shards, self.issuer, self.provider, dispatch_timeout_ms=500)
+        self.addCleanup(worker.close)
+        job = self.request(42)
+        with ThreadPoolExecutor(1) as pool, self.a.transaction() as blocker:
+            blocker.execute("LOCK TABLE nomos_pg.frame_settled IN SHARE MODE")
+            future = pool.submit(worker.run, [job])
+            wait_for(lambda: blocker.execute("""SELECT FROM pg_locks WHERE NOT granted
+                AND relation='nomos_pg.frame_settled'::regclass
+                AND pg_backend_pid()=ANY(pg_blocking_pids(pid))""").fetchone() is not None)
+            self.assertRaisesRegex(psycopg.OperationalError, "deadline", future.result, timeout=4)
+            self.assertRaisesRegex(psycopg.OperationalError, "uncertain", worker.run, [job])
+        # The server may have committed before observing the disconnect.
+        with psycopg.connect(self.dsn, autocommit=True) as admin:
+            wait_for(lambda: not admin.execute("""SELECT FROM pg_stat_activity
+                WHERE application_name=%s""", (worker._app,)).fetchone())
+        reader = self.engine(reopen=True)
+        fid = reader.audit()[job[0], job[2]]["operation_id"][:30]
+        for _ in range(2):
+            self.assertEqual(reader.reconcile(fid), "COMMITTED")
+        self.assertRaises(Denied, reader.run, [job])
+        self.assertEqual(self.a.balances(), dict(budget=20000, committed=43, held=0, available=19957))
+        self.assertEqual(len(reader.audit()), 1)

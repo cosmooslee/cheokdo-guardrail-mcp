@@ -50,3 +50,23 @@ class NativeGateTests(unittest.TestCase):
               patch.object(gate, "timed_trial", return_value=(10, [1]*99))):
             self.assertRaisesRegex(AssertionError, "incomplete wave",
                                    gate.run, None, None, "unused", waves=1)
+
+    def test_p2h_exact_tails_and_per_round_gate(self):
+        def candidate(p95, p99):
+            return 7_000_000, [p95]*95 + [p99]*5
+
+        ref = sample(700_000_000)
+        good = candidate(3_000_000, 5_000_000)
+        self.assertTrue(gate.comparison(dict(scalar=ref, native=good))["passed_h"])
+        for bad in (candidate(3_000_001, 5_000_000), (7_000_000, [2_000_000]*98+[5_000_001]*2)):
+            result = gate.comparison(dict(scalar=ref, native=bad))
+            self.assertTrue(result["passed"])
+            self.assertFalse(result["passed_h"])
+        output = StringIO()
+        with (patch.object(gate, "baseline_engine", return_value=nullcontext(object())),
+              patch.object(gate, "timed_trial", side_effect=[ref, bad, good, ref]),
+              redirect_stdout(output), self.assertRaisesRegex(SystemExit, "P2-H threshold missed")):
+            gate.run(None, None, "unused", waves=1, rounds=2, strict_h=True)
+        pooled = json.loads(output.getvalue().split("native pooled ")[-1])
+        self.assertTrue(pooled["passed"] and pooled["p95_3ms"] and pooled["p99_5ms"])
+        self.assertFalse(pooled["passed_h"] or pooled["all_rounds_passed_h"])

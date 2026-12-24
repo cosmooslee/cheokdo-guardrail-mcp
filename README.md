@@ -1,5 +1,7 @@
 # nomos-guardrail-mcp
 
+**P2-H developer preview** · [Bounded database waits, HTTPS recovery and endurance tests](docs/postgres-p2h.md) · Experimental
+
 **P2-G developer preview** · [Direct PostgreSQL worker, crash recovery demo and verification](docs/postgres-p2g.md) · Experimental
 
 **P2-F developer preview** · [Rust execution, paged escrow ledger, safety and settlement benchmarks](docs/postgres-p2f.md)

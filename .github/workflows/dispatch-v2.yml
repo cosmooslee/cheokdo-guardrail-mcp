@@ -254,6 +254,7 @@ jobs:
           cargo build --release --offline --locked --manifest-path native/Cargo.toml
           .venv/bin/python -W error -m benchmarks.pg_native_fault
           .venv/bin/python -W error -m benchmarks.pg_native_fault --direct
+          .venv/bin/python -W error -m benchmarks.pg_provider_fault
 
   # Keep the P2-E reproduction available on explicit pushes.
   execution-compare:
@@ -330,7 +331,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends libpq5 libsodium23
           fi
-      - name: Require 100x full settlement throughput and P95 at most 5 ms
+      - name: Require 100x in every trial and enforce 3 ms P95 and 5 ms P99
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r requirements-pg.txt
@@ -353,7 +354,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then waves=100; fi
           flags=()
           if [ "${{ matrix.mode }}" = atomic ]; then flags+=(--atomic); fi
-          .venv/bin/python -W error -m benchmarks.pg_native_compare --direct --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d "${flags[@]}"
+          .venv/bin/python -W error -m benchmarks.pg_native_compare --direct --strict-h --nodes ${{ matrix.nodes }} --waves "$waves" --rounds 2 --baseline baseline-p2d "${flags[@]}"
 
   direct-soak:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[direct-soak]')
@@ -392,3 +393,45 @@ jobs:
           test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
           cargo build --release --offline --locked --manifest-path native/Cargo.toml
           .venv/bin/python -W error -m benchmarks.pg_direct_soak --orders 1000000 --cycles 5 --strict-slo
+
+
+  direct-endurance:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[endurance-100m]')
+    runs-on: ${{ matrix.shard <= 10 && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensure the native system libraries are available
+        run: |
+          if ! dpkg-query -W -f='${Status}\n' libpq5 libsodium23 | grep -cx 'install ok installed' | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpq5 libsodium23
+          fi
+      - name: Audit ten independent 500k windows and report latency separately
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          postgres --version
+          uname -m
+          # Prefer the runner's separate disk when present. Both engines and
+          # all four PostgreSQL instances use the same temporary filesystem.
+          if mountpoint -q /mnt && [[ "$(findmnt -no FSTYPE /mnt)" =~ ^(xfs|ext4)$ ]]; then
+            work=$(sudo mktemp -d /mnt/nomos.XXXXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$work"
+            export TMPDIR="$work"
+            trap 'rmdir "$TMPDIR"' EXIT
+          fi
+          df -hT "${TMPDIR:-/tmp}"
+          test "$(findmnt -T "${TMPDIR:-/tmp}" -no FSTYPE)" != tmpfs
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          .venv/bin/python -W error -m benchmarks.pg_endurance \
+            --orders 100000000 --window-orders 500000 --shards 20 \
+            --shard "${{ matrix.shard }}" --campaign "$GITHUB_SHA" --report "$RUNNER_TEMP/nomos.json"
+          echo "endurance evidence $(gzip -cn "$RUNNER_TEMP/nomos.json" | base64 -w0)"

@@ -1,9 +1,10 @@
-//! A single blocking libpq session. Each statement is an independent commit.
+//! A single libpq session with bounded waits for live dispatch. Each statement is an independent commit.
 //! No retries, reconnects or libpq error text cross this boundary.
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_short, c_ulong, c_void, CStr, CString};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 type Conn = c_void;
 type Row = c_void;
@@ -43,7 +44,13 @@ extern "C" {
         n: c_int,
         types: *const u32,
     ) -> *mut Row;
-    fn PQexecPrepared(
+    fn PQsetnonblocking(conn: *mut Conn, enable: c_int) -> c_int;
+    fn PQsocket(conn: *const Conn) -> c_int;
+    fn PQconsumeInput(conn: *mut Conn) -> c_int;
+    fn PQflush(conn: *mut Conn) -> c_int;
+    fn PQisBusy(conn: *mut Conn) -> c_int;
+    fn PQgetResult(conn: *mut Conn) -> *mut Row;
+    fn PQsendQueryPrepared(
         conn: *mut Conn,
         name: *const c_char,
         n: c_int,
@@ -51,7 +58,7 @@ extern "C" {
         lengths: *const c_int,
         formats: *const c_int,
         binary: c_int,
-    ) -> *mut Row;
+    ) -> c_int;
     fn PQclear(row: *mut Row);
     fn PQresultStatus(row: *const Row) -> c_int;
     fn PQresultErrorField(row: *const Row, field: c_int) -> *const c_char;
@@ -62,10 +69,27 @@ extern "C" {
     fn PQgetlength(row: *const Row, tuple: c_int, field: c_int) -> c_int;
 }
 
+// Linux poll(2). A socket can be readable while the client still
+// has output buffered, e.g. when the server is delivering notices.
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, count: c_ulong, timeout_ms: c_int) -> c_int;
+}
+
+const READ: c_short = 1;
+const WRITE: c_short = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Denied,
     Sync,
+    Deadline,
     Unknown,
 }
 
@@ -170,7 +194,9 @@ impl Connection {
                 Arc::as_ptr(&conn.poisoned).cast_mut().cast(),
             );
         }
-        if !conn.ready() {
+        // SAFETY: initialization is exclusive. PQexecParams and PQprepare
+        // still block during setup. Only prepared dispatch uses the async API.
+        if !conn.ready() || unsafe { PQsetnonblocking(handle.as_ptr(), 1) } != 0 {
             return Err(Error::Unknown);
         }
         Ok(conn)
@@ -186,15 +212,114 @@ impl Connection {
     }
 
     pub(crate) fn query(&mut self, sql: &str, params: &[Option<&str>]) -> Result<String, Error> {
-        self.run(sql, params, None, false)
+        self.run(sql, params, None)
     }
 
     pub(crate) fn prepare(&mut self, name: &str, sql: &str) -> Result<(), Error> {
-        self.run(name, &[], Some(sql), false).map(drop)
+        self.run(name, &[], Some(sql)).map(drop)
     }
 
-    pub(crate) fn execute(&mut self, name: &str, params: &[Option<&str>]) -> Result<String, Error> {
-        self.run(name, params, None, true)
+    /// Send one prepared statement and drain all results up to ReadyForQuery.
+    /// A row alone cannot prove synchronous commit. Never pipeline the next phase.
+    pub(crate) fn execute(
+        &mut self,
+        name: &CStr,
+        params: &[Option<&CStr>],
+        until: Instant,
+    ) -> Result<String, Error> {
+        let result = self.exchange(name, params, until);
+        if matches!(result, Err(Error::Deadline | Error::Unknown)) {
+            self.poisoned.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn exchange(
+        &mut self,
+        name: &CStr,
+        params: &[Option<&CStr>],
+        until: Instant,
+    ) -> Result<String, Error> {
+        if !self.ready() || params.len() > 7 {
+            return Err(Error::Unknown);
+        }
+        let conn = self.handle.as_ptr();
+        let mut values = [ptr::null(); 7];
+        for (slot, arg) in values.iter_mut().zip(params) {
+            *slot = arg.map_or(ptr::null(), CStr::as_ptr);
+        }
+        if Instant::now() >= until {
+            return Err(Error::Deadline);
+        }
+        // SAFETY: each text argument and the pointer array stay live for
+        // the send. libpq copies the bytes before the function returns.
+        if unsafe {
+            PQsendQueryPrepared(
+                conn,
+                name.as_ptr(),
+                params.len() as c_int,
+                values.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+            )
+        } != 1
+        {
+            return Err(Error::Unknown);
+        }
+        let mut row = None;
+        loop {
+            if Instant::now() >= until {
+                return Err(Error::Deadline);
+            }
+            // SAFETY: this session owns the PGconn exclusively throughout
+            // the exchange. PQgetResult only runs when a result is ready.
+            unsafe {
+                let sending = match PQflush(conn) {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::Unknown),
+                };
+                if !sending && PQisBusy(conn) == 0 {
+                    match NonNull::new(PQgetResult(conn)).map(Reply) {
+                        Some(reply) if row.is_none() => row = Some(reply),
+                        None if Instant::now() >= until => return Err(Error::Deadline),
+                        None if self.ready() => return row.ok_or(Error::Unknown)?.read(false),
+                        _ => return Err(Error::Unknown),
+                    }
+                    continue;
+                }
+                let mut fd = PollFd {
+                    fd: PQsocket(conn),
+                    events: if sending { READ | WRITE } else { READ },
+                    revents: 0,
+                };
+                if fd.fd < 0 {
+                    return Err(Error::Unknown);
+                }
+                let ms = until
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(c_int::MAX as u128);
+                // poll borrows precisely one writable pollfd and retains no pointer.
+                let ready = poll(&mut fd, 1, ms as c_int);
+                if ready < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
+                    continue;
+                }
+                if ready == 0 {
+                    return Err(Error::Deadline);
+                }
+                if ready < 0 || fd.revents & !fd.events != 0 {
+                    return Err(Error::Unknown);
+                }
+                if fd.revents & READ != 0 && PQconsumeInput(conn) != 1 {
+                    return Err(Error::Unknown);
+                }
+            }
+        }
     }
 
     fn run(
@@ -202,7 +327,6 @@ impl Connection {
         cmd: &str,
         params: &[Option<&str>],
         prepare: Option<&str>,
-        prepared: bool,
     ) -> Result<String, Error> {
         if !self.ready() || params.len() > 64 {
             return Err(Error::Unknown);
@@ -223,16 +347,6 @@ impl Connection {
         let raw = unsafe {
             if let Some(sql) = prepare {
                 PQprepare(conn, cmd.as_ptr(), text(sql)?.as_ptr(), 0, ptr::null())
-            } else if prepared {
-                PQexecPrepared(
-                    conn,
-                    cmd.as_ptr(),
-                    n,
-                    values.as_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    0,
-                )
             } else {
                 PQexecParams(
                     conn,
@@ -273,6 +387,24 @@ mod tests {
     }
 
     #[test]
+    fn bounded_wait_discards_a_late_ack() {
+        let Ok(dsn) = std::env::var("NOMOS_TEST_DSN") else {
+            return;
+        };
+        let mut db = Connection::open(&text(&dsn).unwrap()).unwrap();
+        db.prepare("slow", "SELECT 1 FROM pg_sleep(0.1)").unwrap();
+        assert_eq!(
+            db.execute(
+                c"slow",
+                &[],
+                Instant::now() + std::time::Duration::from_millis(10)
+            ),
+            Err(Error::Deadline)
+        );
+        assert_eq!(db.query("SELECT 1", &[]), Err(Error::Unknown));
+    }
+
+    #[test]
     fn autocommit_status_and_warning_fence() {
         let Ok(dsn) = std::env::var("NOMOS_TEST_DSN") else {
             return;
@@ -281,11 +413,24 @@ mod tests {
         let mut db = Connection::open(&dsn).unwrap();
         db.prepare("echo", "SELECT COALESCE($1::text, $2::text)")
             .unwrap();
-        assert_eq!(db.execute("echo", &[None, Some("a'b")]).unwrap(), "a'b");
+        assert_eq!(
+            db.execute(
+                c"echo",
+                &[None, Some(c"a'b")],
+                Instant::now() + std::time::Duration::from_secs(2)
+            )
+            .unwrap(),
+            "a'b"
+        );
+        db.prepare("warn", "SELECT pg_advisory_unlock(11)").unwrap();
         // A fresh backend owns no advisory locks. The server returns false
         // and WARNING together, which must invalidate this session.
         assert_eq!(
-            db.query("SELECT pg_advisory_unlock(11)", &[]),
+            db.execute(
+                c"warn",
+                &[],
+                Instant::now() + std::time::Duration::from_secs(2)
+            ),
             Err(Error::Unknown)
         );
         assert_eq!(db.query("SELECT 1", &[]), Err(Error::Unknown));
