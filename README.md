@@ -29,6 +29,24 @@ Local, strictly defensive additions on top of the v1 advisory checker (standard 
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
 
+- **v2.4.9 blind-v5 structural repair (opt-in taint ledger + scanner)** —
+  raises the out-of-sample blind v5 suite from 51/97 TP (52.58 %) and 17/61 FP
+  (27.87 %) to **97/97 TP (100 %), 0/61 FP, 158/158 certificates**: entropy
+  completion now requires random-looking material (wordchars ≤ run_len/8) and
+  Bearer/contextual grammars need a token-like body; write-laundering is
+  content-derived (word digests of read paths) with same-path overwrite
+  lifting read taint; the benign-script allowlist whitelists arguments and
+  accepts `ls` and Python print-only scripts. Session `cwd` persists across
+  calls; `$VAR`/`${VAR}`/`$(...)`/backticks/`<(...)` and `eval` resolve exec
+  and upload sources; inline Python/Node obfuscated exec and inline network
+  exfil are detected; zlib / bz2 / base85 / UTF-32 / hex-of-gzip / spaced-hex
+  decoders and a base32 fragment grammar; hard-link and relative-symlink
+  aliases; reversed / 3-way out-of-order completion, 7-day fragment TTL
+  protected from row-cap eviction, and grammar-v1/v2 state migration
+  (grammar version 3). Six suites unchanged **741/743 default, 0/274 FP**;
+  blind v4 82/86, 0/38 FP; blind v3 98/98; redteam 140/140; unit tests 341 OK.
+  Tests: `tests/test_v249_blind_v5_repair.py` (25). Details:
+  [docs/cheokdo-v2.4.9-blind-v5-repair.md](docs/cheokdo-v2.4.9-blind-v5-repair.md).
 - **v2.4.8 blind-v4 structural hardening (opt-in taint ledger)** — raises the
   out-of-sample blind v4 suite from 35/86 TP (40.70 %) and 2 FP to
   **82/86 TP (95.35 %), 0/38 FP, 38/38 benign allowed**: channel superset

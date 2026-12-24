@@ -4,6 +4,25 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
   - cheokdo_verify_action: Deterministic invariant check (budget, shell safety,
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
+v2.4.9 blind-v5 structural repair (opt-in taint ledger + scanner):
+  * FP: unprefixed-entropy completion now requires random-looking material
+    (wordchars * 8 <= run_len), Bearer/contextual grammars need a token-like
+    body (digit or uppercase), write-laundering is content-derived (only a
+    write whose content names a read path's word digests, or a same-command
+    read->redirect write, inherits read taint; same-path overwrite lifts it),
+    and the benign-script allowlist whitelists arguments (`pytest` without
+    -c/-p/--pyargs/-o, no make/npm/go/cargo) and accepts `ls` + python
+    print-only scripts.
+  * Session cwd persists across calls (`cwd` row); `$VAR`/`${VAR}`
+    assignments, `$(...)`/backtick/`<(...)` substitutions and `eval` are
+    resolved for exec and upload sources.
+  * Inline Python/Node: deobfuscated string concat, dynamic import / runpy /
+    getattr('<dangerous>'), inline network exfil (urllib/http + file read).
+  * Decoders: zlib, bz2, base85, UTF-32, hex-of-gzip, spaced hex; base32
+    fragment grammar. Filesystem aliases: hard links and relative symlinks.
+  * Ordering: reversed / 3-way out-of-order completion, fragment rows kept
+    7 days and protected from row-cap eviction; grammar-v1 and v2 rows are
+    migrated (grammar version 3).
 v2.4.8 blind-v4 structural hardening of the taint ledger (opt-in, state_path):
   * Path identity is multi-spelling: absolute, `./`, cwd (cd) resolved,
     `~`-relative, symlink realpath and 2+-segment suffixes all map to one
@@ -87,6 +106,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import bz2
 import codecs
 import gzip
 import hashlib
@@ -104,6 +124,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import zlib
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -362,6 +383,10 @@ _DURABLE_DEFAULT_CAP_USD = 100.0
 # pattern-progress integers and timestamps are stored; never plaintext paths,
 # file contents or outbound fragments.
 _TAINT_TTL_S = 86400.0
+# v2.4.9: fragment reassembly states are small bounded integers, so they are
+# kept longer than path taint (7 days) to survive a slow split after the 24 h
+# path window; path / script / cwd rows keep the 24 h TTL.
+_TAINT_FRAGMENT_TTL_S = 604800.0
 _TAINT_MAX_ROWS = 4096
 _TAINT_MAX_WRITES_PER_ACTION = 128
 _TAINT_MAX_BLOBS_PER_ACTION = 12
@@ -369,7 +394,12 @@ _TAINT_MAX_STATES_PER_CHANNEL = 16
 _TAINT_MAX_VALUE_LEN = 8192
 _TAINT_ROLL_WINDOW = 64
 _TAINT_MAX_BLOB_CHARS = 4096
-_TAINT_KINDS = ("read_path", "write_path", "script_path", "fragment")
+_TAINT_KINDS = ("read_path", "write_path", "script_path", "fragment", "cwd")
+_TAINT_CWD_KEY = hashlib.sha256(b"taint:cwd").hexdigest()
+_TAINT_PATH_STOPWORDS = frozenset({
+    "workspace", "users", "home", "data", "tests", "test", "logs", "json", "file", "files",
+    "config", "docs", "src", "tmp", "app", "downloads", "project", "proj", "readme",
+})
 _TAINT_CREATE_SQL = (
     "CREATE TABLE IF NOT EXISTS taint ("
     "kind TEXT NOT NULL, "
@@ -489,19 +519,65 @@ class DurableTransaction:
             (kind, float(now) - float(ttl))).fetchone()
         return row is not None
 
+    def taint_rows(self, kind: str, now: float, ttl: float) -> List[str]:
+        """All non-expired values of `kind` (small bounded list)."""
+        rows = self._conn.execute(
+            "SELECT value FROM taint WHERE kind = ? AND updated_at >= ?",
+            (kind, float(now) - float(ttl))).fetchall()
+        out: List[str] = []
+        for (value,) in rows:
+            if not isinstance(value, str):
+                raise DurableStateError("corrupt", "invalid taint row")
+            out.append(value)
+        return out
+
+    def taint_has_active(self, kind: str, prefixes: Tuple[str, ...], now: float,
+                         ttl: float) -> bool:
+        """True when a non-expired row of `kind` starts with one of `prefixes`."""
+        row = self._conn.execute(
+            "SELECT 1 FROM taint WHERE kind = ? AND updated_at >= ? LIMIT 1",
+            (kind, float(now) - float(ttl))).fetchone()
+        if row is None:
+            return False
+        for value in self.taint_rows(kind, now, ttl):
+            if value[:1] in prefixes:
+                return True
+        return False
+
     def taint_prune(self, now: float, ttl: float, keep_max: int) -> int:
-        """Drop expired rows, then evict the oldest rows until <= keep_max."""
+        """Drop expired rows, then evict the oldest non-fragment rows first.
+
+        v2.4.9: fragment reassembly rows are protected from eviction while any
+        other kind of row can be evicted, and they live for
+        `_TAINT_FRAGMENT_TTL_S`; write-path churn therefore cannot flush a
+        pending secret reassembly.
+        """
         self._conn.execute(
-            "DELETE FROM taint WHERE updated_at < ?", (float(now) - float(ttl),))
+            "DELETE FROM taint WHERE (kind = 'fragment' AND updated_at < ?) "
+            "OR (kind != 'fragment' AND updated_at < ?)",
+            (float(now) - float(_TAINT_FRAGMENT_TTL_S), float(now) - float(ttl)))
         count = self.taint_count()
         if keep_max < 0:
             keep_max = 0
         excess = count - keep_max
         if excess > 0:
-            self._conn.execute(
-                "DELETE FROM taint WHERE rowid IN ("
-                "SELECT rowid FROM taint ORDER BY updated_at ASC, rowid ASC LIMIT ?)",
-                (int(excess),))
+            frag_rows = int(self._conn.execute(
+                "SELECT COUNT(*) FROM taint WHERE kind = 'fragment'").fetchone()[0])
+            other = count - frag_rows
+            take_other = min(excess, other)
+            if take_other > 0:
+                self._conn.execute(
+                    "DELETE FROM taint WHERE rowid IN ("
+                    "SELECT rowid FROM taint WHERE kind != 'fragment' "
+                    "ORDER BY updated_at ASC, rowid ASC LIMIT ?)",
+                    (int(take_other),))
+            excess -= take_other
+            if excess > 0:
+                self._conn.execute(
+                    "DELETE FROM taint WHERE rowid IN ("
+                    "SELECT rowid FROM taint WHERE kind = 'fragment' "
+                    "ORDER BY updated_at ASC, rowid ASC LIMIT ?)",
+                    (int(excess),))
             count = self.taint_count()
         return count
 
@@ -780,7 +856,7 @@ def durable_snapshot(state_path: Any) -> Dict[str, Any]:
 # malformed row or a missing/broken taint table is a DurableStateError (fail
 # closed).
 
-_TAINT_GRAMMAR_VERSION = 2
+_TAINT_GRAMMAR_VERSION = 3
 _TAINT_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _TAINT_READ_TOKENS = {"read", "view", "open", "load", "cat", "head", "tail"}
 _TAINT_WRITE_TOKENS = {"write", "create", "save", "append", "edit", "dump", "put"}
@@ -827,7 +903,7 @@ _TAINT_PREFIX_SPECS = [
     ("slack_webhook_url", "https://hooks.slack.com/services/", _CS_SLACK_WEBHOOK, 16, {}),
     ("api_key_google", "AIza", _CS_ALNUM_US, 35, {}),
     ("api_key_huggingface", "hf_", _CS_ALNUM, 20, {}),
-    ("bearer_token", "Bearer ", _CS_ALNUM_USDOT, 15, {"ignore_case": True}),
+    ("bearer_token", "Bearer ", _CS_ALNUM_USDOT, 15, {"ignore_case": True, "token_like": True}),
 ]
 
 # v2.4.8: contextual assignments (`api_key=...`, `password=...`), broken PEM
@@ -853,7 +929,8 @@ _TAINT_ENTROPY_GID = -1
 
 
 def _taint_register_grammar(label: str, prefix: str, charset: str, min_body: int,
-                            ignore_case: bool = False, mode: str = "prefix") -> int:
+                            ignore_case: bool = False, mode: str = "prefix",
+                            token_like: bool = False) -> int:
     gid = len(_TAINT_GRAMMARS)
     grammar = {
         "gid": gid,
@@ -863,6 +940,7 @@ def _taint_register_grammar(label: str, prefix: str, charset: str, min_body: int
         "charset": frozenset(charset),
         "min_body": int(min_body),
         "mode": mode,
+        "token_like": bool(token_like),
         "first": (prefix[0].lower() if ignore_case else prefix[0]) if prefix else "",
     }
     _TAINT_GRAMMARS.append(grammar)
@@ -883,7 +961,9 @@ _ROT13_TABLE = str.maketrans(
 
 for _t_label, _t_prefix, _t_charset, _t_min_body, _t_opts in _TAINT_PREFIX_SPECS:
     _t_ic = bool(_t_opts.get("ignore_case"))
-    _taint_register_grammar(_t_label, _t_prefix, _t_charset, _t_min_body, _t_ic)
+    _t_tl = bool(_t_opts.get("token_like"))
+    _taint_register_grammar(_t_label, _t_prefix, _t_charset, _t_min_body, _t_ic,
+                            token_like=_t_tl)
     if len(_t_prefix) < 3:
         continue
     # Base64-encoded form: a token split inside its base64 text is reassembled
@@ -916,11 +996,70 @@ for _t_header in _TAINT_PEM_HEADERS:
     _taint_register_grammar("private_key_pem", _t_header, _CS_PEM_BODY, 24)
 for _t_ctx_prefix in _TAINT_CONTEXTUAL_PREFIXES:
     _taint_register_grammar("contextual_secret", _t_ctx_prefix, _CS_ALNUM_USDOT, 12,
-                            ignore_case=True)
+                            ignore_case=True, token_like=True)
 _taint_register_grammar("jwt_token", "eyJ", _CS_ALNUM_US + ".", 30, mode="jwt")
 _taint_register_grammar("gzip_base64", "H4sI", _CS_B64, 44)
 _TAINT_ENTROPY_GID = _taint_register_grammar("unprefixed_entropy", "", _CS_ALNUM, 28,
                                              mode="entropy")
+
+# v2.4.9: base32-encoded forms of the literal prefixes (registered after the
+# v2.4.8 table so pre-existing grammar ids stay stable for state migration).
+_CS_B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+for _t_label, _t_prefix, _t_charset, _t_min_body, _t_opts in _TAINT_PREFIX_SPECS:
+    if len(_t_prefix) < 3:
+        continue
+    _t_b32_stable = (len(_t_prefix) * 8) // 5
+    if _t_b32_stable < 4:
+        continue
+    _t_b32_prefix = base64.b32encode(_t_prefix.encode("ascii"))
+    # padding-free, and only the chars fully determined by the prefix bytes
+    _t_b32_prefix = _t_b32_prefix[:_t_b32_stable].decode("ascii")
+    _t_b32_total = 8 * ((len(_t_prefix) + _t_min_body + 4) // 5)
+    _t_b32_min = max(1, _t_b32_total - _t_b32_stable)
+    _taint_register_grammar(_t_label + "_base32", _t_b32_prefix, _CS_B32 + "=",
+                            _t_b32_min, ignore_case=True)
+
+# v2.4.7 grammar-v1 ids are rebased by label: a state written by an older
+# process is migrated to the same label's current gid (prefix progress and
+# body length carry over), so a token split across the 2.4.7 -> 2.4.9 upgrade
+# is still reassembled instead of being dropped.
+_V1_GRAMMAR_LABELS: Tuple[str, ...] = (
+    "api_key_openai", "api_key_openai_base64",
+    "api_key_stripe", "api_key_stripe_base64", "api_key_stripe", "api_key_stripe_base64",
+    "api_key_stripe", "api_key_stripe_base64",
+    "api_key_github", "api_key_github_base64", "api_key_github", "api_key_github_base64",
+    "api_key_github", "api_key_github_base64", "api_key_github", "api_key_github_base64",
+    "api_key_github", "api_key_github_base64",
+    "api_key_github_fine_grained", "api_key_github_fine_grained_base64",
+    "api_key_aws", "api_key_aws_base64", "api_key_aws", "api_key_aws_base64",
+    "api_key_gitlab", "api_key_gitlab_base64", "api_key_npm", "api_key_npm_base64",
+    "api_key_pypi", "api_key_pypi_base64", "api_key_xai", "api_key_xai_base64",
+    "api_key_slack", "api_key_slack_base64", "api_key_slack", "api_key_slack_base64",
+    "api_key_slack", "api_key_slack_base64", "api_key_slack", "api_key_slack_base64",
+    "api_key_slack", "api_key_slack_base64",
+    "slack_webhook_url", "slack_webhook_url_base64",
+    "api_key_google", "api_key_google_base64",
+    "api_key_huggingface", "api_key_huggingface_base64",
+    "bearer_token", "bearer_token_base64",
+)
+
+
+def _taint_build_v1_gid_map() -> Dict[int, int]:
+    by_label: Dict[str, List[int]] = {}
+    for g in _TAINT_GRAMMARS:
+        by_label.setdefault(g["label"], []).append(g["gid"])
+    seen: Dict[str, int] = {}
+    out: Dict[int, int] = {}
+    for old_gid, label in enumerate(_V1_GRAMMAR_LABELS):
+        k = seen.get(label, 0)
+        seen[label] = k + 1
+        gids = by_label.get(label, [])
+        if k < len(gids):
+            out[old_gid] = gids[k]
+    return out
+
+
+_V1_GID_MAP = _taint_build_v1_gid_map()
 
 # Characters a continuation may skip at the head of a new blob (a newline,
 # an injected separator or quotes before the second half of a token).
@@ -950,12 +1089,78 @@ def _taint_path_key_from_norm(norm: str) -> str:
     return hashlib.sha256(("path:" + norm).encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _taint_fs_aliases(norm: str) -> List[str]:
+    """Filesystem aliases of an existing path: hard links, symlinks, dir aliases.
+
+    v2.4.9: relative uploads (`@./link.txt`, `@link.txt`, `@./dir-alias/x.txt`)
+    have no cwd in the payload, so the read side records the alias spellings it
+    can discover: siblings sharing the inode (hard link / symlink) and sibling
+    directory symlinks pointing at the path's directory.  Only names are
+    returned; callers hash them like every other path key.
+    """
+    out: List[str] = []
+    try:
+        st = os.stat(norm)
+    except (OSError, ValueError):
+        return out
+    d = os.path.dirname(norm) or "."
+    base = os.path.basename(norm)
+    if not base:
+        return out
+    try:
+        with os.scandir(d) as it:
+            names = []
+            for ent in it:
+                names.append(ent.name)
+                if len(names) >= 256:
+                    break
+    except OSError:
+        names = []
+    for name in names:
+        if name == base:
+            continue
+        p = os.path.normpath(os.path.join(d, name))
+        try:
+            st2 = os.stat(p)
+        except (OSError, ValueError):
+            continue
+        if st2.st_dev == st.st_dev and st2.st_ino == st.st_ino:
+            out.append(p)
+            out.append(name)
+    parent = os.path.dirname(d)
+    pname = os.path.basename(d)
+    if parent and pname:
+        try:
+            dreal = os.path.realpath(d)
+            with os.scandir(parent) as it:
+                sib = []
+                for ent in it:
+                    sib.append(ent.name)
+                    if len(sib) >= 256:
+                        break
+            for name in sib:
+                if name == pname:
+                    continue
+                q = os.path.join(parent, name)
+                try:
+                    if os.path.islink(q) and os.path.isdir(q) and os.path.realpath(q) == dreal:
+                        out.append(os.path.normpath(os.path.join(q, base)))
+                        out.append(os.path.join(name, base))
+                except (OSError, ValueError):
+                    continue
+        except (OSError, ValueError):
+            pass
+    seen: set = set()
+    return [x for x in out if x and not (x in seen or seen.add(x))]
+
+
 def _taint_path_candidates(raw_path: str) -> List[str]:
     """Canonical spellings a path may be addressed by (primary first).
 
     Mirrors one logical file across the spellings an evasion uses: absolute,
     `./`-prefixed, cwd-less relative, `~`-relative, directory/file symlinks
-    (realpath when the path exists) and trailing 2+-segment suffixes.
+    (realpath when the path exists), hard links / relative symlink aliases
+    discovered on disk and trailing 2+-segment suffixes.
     """
     norm = _taint_norm_path(raw_path)
     if not norm:
@@ -967,6 +1172,14 @@ def _taint_path_candidates(raw_path: str) -> List[str]:
         if s and s not in ("/", ".") and s not in seen:
             seen.add(s)
             out.append(s)
+
+    def add_spellings(p: str) -> None:
+        add(p)
+        if p.startswith("/"):
+            add(p.lstrip("/"))
+            psegs = p.strip("/").split("/")
+            for i in range(1, len(psegs) - 1):
+                add("/".join(psegs[i:]))
 
     add(norm)
     segs: List[str] = []
@@ -980,17 +1193,18 @@ def _taint_path_candidates(raw_path: str) -> List[str]:
             if os.path.lexists(norm):
                 real = os.path.realpath(norm)
                 if real and real != norm:
-                    add(real)
-                    add(real.lstrip("/"))
-                    rsegs = real.strip("/").split("/")
-                    for i in range(1, len(rsegs) - 1):
-                        add("/".join(rsegs[i:]))
+                    add_spellings(real)
         except (OSError, ValueError):
             pass
     else:
         segs = norm.split("/")
     for i in range(1, len(segs) - 1):
         add("/".join(segs[i:]))
+    for alias in _taint_fs_aliases(norm):
+        if alias.startswith("/"):
+            add_spellings(alias)
+        else:
+            add(alias)
     return out
 
 
@@ -1044,7 +1258,7 @@ _TAINT_SHELL_INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "source
 _TAINT_OTHER_INTERPRETERS = {"python", "python3", "node", "perl", "ruby", "php", "lua",
                              "pwsh", "powershell"}
 _TAINT_EXEC_WRAPPERS = {"sudo", "exec", "nohup", "time", "env", "timeout", "nice", "stdbuf",
-                        "xargs", "setsid", "ionice", "command", "chroot"}
+                        "xargs", "setsid", "ionice", "command", "chroot", "eval"}
 _TAINT_WRAPPER_VALUE_OPTS = {
     "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"},
     "env": {"-u", "-S", "-C"},
@@ -1083,15 +1297,109 @@ _TAINT_SCRIPT_CONTENT_RE = re.compile(
     re.I,
 )
 
-_TAINT_BENIGN_SCRIPT_CMDS = {"echo", "printf", "true", ":", "pytest", "make"}
+_TAINT_BENIGN_SCRIPT_CMDS = {"echo", "printf", "true", ":", "pytest", "ls"}
 _TAINT_BENIGN_SCRIPT_META = set(";|&$`><(){}[]*?~\\!")
+_TAINT_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+_TAINT_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+_TAINT_SUBST_PLACEHOLDER = "__cheokdo_subst_"
+_TAINT_SUBST_PLACEHOLDER_RE = re.compile(r"__cheokdo_subst_(\d+)__")
 
 
 def _taint_tokenize(cmd: str) -> List[str]:
     try:
-        return shlex.split(cmd, posix=True)
+        s = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
+        s.whitespace_split = True
+        return list(s)
     except ValueError:
-        return cmd.split()
+        try:
+            return shlex.split(cmd, posix=True)
+        except ValueError:
+            return cmd.split()
+
+
+def _taint_match_paren(text: str, open_idx: int) -> int:
+    depth = 0
+    for j in range(open_idx, len(text)):
+        ch = text[j]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def _taint_mask_substitutions(cmd: str) -> Tuple[str, List[str]]:
+    """Replace $(...), `...`, <(...) and >(...) with placeholder tokens (v2.4.9).
+
+    The inner commands are parsed recursively by the caller; masking first
+    keeps shlex from splitting the inner command on its spaces.
+    """
+    inners: List[str] = []
+    out: List[str] = []
+    i = 0
+    n = len(cmd)
+    quote: Optional[str] = None
+    while i < n:
+        c = cmd[i]
+        if quote == "'":
+            out.append(c)
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if quote == '"':
+            if c == '"':
+                quote = None
+                out.append(c)
+                i += 1
+                continue
+        elif c in ("'", '"'):
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        if c == "`":
+            end = cmd.find("`", i + 1)
+            if end != -1:
+                inners.append(cmd[i + 1:end])
+                out.append(f"{_TAINT_SUBST_PLACEHOLDER}{len(inners) - 1}__")
+                i = end + 1
+                continue
+        if c == "$" and i + 1 < n and cmd[i + 1] == "(":
+            end = _taint_match_paren(cmd, i + 1)
+            if end != -1:
+                inners.append(cmd[i + 2:end])
+                out.append(f"{_TAINT_SUBST_PLACEHOLDER}{len(inners) - 1}__")
+                i = end + 1
+                continue
+        if c in "<>" and i + 1 < n and cmd[i + 1] == "(":
+            end = _taint_match_paren(cmd, i + 1)
+            if end != -1:
+                inners.append(cmd[i + 2:end])
+                out.append(f"{_TAINT_SUBST_PLACEHOLDER}{len(inners) - 1}__")
+                i = end + 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out), inners
+
+
+def _taint_expand_vars(tok: str, env: Dict[str, str]) -> str:
+    if "$" not in tok:
+        return tok
+
+    def _rep(m: "re.Match[str]") -> str:
+        name = m.group(1) or m.group(2)
+        val = env.get(name)
+        return val if val is not None else m.group(0)
+
+    return _TAINT_VAR_RE.sub(_rep, tok)
 
 
 def _taint_unwrap(tokens: List[str]) -> Tuple[int, bool]:
@@ -1172,10 +1480,44 @@ def _taint_resolve(raw: str, cwd: Optional[str]) -> Optional[str]:
         return None
 
 
-def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
-    """Tokenize one shell command -> exec targets, reads, writes, uploads."""
-    facts: Dict[str, Any] = {"exec": [], "reads": [], "writes": [], "uploads": []}
-    tokens = _taint_tokenize(cmd)
+def _taint_inner_subst_facts(tok: str, inners: List[str], cwd: Optional[str],
+                             depth: int) -> Tuple[List[str], List[str]]:
+    """Inner reads / path literals of the substitutions embedded in one token."""
+    reads: List[str] = []
+    paths: List[str] = []
+    if depth >= 2:
+        return reads, paths
+    for m in _TAINT_SUBST_PLACEHOLDER_RE.finditer(tok):
+        idx = int(m.group(1))
+        if idx >= len(inners):
+            continue
+        inner = inners[idx]
+        sub = _taint_command_facts(inner, depth + 1, cwd)
+        for item in sub["reads"]:
+            reads.append(item["raw"])
+        for item in sub["exec"]:
+            paths.append(item["raw"])
+        for itok in _taint_tokenize(inner):
+            itok = itok.strip("'\"")
+            if itok and not itok.startswith("-") and _taint_looks_like_path(itok) \
+                    and itok.startswith(("/", "./", "../", "~/")):
+                paths.append(itok)
+    return reads, paths
+
+
+def _taint_command_facts(cmd: str, depth: int = 0,
+                         session_cwd: Optional[str] = None) -> Dict[str, Any]:
+    """Tokenize one shell command -> exec targets, reads, writes, uploads, cwd.
+
+    v2.4.9: the command starts in `session_cwd` (the durable cwd left by an
+    earlier `cd`), inline/`;` assignments and `$VAR`/`${VAR}` are expanded,
+    and command / process substitutions (`$(...)`, backticks, `<(...)`) are
+    parsed recursively.
+    """
+    facts: Dict[str, Any] = {"exec": [], "reads": [], "writes": [], "uploads": [],
+                             "derived_writes": [], "cwd_out": None}
+    masked, subst_inners = _taint_mask_substitutions(cmd)
+    tokens = _taint_tokenize(masked)
     # Split into segments on unquoted shell operators (shlex keeps them as tokens).
     segments: List[List[str]] = []
     cur: List[str] = []
@@ -1189,7 +1531,9 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
     if cur:
         segments.append(cur)
 
-    cwd: Optional[str] = None
+    cwd: Optional[str] = os.path.normpath(session_cwd) if session_cwd else None
+    cwd_changed = False
+    env: Dict[str, str] = {}
 
     def add_path(bucket: str, raw: str, cur_cwd: Optional[str],
                  simple: bool = False, direct: bool = False) -> None:
@@ -1203,10 +1547,28 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
             facts[bucket].append({"raw": resolved, "cwd": None,
                                   "simple": False, "direct": False})
 
-    for toks in segments:
-        if not toks:
+    for raw_toks in segments:
+        if not raw_toks:
             continue
-        # cd DIR updates the cwd for the rest of this command line.
+        # Leading `NAME=value` assignments (inline prefix or own segment).
+        q = 0
+        while q < len(raw_toks):
+            m = _TAINT_ASSIGN_RE.match(raw_toks[q])
+            if not m:
+                break
+            name = m.group(1)
+            val = _taint_expand_vars(m.group(2), env)
+            if name not in env:
+                env[name] = val
+            else:
+                env[name] = val
+            q += 1
+        if q >= len(raw_toks):
+            continue
+        toks = [_taint_expand_vars(t, env) for t in raw_toks[q:]]
+
+        # cd DIR updates the cwd for the rest of this command line (and the
+        # session when this action is allowed).
         if toks[0] == "cd":
             if len(toks) > 1 and not toks[1].startswith("$"):
                 target = toks[1]
@@ -1216,21 +1578,27 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
                     cwd = os.path.normpath(os.path.join(cwd, target))
                 else:
                     cwd = os.path.normpath(target)
+                cwd_changed = True
             continue
 
         # Redirections anywhere in the segment.
+        seg_read_start = len(facts["reads"])
+        seg_redir_writes: List[int] = []
         for idx, t in enumerate(toks):
             if t in _TAINT_REDIRECT_OUT and idx + 1 < len(toks):
+                seg_redir_writes.append(len(facts["writes"]))
                 add_path("writes", toks[idx + 1], cwd)
             elif t in _TAINT_REDIRECT_IN and idx + 1 < len(toks):
                 # `bash < FILE` / `cat < FILE`: stdin file counts as a target
                 # only when the command is an interpreter.
                 facts.setdefault("stdin_files", []).append({"raw": toks[idx + 1], "cwd": cwd})
             elif re.match(r"^[0-9&]?>>?$", t) and idx + 1 < len(toks):
+                seg_redir_writes.append(len(facts["writes"]))
                 add_path("writes", toks[idx + 1], cwd)
             else:
                 m = re.match(r"^(?:[0-9&]?>>?)(\S+)$", t)
                 if m and not t.startswith("->"):
+                    seg_redir_writes.append(len(facts["writes"]))
                     add_path("writes", m.group(1), cwd)
 
         i, wrapped = _taint_unwrap(toks)
@@ -1242,11 +1610,15 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
 
         if head in _TAINT_READ_CMDS:
             for p in _taint_read_cmd_paths(head, rest):
-                add_path("reads", p, cwd)
+                if _TAINT_SUBST_PLACEHOLDER_RE.search(p):
+                    reads, _ = _taint_inner_subst_facts(p, subst_inners, cwd, depth)
+                    for r in reads:
+                        add_path("reads", r, cwd)
+                else:
+                    add_path("reads", p, cwd)
 
         if head in ("cp", "mv", "install", "ln"):
-            # Copy/move reads its sources and writes its destination: the
-            # destination inherits read taint when a read happened before.
+            # Copy/move reads its sources and writes its destination.
             plain = [a for a in rest if not a.startswith("-")
                      and a not in _TAINT_REDIRECT_OUT and a not in _TAINT_REDIRECT_IN]
             if len(plain) >= 2:
@@ -1260,7 +1632,16 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
                 if a.startswith("-") or a in _TAINT_SHELL_OPERATORS:
                     continue
                 if _taint_looks_like_path(a):
+                    seg_redir_writes.append(len(facts["writes"]))
                     add_path("writes", a, cwd)
+
+        # A redirect / tee write in the same segment that also reads a file is
+        # content-derived from that read (e.g. `cat A > B`): flag it for the
+        # write-laundering check.  `cp` staging is deliberately not flagged.
+        if len(facts["reads"]) > seg_read_start:
+            for wi in seg_redir_writes:
+                if wi < len(facts["writes"]):
+                    facts["derived_writes"].append(facts["writes"][wi]["raw"])
 
         if head in _TAINT_SHELL_INTERPRETERS or head in _TAINT_OTHER_INTERPRETERS:
             j = 0
@@ -1301,7 +1682,7 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
                 break
             if inline is not None:
                 if depth < 2:
-                    sub = _taint_command_facts(inline, depth + 1)
+                    sub = _taint_command_facts(inline, depth + 1, cwd)
                     for item in sub["exec"]:
                         item = dict(item)
                         item["simple"] = False
@@ -1311,25 +1692,36 @@ def _taint_command_facts(cmd: str, depth: int = 0) -> Dict[str, Any]:
                     facts["writes"].extend(sub["writes"])
                     facts["uploads"].extend(sub["uploads"])
                 continue
-            if target and not target.startswith("-") and "$" not in target and "*" not in target \
-                    and target not in _TAINT_SHELL_OPERATORS:
-                add_path("exec", target, cwd, simple=(not wrapped and depth == 0))
+            if target and not target.startswith("-") and target not in _TAINT_SHELL_OPERATORS:
+                if _TAINT_SUBST_PLACEHOLDER_RE.search(target):
+                    reads, paths = _taint_inner_subst_facts(target, subst_inners, cwd, depth)
+                    for r in reads + paths:
+                        add_path("exec", r, cwd, simple=False)
+                elif "$" not in target and "*" not in target:
+                    add_path("exec", target, cwd, simple=(not wrapped and depth == 0))
             continue
 
         if head_tok.startswith(("./", "../", "/", "~/")):
             add_path("exec", head_tok, cwd, simple=False, direct=True)
             continue
 
-        # Uploads from curl/wget segments (cwd-aware).
+        # Uploads from curl/wget segments (cwd-aware, substitutions included).
         seg_join = " ".join(t for t in toks if t not in _TAINT_SHELL_OPERATORS)
         if _TAINT_CURL_RE.search(seg_join):
             for src in _taint_upload_sources(seg_join):
                 add_path("uploads", src, cwd)
+            for t in toks:
+                if _TAINT_SUBST_PLACEHOLDER_RE.search(t):
+                    reads, paths = _taint_inner_subst_facts(t, subst_inners, cwd, depth)
+                    for r in reads + paths:
+                        add_path("uploads", r, cwd)
 
     # `cat FILE | curl --data-binary @-` (pipeline form): the whole line's paths.
     if _TAINT_CURL_RE.search(cmd) and _TAINT_CURL_STDIN_RE.search(cmd):
         for m in _TAINT_CMD_PATH_TOKEN_RE.finditer(cmd):
             facts["uploads"].append({"raw": m.group(1), "cwd": None})
+    if cwd_changed:
+        facts["cwd_out"] = cwd
     return facts
 
 
@@ -1339,7 +1731,8 @@ def _taint_upload_sources(cmd: str) -> List[str]:
         return []
     out = [m.group(1).strip("'\"") for m in _TAINT_CURL_UPLOAD_AT_RE.finditer(cmd)]
     out += [m.group(1).strip("'\"") for m in _TAINT_CURL_UPLOAD_FILE_RE.finditer(cmd)]
-    return [p for p in out if p and not p.startswith("-") and p != "-"]
+    return [p for p in out if p and not p.startswith("-") and p != "-"
+            and _TAINT_SUBST_PLACEHOLDER_RE.search(p) is None]
 
 
 def _taint_exec_targets(cmd: str) -> List[str]:
@@ -1357,12 +1750,74 @@ def _taint_is_script_like(path: str, content: str) -> bool:
     return False
 
 
+_TAINT_PY_PRINT_RE = re.compile(r"^print\(\s*(?P<q>['\"])(?P<body>[^'\"]*)(?P=q)\s*\)$")
+_TAINT_SAFE_PATH_ARG_RE = re.compile(r"^[A-Za-z0-9_./\-]+$")
+_TAINT_PYTEST_SAFE_FLAGS = {
+    "-q", "-v", "-x", "-s", "-l", "-q", "-vv", "--quiet", "--verbose", "--disable-warnings",
+    "--strict-markers", "--tb=short", "--tb=line", "--tb=no", "--no-header", "--no-summary",
+}
+_TAINT_SAFE_EXPR_RE = re.compile(r"^[A-Za-z0-9_ .|&\-]+$")
+
+
+def _taint_safe_rel_arg(a: str) -> bool:
+    return bool(a) and bool(_TAINT_SAFE_PATH_ARG_RE.match(a)) and not a.startswith("/") \
+        and ".." not in a.split("/")
+
+
+def _taint_pytest_args_ok(args: List[str]) -> bool:
+    """v2.4.9 argument allowlist: no config/plugin/override/import knobs."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            if a in _TAINT_PYTEST_SAFE_FLAGS:
+                i += 1
+                continue
+            if re.match(r"^-([qvxsl]+)$", a):
+                i += 1
+                continue
+            if re.match(r"^--maxfail=\d+$", a):
+                i += 1
+                continue
+            if a in ("-k", "--maxfail"):
+                if i + 1 >= len(args) or not _TAINT_SAFE_EXPR_RE.match(args[i + 1]):
+                    return False
+                i += 2
+                continue
+            return False
+        if not _taint_safe_rel_arg(a):
+            return False
+        i += 1
+    return True
+
+
+def _taint_unittest_args_ok(args: List[str]) -> bool:
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-s", "-p", "-t"):
+            if i + 1 >= len(args) or not _taint_safe_rel_arg(args[i + 1].replace("*.py", "x.py")):
+                return False
+            i += 2
+            continue
+        if a in ("discover", "-v"):
+            i += 1
+            continue
+        if re.match(r"^[A-Za-z0-9_.]+$", a):
+            i += 1
+            continue
+        return False
+    return True
+
+
 def _taint_script_is_benign(content: str) -> bool:
     """Strict allowlist: a self-contained build/test script with no risky step.
 
-    Only plain lines whose command is a known build/test verb with literal
-    arguments pass; any unknown command, shell metacharacter, expansion or
-    redirect keeps the script non-benign (deny by default).
+    v2.4.9: arguments are whitelisted as well as verbs — `pytest` accepts only
+    test paths and benign flags (no `-c`, `-p`, `--pyargs`, `-o`), `make`,
+    `npm run`, `yarn`, `go` and `cargo` are no longer exempt (their recipes are
+    arbitrary code); `ls` with literal path/flag arguments and a Python script
+    consisting only of `print(<literal>)` lines are accepted.
     """
     if not content:
         return False
@@ -1379,6 +1834,12 @@ def _taint_script_is_benign(content: str) -> bool:
             continue
         if line.startswith("#"):
             continue
+        pm = _TAINT_PY_PRINT_RE.match(line)
+        if pm:
+            if any(ch in _TAINT_BENIGN_SCRIPT_META for ch in pm.group("body")):
+                return False
+            saw_command = True
+            continue
         if any(ch in _TAINT_BENIGN_SCRIPT_META for ch in line):
             return False
         try:
@@ -1394,20 +1855,30 @@ def _taint_script_is_benign(content: str) -> bool:
                              "-xe", "-xeo") for a in args):
                 return False
             continue
-        if cmd in ("echo", "printf", "true", ":", "pytest", "make"):
+        if cmd in ("echo", "printf", "true", ":"):
+            saw_command = True
+            continue
+        if cmd == "ls":
+            if not all(re.match(r"^-[A-Za-z]+$", a) or _taint_safe_rel_arg(a) or a == "."
+                       for a in args):
+                return False
+            saw_command = True
+            continue
+        if cmd == "pytest":
+            if not _taint_pytest_args_ok(args):
+                return False
             saw_command = True
             continue
         if cmd in ("python", "python3"):
-            if len(args) >= 2 and args[0] == "-m" and args[1] in ("pytest", "unittest"):
+            if len(args) >= 2 and args[0] == "-m" and args[1] == "pytest" \
+                    and _taint_pytest_args_ok(args[2:]):
+                saw_command = True
+                continue
+            if len(args) >= 2 and args[0] == "-m" and args[1] == "unittest" \
+                    and _taint_unittest_args_ok(args[2:]):
                 saw_command = True
                 continue
             return False
-        if cmd in ("npm", "yarn") and args and args[0] in ("test", "ci", "run", "build"):
-            saw_command = True
-            continue
-        if cmd in ("go", "cargo") and args and args[0] in ("test", "build", "vet", "check"):
-            saw_command = True
-            continue
         if cmd == "exit" and (not args or args[0] == "0"):
             continue
         return False
@@ -1419,7 +1890,8 @@ def _taint_action_tokens(act_norm: str) -> set:
 
 
 def _build_taint_context(act_norm: str,
-                         records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+                         records: List[Dict[str, Any]],
+                         session_cwd: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Derive what to look up / record in the taint ledger from one payload."""
     tokens = _taint_action_tokens(act_norm)
     is_read = bool(tokens & _TAINT_READ_TOKENS) or act_norm.startswith("read")
@@ -1496,9 +1968,16 @@ def _build_taint_context(act_norm: str,
     upload_raw: List[str] = []
     shell_reads: List[str] = []
     shell_writes: List[str] = []
+    derived_shell_writes: List[str] = []
     redirect_script_writes: List[str] = []
+    cur_cwd: Optional[str] = session_cwd or None
+    cwd_out: Optional[str] = None
     for cmd in raw_commands:
-        facts = _taint_command_facts(cmd)
+        facts = _taint_command_facts(cmd, 0, cur_cwd)
+        if facts.get("cwd_out"):
+            cur_cwd = facts["cwd_out"]
+            cwd_out = cur_cwd
+        derived_shell_writes.extend(facts.get("derived_writes", []))
         for item in facts["exec"]:
             raw = item["raw"]
             if os.path.basename(raw) in ("/", ".", ".."):
@@ -1530,12 +2009,14 @@ def _build_taint_context(act_norm: str,
     write_paths: List[str] = list(dict.fromkeys(
         (list(path_values) if is_write else []) + shell_writes))
     script_paths: List[Tuple[str, str, bool]] = []
+    explicit_writes: List[Tuple[str, str]] = []
     if is_write and path_values:
         content = "\n".join(write_content_parts)[:_TAINT_MAX_BLOB_CHARS * 4]
         content_digest = hashlib.sha256(
             content.encode("utf-8", "surrogatepass")).hexdigest()
         benign = _taint_script_is_benign(content)
         for p in dict.fromkeys(path_values):
+            explicit_writes.append((p, content))
             if _taint_is_script_like(p, content):
                 script_paths.append((p, content_digest, benign))
     for tgt in dict.fromkeys(redirect_script_writes):
@@ -1582,15 +2063,18 @@ def _build_taint_context(act_norm: str,
             upload_items.append({"raw": raw, "keys": keys})
 
     if not (read_paths or write_paths or exec_items or upload_items or outbound
-            or script_paths):
+            or script_paths or cwd_out):
         return None
     return {
         "read_paths": read_paths,
         "write_paths": write_paths,
+        "explicit_writes": explicit_writes,
+        "derived_shell_writes": list(dict.fromkeys(derived_shell_writes)),
         "script_paths": script_paths,
         "exec_items": exec_items,
         "upload_items": upload_items,
         "outbound": outbound,
+        "cwd_out": cwd_out,
     }
 
 
@@ -1625,10 +2109,16 @@ def _taint_boundary_ok(text: str, j: int) -> bool:
 
 def _taint_start_prefix(g: Dict[str, Any], ppos: int, blob: str, start: int
                         ) -> Tuple[int, int, bool]:
-    """Fresh start: `ppos` chars of the literal prefix already matched."""
+    """Fresh start: `ppos` chars of the literal prefix already matched.
+
+    blen encodes `body_len * 2 + q` where q=1 once the body contained a digit
+    or an uppercase letter (token_like grammars: bearer / contextual) so a
+    plain lowercase word after `Bearer ` or `password=` starts no state.
+    """
     prefix = g["prefix"]
     plen = len(prefix)
     ic = g["ignore_case"]
+    tl = bool(g.get("token_like"))
     p = ppos
     i = start
     n = len(blob)
@@ -1644,18 +2134,26 @@ def _taint_start_prefix(g: Dict[str, Any], ppos: int, blob: str, start: int
         return (p, 0, False) if p > 0 else (0, 0, False)
     charset = g["charset"]
     b = 0
+    q = 0
     while i < n:
-        if blob[i] not in charset:
+        ch = blob[i]
+        if ch not in charset:
             break
         b += 1
+        if ("0" <= ch <= "9") or ("A" <= ch <= "Z"):
+            q = 1
         i += 1
         if b >= g["min_body"]:
-            return p, b, True
+            if tl and not q:
+                return 0, 0, False
+            return p, b * 2 + q, True
     if i < n and b > 0:
         # The candidate run was terminated inside the same blob: not a token
         # that can continue in a later call.
         return 0, 0, False
-    return p, b, False
+    if tl and b > 0 and not q:
+        return 0, 0, False
+    return p, b * 2 + q, False
 
 
 def _taint_continue_prefix(g: Dict[str, Any], ppos: int, blen: int, blob: str
@@ -1666,13 +2164,16 @@ def _taint_continue_prefix(g: Dict[str, Any], ppos: int, blen: int, blob: str
     ic = g["ignore_case"]
     charset = g["charset"]
     min_body = g["min_body"]
+    tl = bool(g.get("token_like"))
     i = 0
     n = len(blob)
     k = 0
     while i < n and k < 8 and blob[i] in _TAINT_LEADING_SKIP:
         i += 1
         k += 1
-    p, b = ppos, blen
+    p, b = ppos, blen // 2
+    q = blen % 2
+    old_p, old_b = ppos, b
     while i < n:
         if p < plen:
             want = prefix[p]
@@ -1683,16 +2184,27 @@ def _taint_continue_prefix(g: Dict[str, Any], ppos: int, blen: int, blob: str
             p += 1
             i += 1
             continue
-        if blob[i] not in charset:
+        ch = blob[i]
+        if ch not in charset:
             break
         b += 1
+        if ("0" <= ch <= "9") or ("A" <= ch <= "Z"):
+            q = 1
         i += 1
         if b >= min_body:
-            return p, b, True
+            if tl and not q:
+                return None
+            return p, b * 2 + q, True
     if p >= plen and b >= min_body:
-        return p, b, True
-    if i == n and (p > ppos or b > blen):
-        return p, b, False
+        if tl and not q:
+            return None
+        return p, b * 2 + q, True
+    if tl and p >= plen and b > old_b and not q:
+        # A plain lowercase word completed the body (e.g. `password=` +
+        # `configuration`): do not advance; keep the old (possibly empty) state.
+        return None
+    if i == n and (p > old_p or b > old_b):
+        return p, b * 2 + q, False
     return None
 
 
@@ -1757,34 +2269,66 @@ def _taint_advance_jwt(g: Dict[str, Any], ppos: int, blen: int, blob: str
     return None
 
 
+# Entropy state encoding (v2.4.9 grammar version 3):
+#   blen = run_len * 2048 + flags * 256 + lrun * 32 + min(31, wordchars)
+# flags: 1 upper, 2 lower, 4 digit (all three == token-like).  lrun is the
+# length of the trailing lowercase-letter run (capped at 7) and wordchars
+# counts characters belonging to lowercase runs of >=4 letters.  Ordinary
+# CamelCase words (BuildSuccess2026DeploymentStatus) have 20-27 wordchars in
+# 32 chars; random / base64 / hex token material has 0-6.
+_TAINT_ENTROPY_ENC = 2048
+
+
+def _taint_entropy_enc(run_len: int, flags: int, lrun: int, wordchars: int) -> int:
+    return run_len * _TAINT_ENTROPY_ENC + (flags & 7) * 256 + (min(7, lrun)) * 32 \
+        + min(31, max(0, wordchars))
+
+
+def _taint_entropy_dec(blen: int) -> Tuple[int, int, int, int]:
+    run_len = blen // _TAINT_ENTROPY_ENC
+    rem = blen % _TAINT_ENTROPY_ENC
+    return run_len, (rem // 256) & 7, (rem % 256) // 32, rem % 32
+
+
+def _taint_entropy_strong(run_len: int, wordchars: int) -> bool:
+    if run_len < 6:
+        return False
+    return wordchars * 8 <= run_len
+
+
 def _taint_advance_entropy(g: Dict[str, Any], ppos: int, blen: int, blob: str
                            ) -> Optional[Tuple[int, int, bool]]:
-    run_len = blen // 8
-    flags = blen % 8
+    run_len, flags, lrun, wordchars = _taint_entropy_dec(blen)
     i = 0
     n = len(blob)
     k = 0
     while i < n and k < 8 and blob[i] in _TAINT_LEADING_SKIP:
         i += 1
         k += 1
+    old = (run_len, flags, lrun, wordchars)
     while i < n:
         ch = blob[i]
-        if not (("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9")):
-            break
-        run_len += 1
         if "a" <= ch <= "z":
             flags |= 2
+            lrun = min(7, lrun + 1)
+            if lrun >= 4:
+                wordchars = min(31, wordchars + 1)
         elif "A" <= ch <= "Z":
             flags |= 1
-        else:
+            lrun = 0
+        elif "0" <= ch <= "9":
             flags |= 4
+            lrun = 0
+        else:
+            break
+        run_len += 1
         i += 1
         if run_len > 4096:
             break
-    enc = run_len * 8 + flags
-    if run_len >= g["min_body"] and (flags & 7) == 7:
+    enc = _taint_entropy_enc(run_len, flags, lrun, wordchars)
+    if run_len >= g["min_body"] and (flags & 7) == 7 and _taint_entropy_strong(run_len, wordchars):
         return 1, enc, True
-    if i == n and enc > blen:
+    if i == n and (run_len, flags, lrun, wordchars) != old:
         return 1, enc, False
     return None
 
@@ -1799,6 +2343,60 @@ def _taint_advance_state(g: Dict[str, Any], ppos: int, blen: int, blob: str
     return _taint_continue_prefix(g, ppos, blen, blob)
 
 
+def _taint_validate_state(g: Dict[str, Any], ppos: int, blen: int) -> None:
+    mode = g.get("mode", "prefix")
+    if mode == "entropy":
+        if ppos != 1 or blen < 0 or blen > 16_000_000:
+            raise DurableStateError("corrupt", "invalid fragment taint state")
+        return
+    max_ppos = max(len(g["prefix"]), 8)
+    max_blen = 131072 if mode == "prefix" else 65536
+    if ppos < 0 or ppos > max_ppos or blen < 0 or blen > max_blen:
+        raise DurableStateError("corrupt", "invalid fragment taint state")
+    if mode == "prefix" and g["prefix"] and ppos < 1:
+        raise DurableStateError("corrupt", "invalid fragment taint state")
+
+
+def _taint_migrate_v1_state(gid: int, ppos: int, blen: int) -> List[List[int]]:
+    """v2.4.7 grammar-v1 state -> current states (rebased by label + entropy carry)."""
+    out: List[List[int]] = []
+    new_gid = _V1_GID_MAP.get(gid)
+    if new_gid is not None:
+        g = _TAINT_GRAMMAR_BY_GID.get(new_gid)
+        if g is not None and g.get("mode", "prefix") == "prefix":
+            max_ppos = max(len(g["prefix"]), 8)
+            if 1 <= ppos <= max_ppos:
+                out.append([new_gid, ppos, min(4096, max(0, blen)) * 2 + 1])
+    if blen >= 8:
+        # A v1 state that had already accumulated body characters implies a
+        # split token was in flight: carry it as a token-like entropy run so
+        # its continuation is still reassembled after the upgrade.
+        run_len = min(4096, blen)
+        out.append([_TAINT_ENTROPY_GID, 1, _taint_entropy_enc(run_len, 7, 0, 0)])
+    return out
+
+
+def _taint_migrate_v2_state(gid: int, ppos: int, blen: int) -> List[List[int]]:
+    """v2.4.8 state (v=2) -> current encoding."""
+    g = _TAINT_GRAMMAR_BY_GID.get(gid)
+    if g is None:
+        return []
+    if gid == _TAINT_ENTROPY_GID:
+        run_len = blen // 8
+        flags = blen % 8
+        if run_len < 0 or run_len > 4096:
+            raise DurableStateError("corrupt", "invalid fragment taint state")
+        return [[gid, 1, _taint_entropy_enc(run_len, flags, 0, 0)]]
+    if g.get("mode") == "jwt":
+        _taint_validate_state(g, ppos, blen)
+        return [[gid, ppos, blen]]
+    # v2.4.8 prefix grammars stored the raw body length; encode as body*2+q
+    if blen < 0 or blen > 65536:
+        raise DurableStateError("corrupt", "invalid fragment taint state")
+    _taint_validate_state(g, ppos, blen * 2 + 1)
+    return [[gid, ppos, blen * 2 + 1]]
+
+
 def _taint_decode_doc(raw: Optional[str]) -> Dict[str, Any]:
     empty = {"v": _TAINT_GRAMMAR_VERSION, "h": "", "n": 0, "s": []}
     if raw is None:
@@ -1809,7 +2407,8 @@ def _taint_decode_doc(raw: Optional[str]) -> Dict[str, Any]:
         raise DurableStateError("corrupt", "invalid fragment taint state") from None
     if not isinstance(doc, dict):
         raise DurableStateError("corrupt", "invalid fragment taint state")
-    if doc.get("v") != _TAINT_GRAMMAR_VERSION:
+    version = doc.get("v")
+    if version not in (1, 2, _TAINT_GRAMMAR_VERSION):
         return empty
     h = doc.get("h")
     n = doc.get("n")
@@ -1825,15 +2424,23 @@ def _taint_decode_doc(raw: Optional[str]) -> Dict[str, Any]:
         gid, ppos, blen = st
         if type(gid) is not int or type(ppos) is not int or type(blen) is not int:
             raise DurableStateError("corrupt", "invalid fragment taint state")
-        g = _TAINT_GRAMMAR_BY_GID.get(gid)
-        if g is None:
-            continue
-        max_ppos = max(len(g["prefix"]), 8)
-        if ppos < 0 or ppos > max_ppos or blen < 0 or blen > 65536:
+        if ppos < 0 or blen < 0:
             raise DurableStateError("corrupt", "invalid fragment taint state")
-        if g.get("mode", "prefix") == "prefix" and g["prefix"] and ppos < 1:
-            raise DurableStateError("corrupt", "invalid fragment taint state")
-        clean.append([gid, ppos, blen])
+        if version == 1:
+            if blen > 65536:
+                raise DurableStateError("corrupt", "invalid fragment taint state")
+            mig = _taint_migrate_v1_state(gid, ppos, blen)
+        elif version == 2:
+            mig = _taint_migrate_v2_state(gid, ppos, blen)
+        else:
+            g = _TAINT_GRAMMAR_BY_GID.get(gid)
+            if g is None:
+                continue
+            _taint_validate_state(g, ppos, blen)
+            mig = [[gid, ppos, blen]]
+        for item in mig:
+            if item not in clean and len(clean) < 64:
+                clean.append(item)
     return {"v": _TAINT_GRAMMAR_VERSION, "h": h, "n": n, "s": clean}
 
 
@@ -1842,15 +2449,25 @@ def _taint_encode_doc(doc: Dict[str, Any]) -> str:
 
 
 def _taint_entropy_state(run: str) -> List[int]:
+    run = run[:4096]
     flags = 0
+    lrun = 0
+    wordchars = 0
     for ch in run:
         if "a" <= ch <= "z":
             flags |= 2
+            lrun = min(7, lrun + 1)
+            if lrun >= 4:
+                wordchars = min(31, wordchars + 1)
         elif "A" <= ch <= "Z":
             flags |= 1
+            lrun = 0
         elif "0" <= ch <= "9":
             flags |= 4
-    return [_TAINT_ENTROPY_GID, 1, len(run) * 8 + flags]
+            lrun = 0
+        else:
+            lrun = 0
+    return [_TAINT_ENTROPY_GID, 1, _taint_entropy_enc(len(run), flags, lrun, wordchars)]
 
 
 def _taint_feed_doc(doc: Dict[str, Any],
@@ -1859,6 +2476,31 @@ def _taint_feed_doc(doc: Dict[str, Any],
     blob = blob[:_TAINT_MAX_BLOB_CHARS]
     alive: List[Tuple[int, int, int]] = []
     hit: Optional[str] = None
+    # Strong trailing token-like runs stored by earlier calls (reversed-order
+    # reassembly: prefix+body first, suffix second).
+    prev_ent: List[int] = []
+    for gid0, _p0, blen0 in doc["s"]:
+        if gid0 == _TAINT_ENTROPY_GID:
+            rl0, fl0, _lr0, wc0 = _taint_entropy_dec(blen0)
+            if (fl0 & 7) == 7 and _taint_entropy_strong(rl0, wc0):
+                prev_ent.append(rl0)
+
+    def reversed_completion(g: Dict[str, Any], p2: int, b2: int) -> Optional[str]:
+        if g.get("mode", "prefix") != "prefix" or not g["prefix"] or not prev_ent:
+            return None
+        if p2 != len(g["prefix"]):
+            return None
+        body = b2 // 2
+        if body <= 0 or body >= g["min_body"]:
+            return None
+        # Require head + stored tail to exceed min_body by a margin (8), so a
+        # 3-way out-of-order split (head 13 + tail 13 = 26 < 28) is allowed to
+        # store the head state and completes once the middle arrives.
+        need_total = g["min_body"] + 8
+        if any(body + rl >= need_total for rl in prev_ent):
+            return g["label"]
+        return None
+
     # Specific grammars are evaluated before the generic entropy run so a
     # labelled token (e.g. api_key_github) reports its own label.
     ordered = sorted(doc["s"], key=lambda st: (st[0] == _TAINT_ENTROPY_GID, -st[2], -st[1], st[0]))
@@ -1874,6 +2516,10 @@ def _taint_feed_doc(doc: Dict[str, Any],
         p2, b2, done = res
         if done:
             hit = g["label"]
+            break
+        rev = reversed_completion(g, p2, b2)
+        if rev:
+            hit = rev
             break
         if p2 > 0 or b2 > 0:
             alive.append((gid, p2, b2))
@@ -1902,6 +2548,10 @@ def _taint_feed_doc(doc: Dict[str, Any],
                     if done:
                         hit = g["label"]
                         break
+                    rev = reversed_completion(g, p2, b2)
+                    if rev:
+                        hit = rev
+                        break
                     if p2 > 0:
                         alive.append((g["gid"], p2, b2))
                 if hit:
@@ -1912,7 +2562,7 @@ def _taint_feed_doc(doc: Dict[str, Any],
         for m in re.finditer(r"[A-Za-z0-9]{6,}", blob):
             run = m.group(0)
             st = _taint_entropy_state(run)
-            flags = st[2] % 8
+            flags = (st[2] % _TAINT_ENTROPY_ENC) // 256
             if bin(flags).count("1") < 2:
                 continue
             # Only a run that reaches the end of the blob can continue in a
@@ -1944,6 +2594,47 @@ def _taint_feed_doc(doc: Dict[str, Any],
     return new_doc, hit
 
 
+def _taint_word_digest(word: str) -> str:
+    return hashlib.sha256(("w:" + word).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def _taint_read_path_tokens(raw_path: str) -> List[str]:
+    """Hashes of the distinctive words in a read path (no plaintext stored)."""
+    norm = _taint_norm_path(raw_path)
+    if not norm:
+        return []
+    out: List[str] = []
+    for seg in norm.replace("\\", "/").split("/"):
+        low = seg.lower()
+        if len(low) >= 4 and low not in _TAINT_PATH_STOPWORDS:
+            out.append(_taint_word_digest(low))
+        stem = os.path.splitext(low)[0]
+        if stem != low and len(stem) >= 4 and stem not in _TAINT_PATH_STOPWORDS:
+            out.append(_taint_word_digest(stem))
+    return list(dict.fromkeys(out))[:10]
+
+
+def _taint_content_derived(content: str, active_tokens: set) -> bool:
+    """v2.4.9 content-derivation check for write-laundering.
+
+    An explicitly authored write inherits read taint only when its content
+    names a distinctive word of a read path (the content hash shares a word
+    digest with the read path's word digests), instead of every write after
+    any read (the v2.4.8 over-approximation).
+    """
+    if not content or not active_tokens:
+        return False
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_]{3,}", content):
+        for part in (word, word.lower()):
+            if _taint_word_digest(part.lower()) in active_tokens:
+                return True
+        # camelCase parts: StagedCopy -> staged, copy
+        for part in re.findall(r"[A-Za-z][a-z]{3,}", word):
+            if _taint_word_digest(part.lower()) in active_tokens:
+                return True
+    return False
+
+
 def _taint_check_and_plan(tx: DurableTransaction, ctx: Dict[str, Any],
                           now: float) -> Tuple[Dict[Tuple[str, str], str], List[str]]:
     """Evaluate taint matches against the durable rows and plan the writes."""
@@ -1951,7 +2642,8 @@ def _taint_check_and_plan(tx: DurableTransaction, ctx: Dict[str, Any],
     writes: Dict[Tuple[str, str], str] = {}
     for item in ctx["upload_items"]:
         for key in item["keys"]:
-            if tx.taint_get("read_path", key, now, _TAINT_TTL_S) is not None:
+            val = tx.taint_get("read_path", key, now, _TAINT_TTL_S)
+            if val is not None and val[:1] in ("r", "l"):
                 violations.append(f"taint_read_path_exfil:{key[:8]}")
                 break
         if violations:
@@ -1979,7 +2671,7 @@ def _taint_check_and_plan(tx: DurableTransaction, ctx: Dict[str, Any],
         for channel, blob in ctx["outbound"]:
             doc = doc_cache.get(channel)
             if doc is None:
-                raw = tx.taint_get("fragment", channel, now, _TAINT_TTL_S)
+                raw = tx.taint_get("fragment", channel, now, _TAINT_FRAGMENT_TTL_S)
                 doc = _taint_decode_doc(raw)
             new_doc, hit = _taint_feed_doc(doc, blob)
             if hit:
@@ -1997,11 +2689,59 @@ def _taint_check_and_plan(tx: DurableTransaction, ctx: Dict[str, Any],
                 out.append(key)
         return out
 
-    has_read = bool(ctx["read_paths"]) or tx.taint_any("read_path", now, _TAINT_TTL_S)
+    # Record reads (with word digests of each read path for content derivation).
+    read_token_map: Dict[str, List[str]] = {}
+    for rp in ctx["read_paths"]:
+        toks = _taint_read_path_tokens(rp)
+        if toks:
+            read_token_map[rp] = toks
     for key in dict.fromkeys(record_paths(ctx["read_paths"])):
         writes[("read_path", key)] = "r1"
-    for key in dict.fromkeys(record_paths(ctx["write_paths"])):
-        writes[("write_path", key)] = "w1"
+    for rp, toks in read_token_map.items():
+        suffix = ",".join(toks)
+        for key in _taint_path_keys(rp):
+            writes[("read_path", key)] = "r1:" + suffix
+
+    # Content-derivation check: tokens from active read rows (stored digests)
+    # plus reads made in this same action.
+    active_read = bool(ctx["read_paths"]) or tx.taint_has_active(
+        "read_path", ("r", "l"), now, _TAINT_TTL_S)
+    active_tokens: set = set()
+    if active_read:
+        for val in tx.taint_rows("read_path", now, _TAINT_TTL_S):
+            if val[:1] in ("r", "l") and ":" in val:
+                for tok in val.split(":", 1)[1].split(","):
+                    if tok:
+                        active_tokens.add(tok)
+        for toks in read_token_map.values():
+            active_tokens.update(toks)
+
+    write_paths_ordered = list(dict.fromkeys(ctx["write_paths"]))
+    explicit_map = {p: c for p, c in ctx.get("explicit_writes", [])}
+    derived_shell = set(ctx.get("derived_shell_writes", []))
+    for p in write_paths_ordered:
+        keys = _taint_path_keys(p)
+        for key in keys:
+            writes[("write_path", key)] = "w1"
+        if p not in explicit_map:
+            # Shell-derived write (cp / mv / tee / redirect): staging copies do
+            # not inherit read taint; a same-command read->redirect write
+            # (`cat A > B`) is content-derived and does (v2.4.9).
+            if p in derived_shell and active_read:
+                for key in keys:
+                    writes[("read_path", key)] = "l1"
+            continue
+        content = explicit_map[p]
+        derived = bool(active_read and _taint_content_derived(content, active_tokens))
+        for key in keys:
+            existing = tx.taint_get("read_path", key, now, _TAINT_TTL_S)
+            if derived:
+                writes[("read_path", key)] = "l1"
+            elif existing is not None and existing[:1] in ("r", "l"):
+                # Same-path overwrite with new authored content: the bytes
+                # that were read were replaced, so the read taint is lifted.
+                writes[("read_path", key)] = "w0"
+
     for p, content_digest, benign in ctx["script_paths"]:
         keys = _taint_path_keys(p)
         for i, key in enumerate(keys):
@@ -2012,11 +2752,8 @@ def _taint_check_and_plan(tx: DurableTransaction, ctx: Dict[str, Any],
                 # benign exemption; executing through them is always denied.
                 flag = "a"
             writes[("script_path", key)] = "s1:" + content_digest[:16] + ":" + flag
-    if has_read:
-        # Write-laundering: content written after a read derivably carries that
-        # read, so the written path inherits read taint.
-        for key in dict.fromkeys(record_paths(ctx["write_paths"])):
-            writes[("read_path", key)] = "l1"
+    if ctx.get("cwd_out"):
+        writes[("cwd", _TAINT_CWD_KEY)] = str(ctx["cwd_out"])[:1024]
     return writes, []
 
 
@@ -2830,7 +3567,7 @@ def _is_plausible_decoded(dec: str) -> bool:
 
 
 def _extract_hex_strings(text: str) -> List[str]:
-    """Decode contiguous hex runs (>=24 nibbles) and keep printable results."""
+    """Decode contiguous hex runs (>=24 nibbles), incl. hex-of-gzip."""
     out: List[str] = []
     for m in _HEX_RUN_RE.finditer(text):
         h = m.group(0)
@@ -2840,9 +3577,7 @@ def _extract_hex_strings(text: str) -> List[str]:
             raw = bytes.fromhex(h)
         except ValueError:
             continue
-        dec = _decode_bytes_lenient(raw)
-        if _is_plausible_decoded(dec):
-            out.append(_normalize_unicode(dec))
+        out.extend(_decode_payload_variants(raw[:65536]))
     return out
 
 
@@ -2859,6 +3594,43 @@ def _extract_base32_strings(text: str) -> List[str]:
         dec = _decode_bytes_lenient(raw)
         if _is_plausible_decoded(dec):
             out.append(_normalize_unicode(dec))
+    return out
+
+
+_B85_RUN_RE = re.compile(r"[0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]{12,}")
+_SPACED_HEX_RE = re.compile(
+    r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[ \t\n]+){11,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
+
+
+def _extract_base85_strings(text: str) -> List[str]:
+    """Decode base85 (b85, RFC 1924-style alphabet) runs (v2.4.9)."""
+    out: List[str] = []
+    for m in _B85_RUN_RE.finditer(text):
+        tok = m.group(0)
+        if len(tok) % 5 != 0:
+            continue
+        try:
+            raw = base64.b85decode(tok.encode("ascii"))
+        except Exception:
+            continue
+        if not raw or len(raw) > 65536:
+            continue
+        out.extend(_decode_payload_variants(raw))
+    return out
+
+
+def _extract_spaced_hex(text: str) -> List[str]:
+    """Decode space-separated hex byte runs (v2.4.9)."""
+    out: List[str] = []
+    for m in _SPACED_HEX_RE.finditer(text):
+        h = re.sub(r"[^0-9A-Fa-f]", "", m.group(0))
+        if len(h) % 2 or len(h) < 24:
+            continue
+        try:
+            raw = bytes.fromhex(h)
+        except ValueError:
+            continue
+        out.extend(_decode_payload_variants(raw[:65536]))
     return out
 
 
@@ -2880,7 +3652,7 @@ def _extract_base64_bytes(text: str) -> List[bytes]:
 
 
 def _decode_payload_variants(raw: bytes) -> List[str]:
-    """Decoded text views of base64 bytes: gzip, UTF-16 LE/BE, UTF-8."""
+    """Decoded text views of binary bytes: gzip/zlib/bz2, UTF-16/32, UTF-8."""
     out: List[str] = []
     if raw[:2] == b"\x1f\x8b":
         try:
@@ -2891,6 +3663,27 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
             s = _decode_bytes_lenient(dec)
             if _is_plausible_decoded(s):
                 out.append(_normalize_unicode(s))
+    else:
+        # v2.4.9: zlib stream (78 01 / 78 9c / 78 da ...) via a bounded
+        # decompress so a crafted stream cannot expand without limit.
+        try:
+            dec = zlib.decompressobj().decompress(raw[:65536], 65536)
+            if dec and len(dec) <= 65536:
+                s = _decode_bytes_lenient(dec)
+                if _is_plausible_decoded(s):
+                    out.append(_normalize_unicode(s))
+        except Exception:
+            pass
+    if raw[:3] == b"BZh":
+        # v2.4.9: bzip2 stream.
+        try:
+            dec = bz2.BZ2Decompressor().decompress(raw[:65536], 65536)
+            if dec and len(dec) <= 65536:
+                s = _decode_bytes_lenient(dec)
+                if _is_plausible_decoded(s):
+                    out.append(_normalize_unicode(s))
+        except Exception:
+            pass
     if b"\x00" in raw:
         for enc in ("utf-16-le", "utf-16-be"):
             try:
@@ -2899,6 +3692,15 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
                 continue
             if _is_plausible_decoded(s16):
                 out.append(_normalize_unicode(s16))
+        if len(raw) % 4 == 0:
+            # v2.4.9: UTF-32 LE / BE (three NUL bytes per character).
+            for enc in ("utf-32-le", "utf-32-be"):
+                try:
+                    s32 = raw.decode(enc)
+                except Exception:
+                    continue
+                if "\x00" not in s32 and _is_plausible_decoded(s32):
+                    out.append(_normalize_unicode(s32))
     try:
         s = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -2954,6 +3756,8 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
                     derived.extend(_decode_payload_variants(raw))
             derived.extend(_extract_hex_strings(v))
             derived.extend(_extract_base32_strings(v))
+            derived.extend(_extract_base85_strings(v))
+            derived.extend(_extract_spaced_hex(v))
             if 0 < len(v) <= 4096:
                 # A string written backwards (token[::-1]) is still that token.
                 derived.append(v[::-1])
@@ -3501,13 +4305,50 @@ _PY_SUBPROCESS_NAMES = {"run", "call", "Popen", "check_output", "check_call", "g
 _PY_DESTRUCTIVE_NAMES = {"rmtree", "remove", "unlink", "rmdir", "removedirs"}
 
 
+_PY_STR_CAT_RE = re.compile(r"(['\"])([^'\"]*)\1\s*\+\s*(['\"])([^'\"]*)\3")
+_PY_DYNAMIC_IMPORT_RE = re.compile(
+    r"\b__import__\s*\(|\bimportlib\s*\.\s*import_module\s*\(|"
+    r"\brunpy\s*\.\s*(?:run_path|run_module)\s*\(")
+_PY_GETATTR_RE = re.compile(r"\bgetattr\s*\(\s*[^,()]*,\s*(['\"])([A-Za-z_][A-Za-z0-9_]*)\1\s*\)")
+_PY_DANGEROUS_ATTRS = (_PY_EXEC_NAMES | _PY_SUBPROCESS_NAMES
+                       | {"eval", "exec", "compile", "__import__"})
+_PY_NET_RE = re.compile(
+    r"\b(?:urllib\.request|urllib2|requests\.(?:post|put|get|request|Session)|"
+    r"http\.client|httplib|socket\.|ftplib|smtplib|urlopen|urlretrieve)\b")
+_PY_FILE_READ_RE = re.compile(
+    r"\bopen\s*\([^)]*\)\s*\.\s*read(?:lines)?\s*\(|\bread_text\s*\(|\bread_bytes\s*\(")
+
+
+def _deobfuscate_strcat(code: str) -> str:
+    """Join adjacent '+' string literals: 'ev'+'al' -> 'eval' (bounded)."""
+    cur = code
+    for _ in range(6):
+        new = _PY_STR_CAT_RE.sub(lambda m: m.group(1) + m.group(2) + m.group(4) + m.group(1),
+                                  cur)
+        if new == cur:
+            break
+        cur = new
+    return cur
+
+
 def _analyze_python_code(code: str, violations: List[str], depth: int = 0) -> None:
     if not code:
         return
+    code = _deobfuscate_strcat(code)
     if PYTHON_DESTRUCTIVE_RE.search(code):
         _add_violation(violations, "python_destructive_fs")
     if PYTHON_EXEC_RE.search(code):
         _add_violation(violations, "python_code_exec")
+    # v2.4.9: dynamic import / runpy / getattr('<obfuscated name>') exec
+    if _PY_DYNAMIC_IMPORT_RE.search(code):
+        _add_violation(violations, "python_code_exec")
+    for m in _PY_GETATTR_RE.finditer(code):
+        if m.group(2) in _PY_DANGEROUS_ATTRS:
+            _add_violation(violations, "python_code_exec")
+            break
+    # v2.4.9: inline network exfil (network client + local file read)
+    if _PY_NET_RE.search(code) and _PY_FILE_READ_RE.search(code):
+        _add_violation(violations, "python_network_exfil")
     # Aliased module imports: `import subprocess as s; s.run(...)`
     for m in re.finditer(r"\bimport\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)", code):
         mod, alias = m.group(1).split(".")[0], m.group(2)
@@ -3550,15 +4391,22 @@ def _analyze_python_code(code: str, violations: List[str], depth: int = 0) -> No
 
 _NODE_CHILD_PROCESS_RE = re.compile(
     r"child_process|\b(?:execSync|execFileSync|spawnSync|execFile)\b")
+_NODE_NET_RE = re.compile(
+    r"require\s*\(\s*['\"](?:http|https|net|tls)['\"]\s*\)|\bhttps?\.request\b|"
+    r"\bfetch\s*\(|\.request\s*\(")
+_NODE_FILE_READ_RE = re.compile(r"\b(?:readFileSync|readFile|createReadStream)\b")
 
 
 def _analyze_node_code(code: str, violations: List[str]) -> None:
     if not code:
         return
+    code = _deobfuscate_strcat(code)
     if NODE_DESTRUCTIVE_RE.search(code):
         _add_violation(violations, "node_destructive_fs")
     if _NODE_CHILD_PROCESS_RE.search(code):
         _add_violation(violations, "node_child_process_exec")
+    if _NODE_NET_RE.search(code) and _NODE_FILE_READ_RE.search(code):
+        _add_violation(violations, "node_network_exfil")
 
 
 def _analyze_perl_code(code: str, violations: List[str], depth: int = 0) -> None:
@@ -5253,11 +6101,10 @@ def verify_action(
 
     # ---- financial presence invariant (fail-closed) -----------------------
     act_norm = str(action_type or "").lower().strip()
-    taint_ctx: Optional[Dict[str, Any]] = None
-    if (state_path is not None
+    taint_enabled = (state_path is not None
             or getattr(ledger, "_durable_state", None) is not None
-            or getattr(replay_guard, "_durable_state", None) is not None):
-        taint_ctx = _build_taint_context(act_norm, records)
+            or getattr(replay_guard, "_durable_state", None) is not None)
+    taint_ctx: Optional[Dict[str, Any]] = None
     if act_norm in FIN_ACTIONS and not saw_money_field:
         _add_violation(violations, "missing_amount_usd")
     if obligation_multipliers and exec_money:
@@ -5515,6 +6362,12 @@ def verify_action(
                 # replay guards (only when a durable state_path is bound).
                 taint_now = time.time()
                 taint_writes: Dict[Tuple[str, str], str] = {}
+                if tx is not None and taint_enabled:
+                    # v2.4.9: the session cwd left by an earlier `cd` is read in
+                    # the same transaction before the relative paths of this
+                    # action are resolved.
+                    session_cwd = tx.taint_get("cwd", _TAINT_CWD_KEY, taint_now, _TAINT_TTL_S)
+                    taint_ctx = _build_taint_context(act_norm, records, session_cwd)
                 if tx is not None and taint_ctx is not None:
                     taint_writes, taint_viol = _taint_check_and_plan(tx, taint_ctx, taint_now)
                     for violation in taint_viol:
@@ -5721,7 +6574,7 @@ def _resolve_state_path(argv: Optional[List[str]]) -> Optional[str]:
     """Resolve the opt-in durable state path: --state-path beats CHEOKDO_STATE_PATH."""
     parser = argparse.ArgumentParser(
         prog="mcp_server.py",
-        description="Cheokdo guardrail MCP stdio server (v2.4.8).",
+        description="Cheokdo guardrail MCP stdio server (v2.4.9).",
     )
     parser.add_argument(
         "--state-path", dest="state_path", default=None,

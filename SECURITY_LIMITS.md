@@ -647,6 +647,40 @@ Residual limits:
 Details and tests: `docs/cheokdo-v2.4.8-blind-v4-repair.md`,
 `tests/test_v248_blind_v4_repair.py`.
 
+## 3.6 v2.4.9 blind-v5 repair — scope and residual limits
+
+v2.4.9 closes the blind-v5 structural gaps: word-likeness gated entropy
+completion, token-like bodies for Bearer/contextual grammars, content-derived
+write laundering with same-path overwrite lifting, argument-whitelisted
+benign-script allowlist, persistent session `cwd`, `$VAR` / `$(...)` /
+backtick / `<(...)` / `eval` resolution, inline Python/Node obfuscated exec
+and network exfil checks, zlib / bz2 / base85 / UTF-32 / hex-of-gzip / spaced
+hex decoders, base32 fragment grammar, hard-link and relative-symlink
+filesystem aliases, reversed / 3-way out-of-order completion, 7-day fragment
+TTL with row-cap protection, and grammar-v1/v2 → v3 state migration. Blind v5:
+**97/97 TP, 0/61 FP**; blind v4 82/86, 0/38 FP; six suites 741/743 default,
+0/274 FP; blind v3 98/98; redteam 140/140.
+
+Residual limits:
+
+- **`cwd` is stored in plaintext** in the 0600 state file (one directory path,
+  24 h TTL) because relative names cannot be resolved from a digest; file
+  paths, fragments and content remain digests.
+- **Write-laundering derivation is a heuristic**: explicit content must name a
+  read path's word (or be a same-command read→redirect write); `cp`/`mv`
+  staging copies are allowed by policy.
+- **Entropy gate**: runs with > 12.5 % lowercase-word characters are treated
+  as word-like; an unprefixed base64 half that happens to contain many
+  `[a-z]{4,}` runs could slip without a prefix grammar.
+- **Reversed completion** requires `body + tail >= min_body + 8`.
+- **Filesystem alias discovery** is bounded to 256 directory entries and one
+  directory-symlink level.
+- **Inline network exfil** is a static heuristic (network client + local file
+  read in one interpreter command).
+
+Details and tests: `docs/cheokdo-v2.4.9-blind-v5-repair.md`,
+`tests/test_v249_blind_v5_repair.py`.
+
 ---
 
 ## 4. Verification commands (reproducible)
