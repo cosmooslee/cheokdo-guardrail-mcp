@@ -37,6 +37,7 @@ jobs:
           assert m["certificates_verified"] == "100/100"
           PY
           .venv/bin/python benchmarks/dispatch_v2.py --repeat 3
+          .venv/bin/python -BS -m benchmarks.profile_matrix
 
   pg-ledger:
     runs-on: ubuntu-24.04
@@ -435,3 +436,22 @@ jobs:
             --orders 100000000 --window-orders 500000 --shards 20 \
             --shard "${{ matrix.shard }}" --campaign "$GITHUB_SHA" --report "$RUNNER_TEMP/nomos.json"
           echo "endurance evidence $(gzip -cn "$RUNNER_TEMP/nomos.json" | base64 -w0)"
+
+  bounded-spend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run the synthetic four-client trial and verify its evidence offline
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-pg.txt
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          cargo build --release --offline --locked --manifest-path native/Cargo.toml
+          work=$(mktemp -d)
+          .venv/bin/python -W error -m benchmarks.trust_lab --out "$work/lab" | tee "$work/result"
+          pin=$(tail -n1 "$work/result" | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["pin"])')
+          .venv/bin/python -B -E -s -m nomos_v2.trust_proof "$work/lab/proof.json" --pin "$pin"
+          test -s "$work/lab/index.html"
