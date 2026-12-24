@@ -20,6 +20,12 @@ policy, constrained credentials and independent controls on the filesystem,
 network and spending provider. The separate [v2 dispatch preview](dispatch-v2.md)
 has its own state and threat model. Enabling this log does not activate v2.
 
+The [offline scorecard](../benchmarks/results/owasp_agentic_redteam.md) records
+unexpected approvals, errors and false positives on the fixed benchmark.
+Some malformed frames can terminate the stdio process before it issues a
+decision. Reject the pending action on EOF or timeout. An absent log entry
+cannot establish that a request was never sent.
+
 ## What gets recorded
 
 Audit logging is opt-in. Set `CHEOKDO_LEDGER_PATH` in the environment of

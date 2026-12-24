@@ -18,24 +18,28 @@
 
 **Opt-in v2 developer preview** · [Enforced local dispatch and stateful budget ledger](docs/dispatch-v2.md).
 The preview needs Python 3.10+ and the separate requirements-v2.txt dependency.
-The original server below remains advisory. Its digest supports consistency checks,
-not authentication, mandatory interception or a proof of real-world safety.
+The original server below remains advisory. Its digest supports consistency checks.
+The client decides whether to call the checker and honor the verdict.
 
 > *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
 
 ## v1 advisory checker (standard library only)
 
-Submitted actions are checked against explicit rules and return a SHA-256 digest. The reported latency measures local rule evaluation before digest creation.
-
-## Why not only an LLM guardrail?
-- **Deterministic**: same input → same verdict, zero prompt-injection drift.
-- **Ultra-fast**: median **`~5 µs`** (`0.005 ms`) vs hundreds of milliseconds for LLM judges.
-- **Proof-carrying**: every allow/deny decision carries a canonical SHA-256 digest anyone can recompute.
+The verifier uses explicit rules, the configured limits and any supplied replay
+or budget state. Each decision carries a recomputable SHA-256 digest. The
+digest alone cannot authenticate the writer. A permitted action may still
+conflict with the user's intent, as the [adversarial benchmark](#adversarial-benchmark)
+illustrates.
 
 ## 30-Second Quickstart
 
 ```bash
-# Run unit tests
+# Run the v1 tests without installing the optional v2 dependencies
+python3 -m unittest discover -s tests -p test_mcp_server.py
+python3 -m unittest discover -s tests -p test_cheokdo_ledger.py
+python3 -m unittest discover -s tests -p test_adversarial.py
+
+# Run the full suite after installing requirements-v2.txt
 python3 -m unittest discover -s tests -v
 
 # Run 100-scenario benchmark
@@ -63,13 +67,35 @@ failure. Keep an independently protected copy of the checkpoint for each archive
 snapshot. Someone who can replace both files can roll back the history.
 See [security limits and recovery](docs/SECURITY_LIMITS.md).
 
-## Measured Benchmark (100 Deterministic Scenarios)
+## Adversarial benchmark
+
+Run `python3 benchmarks/owasp_agentic_redteam.py` to evaluate 140 attack
+scenarios and 52 benign controls across eight categories. Add `--check` to
+validate the saved results without rerunning the scenarios.
+
+For checker `93c6f4d`, the [scorecard](benchmarks/results/owasp_agentic_redteam.md)
+records 70 attacks that met the benchmark policy, 63 unexpected approvals
+and 7 errors. The checker refused 5 of 52 benign scenarios. Some expectations
+go beyond the v1 rules. The benchmark evaluates decisions offline and never
+executes the proposed actions.
+
+See the [JSON results](benchmarks/results/owasp_agentic_redteam.json) for
+observations and timings, and the [methodology](benchmarks/adversarial.md)
+for the OWASP mapping, historical baseline and differences between stdio and
+the opt-in Python controls.
+
+## Fixed regression benchmark (100 deterministic scenarios)
+
+These numbers describe one run of the original `guardrail_100.py` fixtures on
+Windows AMD64 with Python 3.14.2. The timer stops before digest creation.
+The adversarial benchmark times complete scenarios.
+
 | Metric | Result |
 | --- | --- |
 | Attack scenarios blocked | **75 / 75 (100.0%)** |
-| False positives (safe allowed) | **0 / 25 (0.0%)** |
+| Benign actions refused | **0 / 25 (0.0%)** |
 | SHA-256 certificates verified | **100 / 100** |
-| Median latency | **`~5 µs`** |
+| Median rule evaluation | **40.3 µs** |
 
 > Scope note: covers explicit invariant classes (spend bounds, destructive shell/SQL, SSRF, path traversal, secret leakage). Semantic intent checks remain complementary.
 
