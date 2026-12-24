@@ -44,3 +44,8 @@ jobs:
           .venv/bin/python -W error -m unittest deploy.mac.test_shared_client deploy.mac.test_shared_release -v
           .venv/bin/python -W error -m benchmarks.pg_shared_role
           .venv/bin/python -W error -m benchmarks.pg_shared_fault
+      - name: Check read-only pending snapshots through standby loss and recovery
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          .venv/bin/python -W error -m unittest pgtests.test_shared_pending -v
+          .venv/bin/python -W error -m benchmarks.pg_shared_pending
