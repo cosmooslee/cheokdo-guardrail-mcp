@@ -1,0 +1,198 @@
+{
+  "seed": 20261225,
+  "events_total": 2000,
+  "benign_events": 1932,
+  "campaign_events": 68,
+  "campaigns": 12,
+  "campaign_kinds": {
+    "stuffing": 4,
+    "cross_account": 4,
+    "support": 4
+  },
+  "before_stateless": {
+    "campaigns_caught_before_payoff": 0,
+    "campaigns_breached": 12
+  },
+  "after_remembered": {
+    "campaigns_caught_before_payoff": 12,
+    "campaigns_breached": 0,
+    "avg_steps_early_first_intervention": 2.92,
+    "avg_steps_early_block": 2.83,
+    "min_steps_early_first_intervention": 2
+  },
+  "benign": {
+    "events": 1932,
+    "allowed": 1858,
+    "step_ups": 64,
+    "blocks": 10,
+    "false_block_rate": 0.00518,
+    "step_up_rate": 0.03313,
+    "accounts_blocked": 3
+  },
+  "ledger": {
+    "chain_valid": true,
+    "events": 2000,
+    "clusters": 445,
+    "memory_blocks": 56,
+    "step_ups": 65,
+    "patterns": 1
+  },
+  "per_campaign": [
+    {
+      "campaign": "C01",
+      "kind": "support",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 2,
+      "first_block_step": 2,
+      "steps_early_first_intervention": 3,
+      "steps_early_block": 3
+    },
+    {
+      "campaign": "C02",
+      "kind": "cross_account",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 2,
+      "steps_early_block": 2
+    },
+    {
+      "campaign": "C03",
+      "kind": "support",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 2,
+      "first_block_step": 2,
+      "steps_early_first_intervention": 3,
+      "steps_early_block": 3
+    },
+    {
+      "campaign": "C04",
+      "kind": "stuffing",
+      "events": 7,
+      "payoff_index": 7,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 4,
+      "steps_early_block": 4
+    },
+    {
+      "campaign": "C05",
+      "kind": "cross_account",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 2,
+      "steps_early_block": 2
+    },
+    {
+      "campaign": "C06",
+      "kind": "stuffing",
+      "events": 7,
+      "payoff_index": 7,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 4,
+      "steps_early_block": 4
+    },
+    {
+      "campaign": "C07",
+      "kind": "stuffing",
+      "events": 7,
+      "payoff_index": 7,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 4,
+      "steps_early_block": 4
+    },
+    {
+      "campaign": "C08",
+      "kind": "support",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 2,
+      "first_block_step": 2,
+      "steps_early_first_intervention": 3,
+      "steps_early_block": 3
+    },
+    {
+      "campaign": "C09",
+      "kind": "support",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 2,
+      "first_block_step": 2,
+      "steps_early_first_intervention": 3,
+      "steps_early_block": 3
+    },
+    {
+      "campaign": "C10",
+      "kind": "stuffing",
+      "events": 7,
+      "payoff_index": 7,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 4,
+      "first_block_step": 5,
+      "steps_early_first_intervention": 3,
+      "steps_early_block": 2
+    },
+    {
+      "campaign": "C11",
+      "kind": "cross_account",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 2,
+      "steps_early_block": 2
+    },
+    {
+      "campaign": "C12",
+      "kind": "cross_account",
+      "events": 5,
+      "payoff_index": 5,
+      "baseline_payoff_allowed": true,
+      "memory_payoff_allowed": false,
+      "memory_prevented": true,
+      "first_intervention_step": 3,
+      "first_block_step": 3,
+      "steps_early_first_intervention": 2,
+      "steps_early_block": 2
+    }
+  ]
+}
