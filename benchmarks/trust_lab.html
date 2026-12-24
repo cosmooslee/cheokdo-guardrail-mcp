@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Cheokdo · Bounded spend</title>
+<style>
+:root{--paper:#f2f4f0;--ink:#122d34;--muted:#546668;--teal:#00775f;--line:#d3dcd7;--amber:#edb053;--red:#a93e30;--mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.45 Arial,'Noto Sans CJK KR',sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
+main{margin:auto;width:min(94%,1480px);padding:2.1vh 0}header,footer,.row,.brand,.controls{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{padding-bottom:2vh;border-bottom:1px solid #c2cec9}.brand{font-size:30px;font-weight:750;letter-spacing:-1px}.tag,.eyebrow,small,.stamp{font:600 13px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.tag{margin-left:9px;border-left:1px solid #b8c4c2;padding:4px 0 4px 22px;color:var(--muted)}.stamp{color:var(--teal)}
+button,a{font:inherit;color:inherit;cursor:pointer}button{background:transparent;border:1px solid #c9d3cf;border-radius:8px;padding:8px 15px;font-size:15px;font-weight:600}
+button:hover,button:focus-visible{border-color:var(--teal);outline:2px solid #0b8b7055}button:disabled{opacity:.55;pointer-events:none}
+.grid{display:grid;grid-template-columns:1.23fr 1fr;gap:1.4vw;margin:2.5vh 0 2vh}
+section{padding:clamp(22px,2.35vw,37px);border-radius:17px}.story{background:#0d3038;color:#f8faf8;display:flex;flex-direction:column;min-height:clamp(372px,50vh,600px);position:relative;overflow:hidden}
+.story:before{content:"";inset:0;position:absolute;background:radial-gradient(#c7ffed20 .8px,transparent .9px) 0 0/13px 13px;mask-image:linear-gradient(240deg,#000,transparent 57%);pointer-events:none}
+.step{color:#a4c7c6}.mark{display:inline-block;padding:6px 11px;border-radius:5px;background:#a4ead2;color:#074b3d}.warning{background:#ffd697;color:#573716}.stop{background:#ffc5b9;color:#6b1d14}
+h1{font-size:clamp(34px,3.48vw,57px);line-height:1.08;letter-spacing:-.037em;margin:3.1vh 0 1.5vh;max-width:98%;text-wrap:balance}
+.desc{font-size:clamp(17px,1.47vw,23px);line-height:1.48;margin:0 0 3vh;color:#d6e7e6;max-width:97%;text-wrap:pretty}
+.chips{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-top:auto}
+.chip{border-radius:7px;border:1px solid #426268;padding:10px 0;text-align:center;color:#b6d0ce;font:600 clamp(13px,1.2vw,18px) Arial,sans-serif}
+.chip.active{background:#b0efda;color:#07382f;border-color:#b0efda}.wallet{background:#fff;border:1px solid var(--line);display:flex;flex-direction:column}
+.wallet .eyebrow,small,footer{color:var(--muted)}.amount{font-weight:700;font-size:clamp(40px,4.6vw,76px);letter-spacing:-.05em;line-height:1.15;margin-top:1.6vh}
+.rail{height:19px;margin:2.6vh 0;overflow:hidden;border-radius:5px;display:flex;gap:0}
+.rail span{height:100%}.swatch{width:12px;height:12px;border-radius:3px;display:inline-block;margin-right:10px}.spent{background:var(--teal)}.held{background:var(--amber)}.free{background:#cadbd8}
+.money{border-bottom:1px solid #e1e8e4;padding:1.1vh 0;font-size:clamp(16px,1.34vw,21px)}.money b{font-family:var(--mono);font-size:1.05em}
+.rule{font-size:clamp(14px,1.15vw,18px);font-weight:600;padding-top:2vh;margin-top:auto;color:var(--teal)}
+.metrics{padding:1.8vh 1.2vw;background:#e4ebe6;display:grid;grid-template-columns:1fr 1.05fr 1fr 1.35fr;border-radius:12px;margin:0 0 2.3vh}
+.metric{padding-left:1vw;border-left:1px solid #c7d3ce}.metric:first-child{border:0}.metric strong{display:block;font:600 clamp(20px,1.9vw,30px)/1.25 var(--mono);letter-spacing:-.04em;margin-top:.25vh}
+.timeline{display:flex;align-items:start;gap:1.5vw}.controls{gap:6px}.controls button{padding:11px 15px}
+#play{background:var(--ink);color:white;border:1px solid var(--ink);min-width:7.2em}
+nav{display:grid;grid-template-columns:repeat(12,1fr);flex:1;gap:5px}
+nav button{padding:0;border:0;white-space:nowrap;font-size:clamp(12px,.94vw,15px);font-weight:500;color:var(--muted)}
+nav button[aria-current=true]{color:var(--teal);font-weight:750}
+.track{margin:7px 0 8px;height:6px;border-radius:4px;overflow:hidden;background:#d2ded9}.track span{display:block;background:var(--teal);width:0;height:100%}
+footer{border-top:1px solid #c2cec9;padding:1.75vh 0 0;margin-top:2.45vh;font-size:clamp(12px,1vw,16px)}
+footer a{font-weight:600;white-space:nowrap;color:var(--teal)}.stamp span{vertical-align:middle}html[lang=ko] h1{line-height:1.2}
+@media(min-width:980px) and (min-height:700px){.story{min-height:max(49vh,365px)}}
+@media(max-width:980px){.grid{grid-template-columns:1fr}.story{min-height:325px}.timeline{display:block}.controls{justify-content:flex-start;margin-bottom:10px}nav{grid-template-columns:repeat(6,1fr)}.tag{display:none}.metrics{grid-template-columns:1fr 1fr;gap:15px}.metric{border:0}footer{flex-wrap:wrap}.stamp{font-size:11px}.brand{font-size:22px}.brand svg{width:28px}small,.eyebrow{font-size:11px}.metric strong{font-size:18px}.chip{font-size:13px}h1{font-size:32px}.desc{font-size:17px}.wallet{margin-top:6px}.story .row{flex-wrap:wrap}}
+@media(max-width:520px){header{gap:5px;flex-wrap:wrap}.grid{margin-top:12px}.brand{gap:5px}.stamp{letter-spacing:0}.chip{font-size:11px}.eyebrow{font-size:10px}.stamp{max-width:118px}button{padding:7px 9px;font-size:13px}section{padding:20px}.amount{font-size:44px}.chips{gap:4px}nav button{font-size:11px}}
+</style>
+<main>
+<header>
+<div class="brand"><svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#00775f"/><path d="M10 11h20M10 20h12M10 29h20" stroke="#fff" stroke-width="4"/><circle cx="29" cy="20" r="2.6" fill="#f8c675"/></svg>Cheokdo <span class="tag" id="lab"></span></div>
+<div class="row"><div class="stamp" id="mode"></div><button id="lang" lang="ko">한국어</button></div>
+</header>
+<div class="grid">
+<section class="story" aria-live="polite">
+<div class="row eyebrow"><span class="step" id="step"></span><span class="mark" id="status"></span></div>
+<h1 id="headline"></h1>
+<p class="desc" id="desc"></p>
+<div class="chips"><div class="chip">Codex</div><div class="chip">Claude</div><div class="chip">Cursor</div><div class="chip">Werk</div></div>
+</section>
+<section class="wallet">
+<div class="row eyebrow"><span id="balance"></span><span id="total"></span></div>
+<div class="amount" id="balanceVal"></div>
+<div class="rail" aria-hidden="true"><span class="spent"></span><span class="held"></span><span class="free"></span></div>
+<div class="row money"><span><i class="swatch spent"></i><span id="spent"></span></span><b id="paidVal"></b></div>
+<div class="row money"><span><i class="swatch held"></i><span id="held"></span></span><b id="heldVal"></b></div>
+<div class="row money"><span><i class="swatch free"></i><span id="free"></span></span><b id="freeVal"></b></div>
+<div class="rule" id="rule"></div>
+</section>
+</div>
+<div class="metrics">
+<div class="metric"><small id="calls"></small><strong id="callsVal"></strong></div>
+<div class="metric"><small id="effects"></small><strong id="effectsVal"></strong></div>
+<div class="metric"><small id="denials"></small><strong id="denialsVal"></strong></div>
+<div class="metric"><small id="trace"></small><strong id="traceVal"></strong></div>
+</div>
+<div class="timeline">
+<div class="controls"><button id="back" aria-label="Previous">←</button><button id="play"></button><button id="next" aria-label="Next">→</button></div>
+<nav id="nav" aria-label="Steps"></nav>
+</div>
+<footer><span id="context"></span><a id="evidence" href="proof.json" download></a></footer>
+</main>
+<script>
+"use strict";
+const DATA=/*__REHEARSAL__*/null;
+const scenes=[
+["Start","One budget","Four agents share one limit.","A dispatcher has ₩120,000 for local freight. Each client can request the same jobs. How do we prevent four bookings for one load?"],
+["Hold","Pending","The truck is booked. The reply is lost.","Codex requests a ₩30,000 dispatch. The provider records it, but the HTTPS reply never arrives. The ledger holds the money until it sees proof."],
+["Replay","No resend","Claude asks for the same truck.","The broker returns the original pending operation. The test fleet still shows one booking. The held ₩30,000 stays unavailable."],
+["Outage","Stopped","The standby goes offline.","Cursor requests a new dispatch during the outage. No booking or debit occurs. We promote the standby and recover the original hold."],
+["Recover","Settled","One lookup settles the hold.","Werk asks for the outcome using the original operation ID. The broker verifies the signed receipt. The ₩30,000 moves from held to settled."],
+["Request","Needs approval","₩60,000 needs a second signer.","Werk requests a booking above the automatic limit. The broker blocks execution until the designated reviewer signs those exact terms."],
+["Refuse","Refused","A separate ₩55,000 job is refused.","Alex Park, the simulated reviewer, signs a refusal. A client asks to execute it anyway. The broker rejects the call before it reaches the fleet."],
+["Approve","Signed","Approval applies to one order.","Alex signs the ₩60,000 job. The decision binds the budget, carrier, price and order ID. Approval alone spends nothing."],
+["Race","One effect","100 requests. One new booking.","Each of the four test clients sends 25 requests for that approved job at the same time. All 100 resolve to one operation ID. Only ₩60,000 is charged."],
+["Limit","Over budget","₩50,000 cannot fit into ₩30,000.","Claude requests a job within the automatic limit. PostgreSQL rejects it because the shared balance is lower. No new booking reaches the fleet."],
+["Settle","Balanced","The final ₩30,000 is available.","Cursor spends the exact remaining balance on a different approved job. Three bookings account for the entire ₩120,000. No funds remain on hold."],
+["Audit","Verified offline","Three receipts close the ledger.","The verifier checks the mandate, review decisions, 12 checkpoints and three provider signatures. A changed copy fails. The proof can be checked offline."]
+];
+const scenesKO=[
+["시작","한 원장","네 에이전트가 예산 하나를 씁니다.","배차 예산은 총 12만 원입니다. 네 클라이언트가 같은 화물을 동시에 요청해도 트럭은 한 대만 배차돼야 합니다."],
+["보류","결과 미확인","배차는 됐지만 응답이 끊겼습니다.","Codex가 3만 원 배차를 요청했습니다. 모의 운송사가 배차를 기록했지만 응답이 도착하지 않아, 원장은 확인될 때까지 3만 원을 보류합니다."],
+["재요청","재전송 차단","Claude가 같은 배차를 요청합니다.","원래 요청의 보류 상태를 돌려줍니다. 운송사에 요청을 다시 보내지 않아 배차는 한 건입니다. 보류 중인 3만 원도 재사용할 수 없습니다."],
+["장애","실행 중지","동기 복제 서버가 멈췄습니다.","장애 중 Cursor의 신규 요청은 배차와 차감 없이 멈췄습니다. 복제 서버를 새 주 서버로 승격한 뒤에도 원래 보류액이 유지됐습니다."],
+["복구","정산 완료","기존 결과를 한 번 조회합니다.","Werk가 원래 요청 번호로 결과를 조회합니다. 운송사가 서명한 영수증을 확인한 뒤 보류액 3만 원을 정산합니다."],
+["요청","승인 필요","6만 원 배차에 승인이 필요합니다.","Werk의 요청이 자동 승인 한도를 넘었습니다. 지정 승인자가 이 주문의 조건에 서명할 때까지 실제 실행을 막습니다."],
+["거절","요청 거절","다른 5만 5천 원 주문은 거절합니다.","모의 승인자 Alex Park가 거절에 서명했습니다. 클라이언트가 실행을 요청해도 운송사로 전달되지 않습니다."],
+["승인","서명 확인","승인은 이 주문 한 건에만 유효합니다.","Alex가 6만 원 주문에 서명했습니다. 승인 대상은 특정 예산과 운송사, 금액, 주문 번호로 고정됩니다. 승인만으로 돈이 나가지는 않습니다."],
+["동시 요청","한 번만 실행","100건이 동시에 들어와도 배차는 한 번입니다.","네 클라이언트가 승인된 같은 화물에 대해 각각 25건을 보냈습니다. 모두 동일한 작업 번호로 처리해 6만 원만 정산했습니다."],
+["한도","잔액 부족","잔액 3만 원으로 5만 원을 쓸 수 없습니다.","Claude가 자동 승인 범위의 주문을 요청했습니다. PostgreSQL이 남은 예산을 확인하고 실행을 거부했습니다."],
+["정산","잔액 일치","남은 3만 원까지 정확히 사용합니다.","Cursor가 다른 주문에 잔액 3만 원을 사용했습니다. 배차 세 건의 총액은 12만 원이며 보류액과 잔액은 모두 0원입니다."],
+["감사","오프라인 검증","서명된 영수증 세 건을 대조했습니다.","예산 위임과 승인·거절, 12단계 기록, 운송사 서명을 검증했습니다. 변경된 사본은 검증에 실패했습니다. 원본은 오프라인에서 재검증할 수 있습니다."]
+];
+const $=id=>document.getElementById(id), put=(id,val)=>$(id).textContent=val;
+const cash=n=>'₩'+n.toLocaleString('en-US'), pad=n=>String(n).padStart(2,"0");
+const opts=new URLSearchParams(location.search);
+let ko=opts.get('lang')==='ko', at=0, start=0, playing=false;
+const t=(en,kr)=>ko?kr:en;
+const ready=DATA&&DATA.report&&DATA.report.verified===true;
+const money=['paidVal','heldVal','freeVal'];
+function labels(){
+ document.documentElement.lang=ko?'ko':'en';
+ const text={lab:['Bounded spend','에이전트 예산 통제'],lang:['한국어','English'],balance:['Available','사용 가능'],
+ spent:['Settled','정산 완료'],held:['On hold','보류 중'],free:['Available','사용 가능'],rule:['Above ₩50,000  →  Alex Park must sign','5만 원 초과 시 Alex Park 서명 필요'],
+ calls:['Requests so far','누적 요청'],effects:['Fleet bookings','누적 배차'],denials:['Policy denials','정책 거부'],trace:['Checkpoint time','단계별 소요 시간'],
+ context:['Synthetic replay  /  4 MCP test clients  /  Simulated reviewer & fleet  /  Rust + PostgreSQL 16 on one host',
+ '합성 데이터  /  MCP 시험 클라이언트 4개  /  모의 승인자·운송사  /  한 장비에서 Rust와 PostgreSQL 16 사용'],
+ evidence:['Download proof.json ↓','증빙 파일 받기 ↓']};
+ for(const [key,values] of Object.entries(text))put(key,t(...values));
+ $('back').ariaLabel=t('Previous','이전');$('next').ariaLabel=t('Next','다음');
+ $('evidence').hidden=!ready;
+ put('mode',ready?t('●  Verified replay','●  검증 기록 재생'):t('○  Lab in progress','○  검증 진행 중'));
+ $('nav').replaceChildren();
+ (ko?scenesKO:scenes).forEach(([short],i)=>{
+   const el=document.createElement('button'),progress=document.createElement('div');
+   progress.className='track';progress.append(document.createElement('span'));
+   el.append(progress,document.createTextNode(short));el.onclick=()=>jump(i);
+   el.disabled=i>=DATA.rows.length;$('nav').append(el);
+ });
+}
+function update(idx){
+ const r=DATA.rows[idx], s=(ko?scenesKO:scenes)[idx], all=DATA.rows.slice(0,idx+1);
+ put('step',pad(idx+1)+' / 12     ·     '+(r.actor==='system'?t('Shared ledger','공유 원장'):r.actor.replace('.',' ')));
+ put('status',s[1]);put('headline',s[2]);put('desc',s[3]);
+ $('status').className='mark '+([3,6,9].includes(idx)?'stop':[1,2,5].includes(idx)?'warning':'');
+ put('balanceVal',cash(r.available));put('total',t('Budget ','한도 ')+cash(r.budget));
+ [r.committed,r.held,r.available].forEach((v,i)=>{
+   put(money[i],cash(v));document.querySelectorAll('.rail span')[i].style.width=v*100/r.budget+'%';
+ });
+ put('callsVal',all.reduce((n,v)=>n+v.calls,0));put('effectsVal',r.effects);
+ put('denialsVal',all.reduce((n,v)=>n+v.denied,0));put('traceVal',r.elapsed_ms.toFixed(2)+' ms');
+ document.querySelectorAll('.chip').forEach(c=>{
+   c.classList.toggle('active',r.actor==='system'||c.textContent.toLowerCase()===r.actor);
+ });
+ for(let i=0;i<12;i++){
+   const el=$('nav').children[i];el.setAttribute('aria-current',String(idx===i));
+   el.querySelector('span').style.width=i<idx?'100%':'0%';
+ }
+ $('back').disabled=!ready||idx===0;$('next').disabled=!ready||idx>=11;
+}
+let last=-1;
+function paint(ms){
+ const i=Math.min(11,Math.floor(ms/10000));
+ if(i!==last){update(i);last=i}
+ $('nav').children[i].querySelector('span').style.width=(playing||ms===120000?(ms-i*10000)/100:100)+'%';
+ put('play',playing?t('Pause','일시 정지'):ms>=120000?t('Replay','다시 재생'):t('Play','재생')+'  '+Math.floor(Math.ceil((120000-ms)/1000)/60)+':'+pad(Math.ceil((120000-ms)/1000)%60));
+}
+function jump(i){playing=false;at=Math.max(0,Math.min(11,i))*10000;paint(at)}
+function frame(now){
+ if(!playing)return;
+ at=Math.min(120000,Math.max(0,now-start));
+ if(at>=120000)playing=false;
+ paint(at);if(playing)requestAnimationFrame(frame);
+}
+$('play').onclick=()=>{
+ if(!ready)return;
+ if(playing){playing=false;paint(at);return}
+ if(at>=120000)at=0;
+ playing=true;start=performance.now()-at;requestAnimationFrame(frame);
+};
+$('lang').onclick=()=>{ko=!ko;last=-1;labels();paint(at)};
+$('back').onclick=()=>jump(Math.min(11,Math.floor(at/10000))-1);
+$('next').onclick=()=>jump(Math.floor(at/10000)+1);
+window.onkeydown=e=>{if(ready&&e.key==='ArrowRight')$('next').click();if(ready&&e.key==='ArrowLeft')$('back').click()};
+if(!DATA){document.querySelector('main').textContent='Generate this page with python -m benchmarks.trust_lab --out NEW_DIRECTORY.'}
+else{
+ labels();at=ready?0:(DATA.rows.length-1)*10000;paint(at);
+ if(!ready){
+   $('play').disabled=true;$('lang').disabled=true;document.querySelectorAll('nav button').forEach(n=>n.disabled=true);
+   if(Date.now()-DATA.updated<90000)setTimeout(()=>location.reload(),700);
+   else put('mode',t('Incomplete · no proof','미완료 · 증빙 없음'));
+ }
+}
+</script>
+</html>

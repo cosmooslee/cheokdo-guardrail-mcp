@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "tools": {
+    "freight.quote": {"args":{"region":{"enum":["busan","ulsan"]},"pallets":{"min":1,"max":18}}},
+    "freight.book": {"approval_required":true,"args":{"fleet":{"enum":["alpha","beta"]},"quote_krw":{"min":1,"max":300000}}},
+    "docs.preview": {"args":{"collection":{"enum":["public","training"]},"pages":{"min":1,"max":25}}},
+    "docs.release": {"approval_required":true,"args":{"audience":{"enum":["team","auditor"]},"copies":{"min":1,"max":10}}},
+    "compute.estimate": {"args":{"queue":{"enum":["short","normal"]},"minutes":{"min":1,"max":240}}},
+    "compute.allocate": {"approval_required":true,"args":{"pool":{"enum":["demo","batch"]},"cores":{"min":1,"max":8}}}
+  }
+}

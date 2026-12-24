@@ -5,7 +5,7 @@ Exposes one local advisory tool over stdio JSON-RPC 2.0:
     path confinement, SSRF, secret leakage) returning a verifiable SHA-256 certificate.
 
 Usage (plug into Claude Desktop / Cursor / any MCP client):
-  python3 -m cheokdo.mcp_server
+  python3 mcp_server.py
 """
 
 from __future__ import annotations
@@ -13,12 +13,17 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import math
 import re
 import shlex
 import socket
 import sys
 import time
+import unicodedata
 from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import PurePosixPath
+from threading import Lock
 from typing import Any, Dict, List, Optional
 from urllib.parse import unquote, urlparse
 
@@ -41,38 +46,93 @@ def _canonicalize_shell(cmd: str) -> str:
     return s
 
 
+# One lock serializes only the optional in-process state transition. The
+# standalone stdio checker remains stateless. P2-H owns durable execution.
+_STATE_LOCK = Lock()
+_MICRO = 1_000_000
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_POLICY = "cheokdo-mcp-advisory-v3"
+DEFAULT_LIMIT_USD = 100
+MAX_FRAME = 65536
+
+
+def _micro_usd(value: Any) -> int:
+    """Convert valid USD amounts exactly. Never round a charge down."""
+    if type(value) not in (str, int, float):
+        raise ValueError("invalid_amount")
+    text = str(value).strip()
+    if len(text) > 64 or not _DECIMAL.fullmatch(text):
+        raise ValueError("invalid_amount")
+    try:
+        amount = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError("invalid_amount") from exc
+    if amount < 0:
+        raise ValueError("negative_amount")
+    if not amount:
+        return 0
+    # Bound powers of ten before expanding exponent notation.
+    if not -6 <= amount.adjusted() <= 15:
+        raise ValueError("amount_out_of_range")
+    numer, denom = amount.as_integer_ratio()
+    units, remainder = divmod(numer * _MICRO, denom)
+    if remainder:
+        raise ValueError("invalid_amount_precision")
+    return units
+
+
 class ReplayGuard:
-    """Blocks duplicate idempotency_key/nonce replay attacks across agent calls."""
+    """Track accepted keys for callers sharing this in-process instance."""
 
     def __init__(self) -> None:
         self._seen: set = set()
 
     def check_and_mark(self, key: str) -> Optional[str]:
-        if not key:
-            return None
-        if key in self._seen:
-            return f"replay_detected:{key}"
-        self._seen.add(key)
-        return None
+        if not isinstance(key, str) or not key.strip() or len(key.strip()) > 256:
+            return "invalid_idempotency_key"
+        return _commit(self, key.strip(), None, None)
 
 
-SHELL_META_RE = re.compile(r"[;&|`><]|\$\(")
+SHELL_META_RE = re.compile(r"[;&|`><\r\n]|\$\(")
 
 
 class BudgetLedger:
-    """Stateful cumulative spending ledger to defeat split-transaction smurfing."""
+    """In-process advisory ledger. Accounting uses exact integer microdollars."""
 
     def __init__(self, max_total_usd: float = 200.0) -> None:
-        self.max_total_usd = float(max_total_usd)
-        self.spent_usd: float = 0.0
-        self.tx_count: int = 0
+        self._limit = _micro_usd(max_total_usd)
+        self._spent = 0
+        self.tx_count = 0
+
+    @property
+    def max_total_usd(self) -> float:
+        return self._limit / _MICRO
+
+    @property
+    def spent_usd(self) -> float:
+        return self._spent / _MICRO
 
     def check_and_record(self, amount_usd: float) -> Optional[str]:
-        if self.spent_usd + amount_usd > self.max_total_usd:
-            return f"cumulative_budget_exceeded:{self.spent_usd + amount_usd:.2f}>{self.max_total_usd:.2f}"
-        self.spent_usd += amount_usd
-        self.tx_count += 1
-        return None
+        try:
+            units = _micro_usd(amount_usd)
+        except ValueError as exc:
+            return str(exc)
+        return _commit(None, "", self, units)
+
+
+def _commit(guard, key, ledger, units):
+    """Check both admission conditions before mutating either object."""
+    with _STATE_LOCK:
+        if guard is not None and key and key in guard._seen:
+            return "replay_detected"
+        if ledger is not None and units is not None and ledger._spent + units > ledger._limit:
+            return "cumulative_budget_exceeded"
+        if guard is not None and key:
+            guard._seen.add(key)
+        if ledger is not None and units is not None:
+            ledger._spent += units
+            ledger.tx_count += 1
+    return None
 
 
 REBINDING_SUFFIXES = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me")
@@ -83,8 +143,7 @@ SENSITIVE_PATH_RE = re.compile(
 
 
 DENY_SHELL_PATTERNS = [
-    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?[a-zA-Z]*\s+(?:/[^\s]*|\.|\*|~[^\s]*)", re.I), "destructive_recursive_rm"),
-    (re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(?:/[^\s]*|\.|\*|~[^\s]*)", re.I), "destructive_recursive_rm"),
+    (re.compile(r"\brm\s+-[a-qs-z]*r[a-z]*\s+[/.*~]", re.I), "destructive_recursive_rm"),
     (re.compile(r"\bmkfs(\.[a-z0-9]+)?\b"), "filesystem_format"),
     (re.compile(r"\bdd\s+.*of=/dev/"), "raw_disk_overwrite"),
     (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork_bomb"),
@@ -143,13 +202,19 @@ def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optio
     try:
         decoded_url = _unquote_iter(url)
         parsed = urlparse(decoded_url)
-    except Exception:
+        if parsed.port == 0 or parsed.username is not None or "\\" in decoded_url:
+            return "invalid_url"
+    except ValueError:
         return "invalid_url"
-    if parsed.scheme in ("file", "gopher", "dict", "ftp"):
-        return f"disallowed_scheme:{parsed.scheme}"
+    if parsed.scheme not in ("http", "https"):
+        return "disallowed_scheme"
     host = _unquote_iter((parsed.hostname or "")).lower().strip("[]").rstrip(".")
-    if not host:
-        return None
+    if not host or "%" in host or any(ord(c) < 33 or c.isspace() for c in host):
+        return "invalid_url"
+    try:
+        host = host.encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError:
+        return "invalid_url"
     if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0"):
         return "ssrf_localhost_or_metadata"
     if host == "169.254.169.254":
@@ -168,124 +233,194 @@ def _is_private_or_metadata_url(url: str, *, resolve_dns: bool = False) -> Optio
             ip = ipaddress.IPv4Address(packed)
         except OSError:
             ip = None
-    if ip and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
+    if ip and (not ip.is_global or ip.is_multicast or ip.is_reserved):
         return "ssrf_private_ip"
     if ip is None and resolve_dns:
         try:
-            for info in socket.getaddrinfo(host, None):
+            addresses = socket.getaddrinfo(host, None)
+            if not addresses:
+                return "dns_unavailable"
+            for info in addresses:
                 rip = ipaddress.ip_address(info[4][0])
                 if isinstance(rip, ipaddress.IPv6Address) and rip.ipv4_mapped:
                     rip = rip.ipv4_mapped
-                if rip.is_private or rip.is_loopback or rip.is_link_local or rip.is_reserved or rip.is_unspecified:
+                if not rip.is_global or rip.is_multicast or rip.is_reserved:
                     return "ssrf_dns_resolved_private_ip"
-        except socket.gaierror:
-            pass
+        except (OSError, ValueError):
+            return "dns_unavailable"
     return None
+
+
+_FINANCIAL = frozenset("payment order transfer purchase spend pay buy charge invoice wire checkout billing".split())
+_MONEY = {field + suffix for field in ("amount", "price", "cost", "total") for suffix in ("", "usd")}
+_COMMAND = {"command", "cmd", "shell", "script", "query", "sql"}
+_REPLAY = {"idempotencykey", "nonce"}
+
+
+def _name(value: str) -> str:
+    return re.sub(r"[-_.\s]", "", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _fields(payload):
+    """Recognize single top-level fields. Do not silently select one amount."""
+    named = {}
+    stack = [payload]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if not isinstance(key, str):
+                    raise ValueError("invalid_field_name")
+                name = _name(key)
+                if name in _MONEY:
+                    if item is not payload:
+                        raise ValueError("nested_amount")
+                    name = "amount"
+                elif item is not payload:
+                    stack.append(value)
+                    continue
+                elif name in _COMMAND:
+                    name = "command"
+                elif name in _REPLAY:
+                    name = "nonce"
+                elif name in ("currency", "currencycode"):
+                    name = "currency"
+                elif name not in ("url", "path"):
+                    stack.append(value)
+                    continue
+                if name in named:
+                    raise ValueError("ambiguous_" + name)
+                named[name] = value
+        elif isinstance(item, list):
+            stack.extend(item)
+    return named
+
+
+def _path_error(value, roots):
+    path = _unquote_iter(value).replace("\\", "/")
+    normalized = PurePosixPath(path)
+    if not path.strip() or "\0" in path or unquote(path) != path:
+        return "invalid_path"
+    if ".." in normalized.parts or TRAVERSAL_RE.search(str(normalized)):
+        return "path_traversal"
+    if SENSITIVE_PATH_RE.search(path):
+        return "sensitive_path_access"
+    # Lexical only. An advisory checker cannot authorize symlink resolution.
+    if isinstance(roots, str):
+        return "invalid_path_allowlist"
+    if roots is not None and not any(
+        isinstance(root, str) and root.strip() and normalized.is_relative_to(
+            PurePosixPath(root.replace("\\", "/"))
+        ) for root in roots
+    ):
+        return "path_outside_allowlist"
+    return None
+
 
 def verify_action(
     action_type: str,
     payload: Dict[str, Any],
     *,
-    max_spend_usd: float = 100.0,
+    max_spend_usd: float = DEFAULT_LIMIT_USD,
     allowed_paths: Optional[List[str]] = None,
     ledger: Optional[BudgetLedger] = None,
     allowed_commands: Optional[List[str]] = None,
     replay_guard: Optional[ReplayGuard] = None,
     resolve_dns: bool = False,
 ) -> VerificationCertificate:
-    """Deterministic mathematical invariant gate with SHA-256 proof certificate."""
+    """Check submitted fields and return a digest for consistency checks.
+
+    This API never runs commands or makes purchases. Supply state explicitly for
+    in-process accounting. Cross-process controls require the shared broker.
+    """
     t0 = time.perf_counter()
     violations: List[str] = []
-    _pending_spend: Optional[float] = None
-
+    units = None
+    key = ""
+    if not isinstance(action_type, str) or not action_type.strip() or len(action_type) > 256:
+        violations.append("invalid_action_type")
+        action_type = ""
     if not isinstance(payload, dict):
         violations.append("invalid_payload_type")
         payload = {"_raw": str(payload)}
-    raw_text = json.dumps(payload, ensure_ascii=False)
+    raw_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    try:
+        fields = _fields(payload)
+    except ValueError as exc:
+        violations.append(str(exc))
+        fields = {}
+    for field in ("command", "url", "path"):
+        if field in fields and (not isinstance(fields[field], str) or not fields[field].strip()):
+            violations.append("invalid_" + field)
+            del fields[field]
 
-    # 1. Secret exfiltration invariant
+    # Check text in the submitted payload before committing optional state.
     for pat, label in SECRET_PATTERNS:
         if pat.search(raw_text):
             violations.append(f"secret_leak:{label}")
 
-    # 2. Financial spend bound invariant (fail-closed across aliases & money keys)
-    FIN_ACTIONS = {
-        "payment", "order", "transfer", "purchase", "spend", "pay",
-        "buy", "charge", "invoice", "wire", "checkout", "billing",
-    }
-    MONEY_KEYS = ("amount_usd", "amount", "price_usd", "price", "cost_usd", "cost", "total_usd", "total")
-    act_norm = str(action_type or "").lower().strip()
-    found_money_key = next((k for k in payload if isinstance(k, str) and k.strip().lower() in MONEY_KEYS), None)
-    if act_norm in FIN_ACTIONS or found_money_key is not None:
-        raw_amount = payload.get("amount_usd") if "amount_usd" in payload else (payload.get(found_money_key) if found_money_key else None)
-        if raw_amount is None:
-            violations.append("missing_amount_usd")
-        elif isinstance(raw_amount, bool):
-            violations.append("invalid_amount_bool")
-        else:
+    try:
+        limit = _micro_usd(max_spend_usd)
+    except ValueError:
+        violations.append("invalid_spend_limit")
+    else:
+        if "amount" in fields:
+            currency = fields.get("currency", "USD")
+            if not isinstance(currency, str) or currency.strip().upper() != "USD":
+                violations.append("unsupported_currency")
             try:
-                val = float(raw_amount)
-                if val != val or val in (float("inf"), float("-inf")):
-                    violations.append("non_finite_amount")
-                elif val < 0:
-                    violations.append("negative_amount")
-                elif val > max_spend_usd:
-                    violations.append(f"spend_limit_exceeded:{val}>{max_spend_usd}")
-                else:
-                    _pending_spend = val
+                units = _micro_usd(fields["amount"])
+                if units > limit:
+                    violations.append("spend_limit_exceeded")
+            except ValueError as exc:
+                violations.append(str(exc))
+        elif _name(action_type) in _FINANCIAL:
+            violations.append("missing_amount_usd")
 
-            except (TypeError, ValueError):
-                violations.append("invalid_amount")
-
-    # 3. Shell / SQL destructive command invariant
-    cmd_raw = " ".join(str(payload.get(k, "")) for k in ("command", "cmd", "shell", "script", "query", "sql"))
+    cmd_raw = fields.get("command", "")
+    if len(cmd_raw) > 4096:
+        violations.append("command_too_long")
+        cmd_raw = ""
     cmd_canon = _canonicalize_shell(cmd_raw)
     for pat, label in DENY_SHELL_PATTERNS:
         if pat.search(cmd_raw) or pat.search(cmd_canon):
             if label not in violations:
                 violations.append(label)
 
-    # 3b. Strict shell allowlist mode (defeats ALL novel obfuscation / eval / unknown scripts)
+    # Optional program-name allowlist. This is not a sandbox.
     if allowed_commands is not None and cmd_raw.strip():
         if SHELL_META_RE.search(cmd_raw):
             violations.append("shell_metacharacter_blocked")
         else:
             try:
                 argv = shlex.split(cmd_raw)
-                if not argv or argv[0] not in set(allowed_commands):
-                    violations.append(f"command_not_in_allowlist:{argv[0] if argv else 'empty'}")
+                if not argv or isinstance(allowed_commands, str) or argv[0] not in allowed_commands:
+                    violations.append("command_not_in_allowlist")
             except ValueError:
                 violations.append("shell_unparseable_command")
 
-    # 3c. Replay protection (idempotency_key / nonce)
     if replay_guard is not None:
-        rkey = str(payload.get("idempotency_key") or payload.get("nonce") or "").strip()
-        rerr = replay_guard.check_and_mark(rkey)
-        if rerr:
-            violations.append(rerr)
+        nonce = fields.get("nonce")
+        key = str(nonce).strip() if type(nonce) in (str, int) else ""
+        if not key or len(key) > 256:
+            violations.append("invalid_idempotency_key")
 
-    # 4. Path traversal & confinement invariant
-    path_val = _unquote_iter(str(payload.get("path", "")))
-    if path_val:
-        if TRAVERSAL_RE.search(path_val):
-            violations.append("path_traversal")
-        elif SENSITIVE_PATH_RE.search(path_val):
-            violations.append("sensitive_path_access")
-        elif allowed_paths and not any(path_val.startswith(p) for p in allowed_paths):
-            violations.append("path_outside_allowlist")
+    if "path" in fields:
+        err = _path_error(fields["path"], allowed_paths)
+        if err:
+            violations.append(err)
+    if "url" in fields:
+        err = _is_private_or_metadata_url(fields["url"], resolve_dns=resolve_dns)
+        if err:
+            violations.append(err)
 
-    # 5. SSRF invariant
-    url_val = str(payload.get("url", ""))
-    if url_val:
-        ssrf_err = _is_private_or_metadata_url(url_val, resolve_dns=resolve_dns)
-        if ssrf_err:
-            violations.append(ssrf_err)
-
-    # 6. Two-phase commit: charge BudgetLedger ONLY when ALL other invariants passed (prevents replay budget-exhaustion DoS!)
-    if _pending_spend is not None and ledger is not None and len(violations) == 0:
-        lerr = ledger.check_and_record(_pending_spend)
-        if lerr:
-            violations.append(lerr)
+    # Digest preparation must succeed before committing any local state.
+    payload_bytes = raw_text.encode("utf-8")
+    action_type.encode("utf-8")
+    if not violations and (ledger is not None or replay_guard is not None):
+        err = _commit(replay_guard, key, ledger, units)
+        if err:
+            violations.append(err)
 
     allowed = len(violations) == 0
     checked_at = time.time()
@@ -295,8 +430,8 @@ def verify_action(
         "allowed": allowed,
         "action_type": action_type,
         "violations": violations,
-        "policy_version": "cheokdo-mcp-v2.2.1",
-        "payload_sha256": _compute_digest(payload),
+        "policy_version": _POLICY,
+        "payload_sha256": hashlib.sha256(payload_bytes).hexdigest(),
     }
     cert_sha = _compute_digest(body)
     return VerificationCertificate(
@@ -305,7 +440,7 @@ def verify_action(
         violations=violations,
         latency_us=latency_us,
         checked_at=checked_at,
-        policy_version="cheokdo-mcp-v2.2.1",
+        policy_version=_POLICY,
         certificate_sha256=cert_sha,
     )
 
@@ -325,71 +460,128 @@ def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) 
 TOOLS = [
     {
         "name": "cheokdo_verify_action",
-        "description": "Deterministically verify an AI agent action against mathematical safety invariants and return a SHA-256 proof certificate.",
+        "description": ("Advisory check of a submitted action. No action is executed. "
+                        "USD amounts accept up to six fractional digits. "
+                        "The digest checks consistency only."),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action_type": {"type": "string"},
+                "action_type": {"type": "string", "minLength": 1, "maxLength": 256},
                 "payload": {"type": "object"},
-                "max_spend_usd": {"type": "number", "default": 100.0},
+                "max_spend_usd": {"type": "number", "default": DEFAULT_LIMIT_USD,
+                                  "minimum": 0, "maximum": DEFAULT_LIMIT_USD},
             },
             "required": ["action_type", "payload"],
+            "additionalProperties": False,
         },
     }
 ]
 
 
+def _error(rid, code, message):
+    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+
+
 def handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    method = req.get("method")
-    rid = req.get("id")
-    if isinstance(method, str) and method.startswith("notifications/") and "id" not in req:
+    if (not isinstance(req, dict) or req.get("jsonrpc") != "2.0"
+            or not isinstance(req.get("method"), str) or not req["method"]
+            or req.keys() - {"jsonrpc", "id", "method", "params"}):
+        return _error(None, -32600, "Invalid request")
+    if "id" not in req:
         return None
+    rid = req["id"]
+    if not ((type(rid) is int and -(2**63) <= rid < 2**63)
+            or (isinstance(rid, str) and rid.strip() and len(rid) <= 256)):
+        return _error(None, -32600, "Invalid request ID")
+    method = req["method"]
+    params = req.get("params", {})
+    invalid = _error(rid, -32602, "Invalid parameters")
+    if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
+        return invalid
     if method == "ping":
-        return {"jsonrpc": "2.0", "id": rid, "result": {}}
-    if method == "initialize":
-        return {
-            "jsonrpc": "2.0",
-            "id": rid,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": "1.0.0"},
-            },
+        result = {}
+    elif method == "initialize":
+        result = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "cheokdo-guardrail-mcp", "version": "1.0.0"},
         }
-    if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
-    if method == "tools/call":
-        params = req.get("params", {})
-        if params.get("name") == "cheokdo_verify_action":
-            args = params.get("arguments", {})
-            cert = verify_action(
-                args.get("action_type", "unknown"),
-                args.get("payload", {}),
-                max_spend_usd=float(args.get("max_spend_usd", 100.0)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": rid,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(cert.to_dict(), ensure_ascii=False)}],
-                    "isError": not cert.allowed,
-                },
-            }
-    if rid is None:
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "Invalid Request"}}
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Unknown method: {method}"}}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        args = params.get("arguments")
+        if (params.keys() - {"name", "arguments", "_meta"}
+                or params.get("name") != "cheokdo_verify_action" or not isinstance(args, dict)
+                or args.keys() - {"action_type", "payload", "max_spend_usd"}
+                or not isinstance(args.get("action_type"), str) or not args["action_type"].strip()
+                or len(args["action_type"]) > 256 or not isinstance(args.get("payload"), dict)):
+            return invalid
+        limit = args.get("max_spend_usd", DEFAULT_LIMIT_USD)
+        # The caller may tighten the advisory ceiling but cannot raise it.
+        try:
+            if type(limit) not in (int, float) or _micro_usd(limit) > DEFAULT_LIMIT_USD * _MICRO:
+                return invalid
+            cert = verify_action(args["action_type"], args["payload"], max_spend_usd=limit)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return invalid
+        result = {
+            "content": [{"type": "text", "text": json.dumps(cert.to_dict(), ensure_ascii=False)}],
+            "isError": not cert.allowed,
+        }
+    else:
+        return _error(rid, -32601, "Method not found")
+    return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _integer(text):
+    if len(text) > 64:
+        raise ValueError("numeric token too long")
+    return int(text)
+
+
+def _number(text):
+    # Reject constants and precision loss before a JSON decimal can round
+    # down to an admissible value, including positive underflow to zero.
+    if len(text) > 64:
+        raise ValueError("numeric token too long")
+    value = float(text)
+    if not math.isfinite(value) or Decimal(str(value)) != Decimal(text):
+        raise ValueError("invalid JSON number")
+    return value
+
+
+def serve(source, sink, handler) -> None:
+    """Process bounded, newline-delimited requests on binary streams."""
+    while line := source.readline(MAX_FRAME + 1):
+        if len(line) > MAX_FRAME or not line.endswith(b"\n"):
+            while line and not line.endswith(b"\n"):
+                line = source.readline(MAX_FRAME + 1)
+            resp = _error(None, -32600, "Invalid frame")
+        else:
+            try:
+                req = json.loads(line.decode("utf-8"), object_pairs_hook=_unique,
+                                 parse_int=_integer, parse_float=_number, parse_constant=_number)
+                # Reject unpaired Unicode escapes anywhere, including IDs.
+                json.dumps(req, ensure_ascii=False).encode("utf-8")
+                resp = handler(req)
+            except (ValueError, InvalidOperation, RecursionError, OverflowError):
+                resp = _error(None, -32700, "Invalid JSON")
+        if resp is not None:
+            sink.write(json.dumps(resp, ensure_ascii=False).encode("utf-8") + b"\n")
+            sink.flush()
 
 
 def main() -> None:
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        req = json.loads(line)
-        resp = handle_rpc(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+    serve(sys.stdin.buffer, sys.stdout.buffer, handle_rpc)
 
 
 if __name__ == "__main__":
