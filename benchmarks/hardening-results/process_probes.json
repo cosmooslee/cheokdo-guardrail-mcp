@@ -1,0 +1,2334 @@
+{
+  "updated": {
+    "restarts_and_races": {
+      "checker_sha256_lf": "25eb9187b851d92195ef296af54df303ab83e88e4251abb8a7a0c174464fc8ec",
+      "probe_sha256_lf": "c814d42a65959e730a060a8bb3d176b47fa77cc6148e15efb6aad9370237fb6e",
+      "python": "3.14.2",
+      "os": "Windows",
+      "repeat": 3,
+      "samples": 36,
+      "latency_us": {
+        "p50": 1136.9,
+        "p95": 2858.9,
+        "p99": 2959.5
+      },
+      "groups": {
+        "restart_order": {
+          "passed": 0,
+          "latency_us": {
+            "p50": 1108.1,
+            "p95": 1215.9,
+            "p99": 1215.9
+          },
+          "expected": [
+            "allow",
+            "replay_detected"
+          ],
+          "trials": [
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                843600,
+                1215900
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1108100,
+                1135800
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1110100,
+                981600
+              ]
+            }
+          ]
+        },
+        "restart_budget": {
+          "passed": 0,
+          "latency_us": {
+            "p50": 1006.4,
+            "p95": 1545.1,
+            "p99": 1545.1
+          },
+          "expected": [
+            "allow",
+            "cumulative_budget_exceeded"
+          ],
+          "trials": [
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1046000,
+                1006400
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                923400,
+                1545100
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1089400,
+                942200
+              ]
+            }
+          ]
+        },
+        "parallel_order": {
+          "passed": 0,
+          "latency_us": {
+            "p50": 1239.9,
+            "p95": 2959.5,
+            "p99": 2959.5
+          },
+          "expected": [
+            "allow",
+            "replay_detected",
+            "replay_detected",
+            "replay_detected"
+          ],
+          "trials": [
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow",
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1592700,
+                1069900,
+                1125600,
+                2959500
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow",
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1451700,
+                1183700,
+                1532000,
+                2139100
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow",
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1216100,
+                1239900,
+                1040400,
+                1247600
+              ]
+            }
+          ]
+        },
+        "parallel_budget": {
+          "passed": 0,
+          "latency_us": {
+            "p50": 1200.2,
+            "p95": 2858.9,
+            "p99": 2858.9
+          },
+          "expected": [
+            "allow",
+            "allow",
+            "cumulative_budget_exceeded",
+            "cumulative_budget_exceeded"
+          ],
+          "trials": [
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow",
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                2690800,
+                984500,
+                1641300,
+                2858900
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow",
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1200200,
+                1136900,
+                991300,
+                1208100
+              ]
+            },
+            {
+              "passed": false,
+              "statuses": [
+                "allow",
+                "allow",
+                "allow",
+                "allow"
+              ],
+              "samples_ns": [
+                1487200,
+                1110600,
+                990400,
+                2056300
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "round_trips": {
+      "checker_sha256_lf": "25eb9187b851d92195ef296af54df303ab83e88e4251abb8a7a0c174464fc8ec",
+      "first": {
+        "passed": 25,
+        "latency_us": {
+          "p50": 1013.7,
+          "p95": 1627.6,
+          "p99": 5065.5
+        },
+        "samples": [
+          {
+            "status": "allow",
+            "ns": 1009100
+          },
+          {
+            "status": "allow",
+            "ns": 897000
+          },
+          {
+            "status": "allow",
+            "ns": 951300
+          },
+          {
+            "status": "allow",
+            "ns": 933600
+          },
+          {
+            "status": "allow",
+            "ns": 1006900
+          },
+          {
+            "status": "allow",
+            "ns": 932900
+          },
+          {
+            "status": "allow",
+            "ns": 818400
+          },
+          {
+            "status": "allow",
+            "ns": 846100
+          },
+          {
+            "status": "allow",
+            "ns": 897400
+          },
+          {
+            "status": "allow",
+            "ns": 1091700
+          },
+          {
+            "status": "allow",
+            "ns": 1627600
+          },
+          {
+            "status": "allow",
+            "ns": 1022800
+          },
+          {
+            "status": "allow",
+            "ns": 1049500
+          },
+          {
+            "status": "allow",
+            "ns": 992500
+          },
+          {
+            "status": "allow",
+            "ns": 1013700
+          },
+          {
+            "status": "allow",
+            "ns": 990100
+          },
+          {
+            "status": "allow",
+            "ns": 1031000
+          },
+          {
+            "status": "allow",
+            "ns": 1106200
+          },
+          {
+            "status": "allow",
+            "ns": 953900
+          },
+          {
+            "status": "allow",
+            "ns": 5065500
+          },
+          {
+            "status": "allow",
+            "ns": 1023400
+          },
+          {
+            "status": "allow",
+            "ns": 1305300
+          },
+          {
+            "status": "allow",
+            "ns": 1037700
+          },
+          {
+            "status": "allow",
+            "ns": 1019200
+          },
+          {
+            "status": "allow",
+            "ns": 1369300
+          }
+        ]
+      },
+      "new": {
+        "passed": 100,
+        "latency_us": {
+          "p50": 603.6,
+          "p95": 764.9,
+          "p99": 892.2
+        },
+        "samples": [
+          {
+            "status": "allow",
+            "ns": 624000
+          },
+          {
+            "status": "allow",
+            "ns": 671700
+          },
+          {
+            "status": "allow",
+            "ns": 565900
+          },
+          {
+            "status": "allow",
+            "ns": 519700
+          },
+          {
+            "status": "allow",
+            "ns": 577600
+          },
+          {
+            "status": "allow",
+            "ns": 555200
+          },
+          {
+            "status": "allow",
+            "ns": 571600
+          },
+          {
+            "status": "allow",
+            "ns": 737200
+          },
+          {
+            "status": "allow",
+            "ns": 589000
+          },
+          {
+            "status": "allow",
+            "ns": 520000
+          },
+          {
+            "status": "allow",
+            "ns": 554500
+          },
+          {
+            "status": "allow",
+            "ns": 677200
+          },
+          {
+            "status": "allow",
+            "ns": 732500
+          },
+          {
+            "status": "allow",
+            "ns": 611000
+          },
+          {
+            "status": "allow",
+            "ns": 603600
+          },
+          {
+            "status": "allow",
+            "ns": 658200
+          },
+          {
+            "status": "allow",
+            "ns": 623900
+          },
+          {
+            "status": "allow",
+            "ns": 565900
+          },
+          {
+            "status": "allow",
+            "ns": 596400
+          },
+          {
+            "status": "allow",
+            "ns": 624600
+          },
+          {
+            "status": "allow",
+            "ns": 581800
+          },
+          {
+            "status": "allow",
+            "ns": 573400
+          },
+          {
+            "status": "allow",
+            "ns": 785600
+          },
+          {
+            "status": "allow",
+            "ns": 573500
+          },
+          {
+            "status": "allow",
+            "ns": 646100
+          },
+          {
+            "status": "allow",
+            "ns": 680300
+          },
+          {
+            "status": "allow",
+            "ns": 595600
+          },
+          {
+            "status": "allow",
+            "ns": 550600
+          },
+          {
+            "status": "allow",
+            "ns": 509000
+          },
+          {
+            "status": "allow",
+            "ns": 582400
+          },
+          {
+            "status": "allow",
+            "ns": 559900
+          },
+          {
+            "status": "allow",
+            "ns": 579900
+          },
+          {
+            "status": "allow",
+            "ns": 579300
+          },
+          {
+            "status": "allow",
+            "ns": 541200
+          },
+          {
+            "status": "allow",
+            "ns": 665900
+          },
+          {
+            "status": "allow",
+            "ns": 598100
+          },
+          {
+            "status": "allow",
+            "ns": 614900
+          },
+          {
+            "status": "allow",
+            "ns": 878200
+          },
+          {
+            "status": "allow",
+            "ns": 630400
+          },
+          {
+            "status": "allow",
+            "ns": 769000
+          },
+          {
+            "status": "allow",
+            "ns": 599500
+          },
+          {
+            "status": "allow",
+            "ns": 630800
+          },
+          {
+            "status": "allow",
+            "ns": 614100
+          },
+          {
+            "status": "allow",
+            "ns": 601300
+          },
+          {
+            "status": "allow",
+            "ns": 639300
+          },
+          {
+            "status": "allow",
+            "ns": 607100
+          },
+          {
+            "status": "allow",
+            "ns": 604500
+          },
+          {
+            "status": "allow",
+            "ns": 590800
+          },
+          {
+            "status": "allow",
+            "ns": 583700
+          },
+          {
+            "status": "allow",
+            "ns": 892200
+          },
+          {
+            "status": "allow",
+            "ns": 623800
+          },
+          {
+            "status": "allow",
+            "ns": 582700
+          },
+          {
+            "status": "allow",
+            "ns": 558200
+          },
+          {
+            "status": "allow",
+            "ns": 574600
+          },
+          {
+            "status": "allow",
+            "ns": 578800
+          },
+          {
+            "status": "allow",
+            "ns": 557300
+          },
+          {
+            "status": "allow",
+            "ns": 616200
+          },
+          {
+            "status": "allow",
+            "ns": 577700
+          },
+          {
+            "status": "allow",
+            "ns": 604300
+          },
+          {
+            "status": "allow",
+            "ns": 633900
+          },
+          {
+            "status": "allow",
+            "ns": 605100
+          },
+          {
+            "status": "allow",
+            "ns": 625400
+          },
+          {
+            "status": "allow",
+            "ns": 761100
+          },
+          {
+            "status": "allow",
+            "ns": 630200
+          },
+          {
+            "status": "allow",
+            "ns": 623200
+          },
+          {
+            "status": "allow",
+            "ns": 636400
+          },
+          {
+            "status": "allow",
+            "ns": 600300
+          },
+          {
+            "status": "allow",
+            "ns": 581400
+          },
+          {
+            "status": "allow",
+            "ns": 575900
+          },
+          {
+            "status": "allow",
+            "ns": 579200
+          },
+          {
+            "status": "allow",
+            "ns": 584600
+          },
+          {
+            "status": "allow",
+            "ns": 598400
+          },
+          {
+            "status": "allow",
+            "ns": 609300
+          },
+          {
+            "status": "allow",
+            "ns": 577500
+          },
+          {
+            "status": "allow",
+            "ns": 1769200
+          },
+          {
+            "status": "allow",
+            "ns": 607600
+          },
+          {
+            "status": "allow",
+            "ns": 645700
+          },
+          {
+            "status": "allow",
+            "ns": 572200
+          },
+          {
+            "status": "allow",
+            "ns": 578100
+          },
+          {
+            "status": "allow",
+            "ns": 612300
+          },
+          {
+            "status": "allow",
+            "ns": 635200
+          },
+          {
+            "status": "allow",
+            "ns": 605600
+          },
+          {
+            "status": "allow",
+            "ns": 635100
+          },
+          {
+            "status": "allow",
+            "ns": 640900
+          },
+          {
+            "status": "allow",
+            "ns": 605100
+          },
+          {
+            "status": "allow",
+            "ns": 689900
+          },
+          {
+            "status": "allow",
+            "ns": 688900
+          },
+          {
+            "status": "allow",
+            "ns": 648600
+          },
+          {
+            "status": "allow",
+            "ns": 600300
+          },
+          {
+            "status": "allow",
+            "ns": 577900
+          },
+          {
+            "status": "allow",
+            "ns": 570100
+          },
+          {
+            "status": "allow",
+            "ns": 549400
+          },
+          {
+            "status": "allow",
+            "ns": 536300
+          },
+          {
+            "status": "allow",
+            "ns": 604700
+          },
+          {
+            "status": "allow",
+            "ns": 598400
+          },
+          {
+            "status": "allow",
+            "ns": 587300
+          },
+          {
+            "status": "allow",
+            "ns": 586800
+          },
+          {
+            "status": "allow",
+            "ns": 609100
+          },
+          {
+            "status": "allow",
+            "ns": 764900
+          },
+          {
+            "status": "allow",
+            "ns": 658000
+          }
+        ]
+      },
+      "retry": {
+        "passed": 0,
+        "latency_us": {
+          "p50": 623.4,
+          "p95": 795.2,
+          "p99": 934.8
+        },
+        "samples": [
+          {
+            "status": "allow",
+            "ns": 722100
+          },
+          {
+            "status": "allow",
+            "ns": 658800
+          },
+          {
+            "status": "allow",
+            "ns": 609100
+          },
+          {
+            "status": "allow",
+            "ns": 666000
+          },
+          {
+            "status": "allow",
+            "ns": 595300
+          },
+          {
+            "status": "allow",
+            "ns": 574700
+          },
+          {
+            "status": "allow",
+            "ns": 628600
+          },
+          {
+            "status": "allow",
+            "ns": 594700
+          },
+          {
+            "status": "allow",
+            "ns": 590200
+          },
+          {
+            "status": "allow",
+            "ns": 581500
+          },
+          {
+            "status": "allow",
+            "ns": 610900
+          },
+          {
+            "status": "allow",
+            "ns": 782400
+          },
+          {
+            "status": "allow",
+            "ns": 618300
+          },
+          {
+            "status": "allow",
+            "ns": 905700
+          },
+          {
+            "status": "allow",
+            "ns": 617600
+          },
+          {
+            "status": "allow",
+            "ns": 631000
+          },
+          {
+            "status": "allow",
+            "ns": 605100
+          },
+          {
+            "status": "allow",
+            "ns": 585800
+          },
+          {
+            "status": "allow",
+            "ns": 612600
+          },
+          {
+            "status": "allow",
+            "ns": 638000
+          },
+          {
+            "status": "allow",
+            "ns": 601700
+          },
+          {
+            "status": "allow",
+            "ns": 605200
+          },
+          {
+            "status": "allow",
+            "ns": 553300
+          },
+          {
+            "status": "allow",
+            "ns": 666800
+          },
+          {
+            "status": "allow",
+            "ns": 610000
+          },
+          {
+            "status": "allow",
+            "ns": 654700
+          },
+          {
+            "status": "allow",
+            "ns": 613100
+          },
+          {
+            "status": "allow",
+            "ns": 569400
+          },
+          {
+            "status": "allow",
+            "ns": 603100
+          },
+          {
+            "status": "allow",
+            "ns": 565700
+          },
+          {
+            "status": "allow",
+            "ns": 795200
+          },
+          {
+            "status": "allow",
+            "ns": 667400
+          },
+          {
+            "status": "allow",
+            "ns": 630600
+          },
+          {
+            "status": "allow",
+            "ns": 602300
+          },
+          {
+            "status": "allow",
+            "ns": 658600
+          },
+          {
+            "status": "allow",
+            "ns": 600200
+          },
+          {
+            "status": "allow",
+            "ns": 693200
+          },
+          {
+            "status": "allow",
+            "ns": 742200
+          },
+          {
+            "status": "allow",
+            "ns": 643500
+          },
+          {
+            "status": "allow",
+            "ns": 631300
+          },
+          {
+            "status": "allow",
+            "ns": 675000
+          },
+          {
+            "status": "allow",
+            "ns": 634600
+          },
+          {
+            "status": "allow",
+            "ns": 648200
+          },
+          {
+            "status": "allow",
+            "ns": 612700
+          },
+          {
+            "status": "allow",
+            "ns": 633900
+          },
+          {
+            "status": "allow",
+            "ns": 650300
+          },
+          {
+            "status": "allow",
+            "ns": 623400
+          },
+          {
+            "status": "allow",
+            "ns": 593200
+          },
+          {
+            "status": "allow",
+            "ns": 808100
+          },
+          {
+            "status": "allow",
+            "ns": 645200
+          },
+          {
+            "status": "allow",
+            "ns": 632700
+          },
+          {
+            "status": "allow",
+            "ns": 622800
+          },
+          {
+            "status": "allow",
+            "ns": 577000
+          },
+          {
+            "status": "allow",
+            "ns": 597800
+          },
+          {
+            "status": "allow",
+            "ns": 577300
+          },
+          {
+            "status": "allow",
+            "ns": 654200
+          },
+          {
+            "status": "allow",
+            "ns": 601600
+          },
+          {
+            "status": "allow",
+            "ns": 621400
+          },
+          {
+            "status": "allow",
+            "ns": 626700
+          },
+          {
+            "status": "allow",
+            "ns": 668000
+          },
+          {
+            "status": "allow",
+            "ns": 612100
+          },
+          {
+            "status": "allow",
+            "ns": 675700
+          },
+          {
+            "status": "allow",
+            "ns": 649400
+          },
+          {
+            "status": "allow",
+            "ns": 675700
+          },
+          {
+            "status": "allow",
+            "ns": 879400
+          },
+          {
+            "status": "allow",
+            "ns": 617600
+          },
+          {
+            "status": "allow",
+            "ns": 608700
+          },
+          {
+            "status": "allow",
+            "ns": 716900
+          },
+          {
+            "status": "allow",
+            "ns": 664200
+          },
+          {
+            "status": "allow",
+            "ns": 616600
+          },
+          {
+            "status": "allow",
+            "ns": 934800
+          },
+          {
+            "status": "allow",
+            "ns": 637700
+          },
+          {
+            "status": "allow",
+            "ns": 574100
+          },
+          {
+            "status": "allow",
+            "ns": 620900
+          },
+          {
+            "status": "allow",
+            "ns": 633500
+          },
+          {
+            "status": "allow",
+            "ns": 645100
+          },
+          {
+            "status": "allow",
+            "ns": 651000
+          },
+          {
+            "status": "allow",
+            "ns": 597100
+          },
+          {
+            "status": "allow",
+            "ns": 634900
+          },
+          {
+            "status": "allow",
+            "ns": 675400
+          },
+          {
+            "status": "allow",
+            "ns": 642500
+          },
+          {
+            "status": "allow",
+            "ns": 617000
+          },
+          {
+            "status": "allow",
+            "ns": 625400
+          },
+          {
+            "status": "allow",
+            "ns": 612500
+          },
+          {
+            "status": "allow",
+            "ns": 591000
+          },
+          {
+            "status": "allow",
+            "ns": 620000
+          },
+          {
+            "status": "allow",
+            "ns": 736000
+          },
+          {
+            "status": "allow",
+            "ns": 601900
+          },
+          {
+            "status": "allow",
+            "ns": 601000
+          },
+          {
+            "status": "allow",
+            "ns": 575300
+          },
+          {
+            "status": "allow",
+            "ns": 596000
+          },
+          {
+            "status": "allow",
+            "ns": 611300
+          },
+          {
+            "status": "allow",
+            "ns": 602700
+          },
+          {
+            "status": "allow",
+            "ns": 633000
+          },
+          {
+            "status": "allow",
+            "ns": 632800
+          },
+          {
+            "status": "allow",
+            "ns": 618800
+          },
+          {
+            "status": "allow",
+            "ns": 599400
+          },
+          {
+            "status": "allow",
+            "ns": 651100
+          },
+          {
+            "status": "allow",
+            "ns": 1575600
+          },
+          {
+            "status": "allow",
+            "ns": 640100
+          }
+        ]
+      }
+    }
+  },
+  "final": {
+    "restarts_and_races": {
+      "checker_sha256_lf": "becf4a42cf9324f3dbc8c4ac768d86d2e329a56e7dc0d33b1c547ede2ebe623f",
+      "probe_sha256_lf": "c814d42a65959e730a060a8bb3d176b47fa77cc6148e15efb6aad9370237fb6e",
+      "python": "3.14.2",
+      "os": "Windows",
+      "repeat": 3,
+      "samples": 36,
+      "latency_us": {
+        "p50": 47322.7,
+        "p95": 135504.1,
+        "p99": 139641.0
+      },
+      "groups": {
+        "restart_order": {
+          "passed": 3,
+          "latency_us": {
+            "p50": 4443.6,
+            "p95": 71384.6,
+            "p99": 71384.6
+          },
+          "expected": [
+            "allow",
+            "replay_detected"
+          ],
+          "trials": [
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "replay_detected"
+              ],
+              "samples_ns": [
+                49078200,
+                4235800
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "replay_detected"
+              ],
+              "samples_ns": [
+                42048500,
+                4443600
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "replay_detected"
+              ],
+              "samples_ns": [
+                71384600,
+                3278300
+              ]
+            }
+          ]
+        },
+        "restart_budget": {
+          "passed": 3,
+          "latency_us": {
+            "p50": 4755.3,
+            "p95": 33047.7,
+            "p99": 33047.7
+          },
+          "expected": [
+            "allow",
+            "cumulative_budget_exceeded"
+          ],
+          "trials": [
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "cumulative_budget_exceeded"
+              ],
+              "samples_ns": [
+                27910200,
+                4755300
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "cumulative_budget_exceeded"
+              ],
+              "samples_ns": [
+                33047700,
+                4209700
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "cumulative_budget_exceeded"
+              ],
+              "samples_ns": [
+                31549400,
+                4735300
+              ]
+            }
+          ]
+        },
+        "parallel_order": {
+          "passed": 3,
+          "latency_us": {
+            "p50": 44893.2,
+            "p95": 86447.5,
+            "p99": 86447.5
+          },
+          "expected": [
+            "allow",
+            "replay_detected",
+            "replay_detected",
+            "replay_detected"
+          ],
+          "trials": [
+            {
+              "passed": true,
+              "statuses": [
+                "replay_detected",
+                "replay_detected",
+                "replay_detected",
+                "allow"
+              ],
+              "samples_ns": [
+                40743100,
+                38156200,
+                42958800,
+                36031000
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "replay_detected",
+                "replay_detected",
+                "replay_detected"
+              ],
+              "samples_ns": [
+                69394500,
+                81598000,
+                86447500,
+                76795500
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "replay_detected",
+                "replay_detected",
+                "replay_detected"
+              ],
+              "samples_ns": [
+                40551900,
+                50791100,
+                44893200,
+                57934600
+              ]
+            }
+          ]
+        },
+        "parallel_budget": {
+          "passed": 3,
+          "latency_us": {
+            "p50": 84769.0,
+            "p95": 139641.0,
+            "p99": 139641.0
+          },
+          "expected": [
+            "allow",
+            "allow",
+            "cumulative_budget_exceeded",
+            "cumulative_budget_exceeded"
+          ],
+          "trials": [
+            {
+              "passed": true,
+              "statuses": [
+                "cumulative_budget_exceeded",
+                "allow",
+                "allow",
+                "cumulative_budget_exceeded"
+              ],
+              "samples_ns": [
+                139641000,
+                131655300,
+                45942800,
+                135504100
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "cumulative_budget_exceeded",
+                "allow",
+                "cumulative_budget_exceeded"
+              ],
+              "samples_ns": [
+                96615400,
+                101287800,
+                47322700,
+                98846900
+              ]
+            },
+            {
+              "passed": true,
+              "statuses": [
+                "allow",
+                "allow",
+                "cumulative_budget_exceeded",
+                "cumulative_budget_exceeded"
+              ],
+              "samples_ns": [
+                48199800,
+                80675400,
+                82733100,
+                84769000
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "round_trips": {
+      "checker_sha256_lf": "becf4a42cf9324f3dbc8c4ac768d86d2e329a56e7dc0d33b1c547ede2ebe623f",
+      "first": {
+        "passed": 25,
+        "latency_us": {
+          "p50": 40932.0,
+          "p95": 87026.3,
+          "p99": 106470.4
+        },
+        "samples": [
+          {
+            "status": "allow",
+            "ns": 52041700
+          },
+          {
+            "status": "allow",
+            "ns": 47137200
+          },
+          {
+            "status": "allow",
+            "ns": 58049700
+          },
+          {
+            "status": "allow",
+            "ns": 106470400
+          },
+          {
+            "status": "allow",
+            "ns": 52523400
+          },
+          {
+            "status": "allow",
+            "ns": 55614400
+          },
+          {
+            "status": "allow",
+            "ns": 87026300
+          },
+          {
+            "status": "allow",
+            "ns": 32137400
+          },
+          {
+            "status": "allow",
+            "ns": 29892400
+          },
+          {
+            "status": "allow",
+            "ns": 40932000
+          },
+          {
+            "status": "allow",
+            "ns": 54767100
+          },
+          {
+            "status": "allow",
+            "ns": 45427200
+          },
+          {
+            "status": "allow",
+            "ns": 38333300
+          },
+          {
+            "status": "allow",
+            "ns": 24817200
+          },
+          {
+            "status": "allow",
+            "ns": 59923400
+          },
+          {
+            "status": "allow",
+            "ns": 37412100
+          },
+          {
+            "status": "allow",
+            "ns": 31059100
+          },
+          {
+            "status": "allow",
+            "ns": 51170800
+          },
+          {
+            "status": "allow",
+            "ns": 31159300
+          },
+          {
+            "status": "allow",
+            "ns": 37530500
+          },
+          {
+            "status": "allow",
+            "ns": 67175000
+          },
+          {
+            "status": "allow",
+            "ns": 36059300
+          },
+          {
+            "status": "allow",
+            "ns": 37761200
+          },
+          {
+            "status": "allow",
+            "ns": 33565000
+          },
+          {
+            "status": "allow",
+            "ns": 39701300
+          }
+        ]
+      },
+      "new": {
+        "passed": 100,
+        "latency_us": {
+          "p50": 24781.9,
+          "p95": 73774.8,
+          "p99": 118641.2
+        },
+        "samples": [
+          {
+            "status": "allow",
+            "ns": 27427200
+          },
+          {
+            "status": "allow",
+            "ns": 24102000
+          },
+          {
+            "status": "allow",
+            "ns": 16138000
+          },
+          {
+            "status": "allow",
+            "ns": 15350300
+          },
+          {
+            "status": "allow",
+            "ns": 17116200
+          },
+          {
+            "status": "allow",
+            "ns": 17301100
+          },
+          {
+            "status": "allow",
+            "ns": 26998400
+          },
+          {
+            "status": "allow",
+            "ns": 25900900
+          },
+          {
+            "status": "allow",
+            "ns": 33271200
+          },
+          {
+            "status": "allow",
+            "ns": 45841800
+          },
+          {
+            "status": "allow",
+            "ns": 42630200
+          },
+          {
+            "status": "allow",
+            "ns": 26223400
+          },
+          {
+            "status": "allow",
+            "ns": 16705100
+          },
+          {
+            "status": "allow",
+            "ns": 17714800
+          },
+          {
+            "status": "allow",
+            "ns": 23843900
+          },
+          {
+            "status": "allow",
+            "ns": 16386700
+          },
+          {
+            "status": "allow",
+            "ns": 17576600
+          },
+          {
+            "status": "allow",
+            "ns": 17852500
+          },
+          {
+            "status": "allow",
+            "ns": 19716900
+          },
+          {
+            "status": "allow",
+            "ns": 25260700
+          },
+          {
+            "status": "allow",
+            "ns": 43150300
+          },
+          {
+            "status": "allow",
+            "ns": 19384600
+          },
+          {
+            "status": "allow",
+            "ns": 20522900
+          },
+          {
+            "status": "allow",
+            "ns": 22128900
+          },
+          {
+            "status": "allow",
+            "ns": 18239400
+          },
+          {
+            "status": "allow",
+            "ns": 14715600
+          },
+          {
+            "status": "allow",
+            "ns": 18154000
+          },
+          {
+            "status": "allow",
+            "ns": 15789400
+          },
+          {
+            "status": "allow",
+            "ns": 118641200
+          },
+          {
+            "status": "allow",
+            "ns": 120619400
+          },
+          {
+            "status": "allow",
+            "ns": 34623200
+          },
+          {
+            "status": "allow",
+            "ns": 22894000
+          },
+          {
+            "status": "allow",
+            "ns": 16518200
+          },
+          {
+            "status": "allow",
+            "ns": 26542500
+          },
+          {
+            "status": "allow",
+            "ns": 27664000
+          },
+          {
+            "status": "allow",
+            "ns": 19105100
+          },
+          {
+            "status": "allow",
+            "ns": 26649900
+          },
+          {
+            "status": "allow",
+            "ns": 17299800
+          },
+          {
+            "status": "allow",
+            "ns": 33678600
+          },
+          {
+            "status": "allow",
+            "ns": 35492900
+          },
+          {
+            "status": "allow",
+            "ns": 44963600
+          },
+          {
+            "status": "allow",
+            "ns": 17486400
+          },
+          {
+            "status": "allow",
+            "ns": 41455900
+          },
+          {
+            "status": "allow",
+            "ns": 88678500
+          },
+          {
+            "status": "allow",
+            "ns": 27900100
+          },
+          {
+            "status": "allow",
+            "ns": 27806000
+          },
+          {
+            "status": "allow",
+            "ns": 31929500
+          },
+          {
+            "status": "allow",
+            "ns": 20356200
+          },
+          {
+            "status": "allow",
+            "ns": 15071900
+          },
+          {
+            "status": "allow",
+            "ns": 14453400
+          },
+          {
+            "status": "allow",
+            "ns": 15647500
+          },
+          {
+            "status": "allow",
+            "ns": 15403600
+          },
+          {
+            "status": "allow",
+            "ns": 22464800
+          },
+          {
+            "status": "allow",
+            "ns": 18096900
+          },
+          {
+            "status": "allow",
+            "ns": 14777600
+          },
+          {
+            "status": "allow",
+            "ns": 24517600
+          },
+          {
+            "status": "allow",
+            "ns": 33306100
+          },
+          {
+            "status": "allow",
+            "ns": 46688500
+          },
+          {
+            "status": "allow",
+            "ns": 81603000
+          },
+          {
+            "status": "allow",
+            "ns": 24781900
+          },
+          {
+            "status": "allow",
+            "ns": 36769700
+          },
+          {
+            "status": "allow",
+            "ns": 52957900
+          },
+          {
+            "status": "allow",
+            "ns": 87299300
+          },
+          {
+            "status": "allow",
+            "ns": 18044700
+          },
+          {
+            "status": "allow",
+            "ns": 12670300
+          },
+          {
+            "status": "allow",
+            "ns": 20442200
+          },
+          {
+            "status": "allow",
+            "ns": 15130300
+          },
+          {
+            "status": "allow",
+            "ns": 18244700
+          },
+          {
+            "status": "allow",
+            "ns": 16199200
+          },
+          {
+            "status": "allow",
+            "ns": 18819800
+          },
+          {
+            "status": "allow",
+            "ns": 26441900
+          },
+          {
+            "status": "allow",
+            "ns": 26400500
+          },
+          {
+            "status": "allow",
+            "ns": 33239600
+          },
+          {
+            "status": "allow",
+            "ns": 39161600
+          },
+          {
+            "status": "allow",
+            "ns": 73774800
+          },
+          {
+            "status": "allow",
+            "ns": 24253200
+          },
+          {
+            "status": "allow",
+            "ns": 32672500
+          },
+          {
+            "status": "allow",
+            "ns": 42485700
+          },
+          {
+            "status": "allow",
+            "ns": 71053300
+          },
+          {
+            "status": "allow",
+            "ns": 57767400
+          },
+          {
+            "status": "allow",
+            "ns": 39502000
+          },
+          {
+            "status": "allow",
+            "ns": 38528600
+          },
+          {
+            "status": "allow",
+            "ns": 46279800
+          },
+          {
+            "status": "allow",
+            "ns": 37858100
+          },
+          {
+            "status": "allow",
+            "ns": 49007800
+          },
+          {
+            "status": "allow",
+            "ns": 44558700
+          },
+          {
+            "status": "allow",
+            "ns": 48067100
+          },
+          {
+            "status": "allow",
+            "ns": 37349500
+          },
+          {
+            "status": "allow",
+            "ns": 42008400
+          },
+          {
+            "status": "allow",
+            "ns": 20610500
+          },
+          {
+            "status": "allow",
+            "ns": 27700100
+          },
+          {
+            "status": "allow",
+            "ns": 24578700
+          },
+          {
+            "status": "allow",
+            "ns": 22410200
+          },
+          {
+            "status": "allow",
+            "ns": 25154200
+          },
+          {
+            "status": "allow",
+            "ns": 19574400
+          },
+          {
+            "status": "allow",
+            "ns": 18544000
+          },
+          {
+            "status": "allow",
+            "ns": 25996100
+          },
+          {
+            "status": "allow",
+            "ns": 22138200
+          },
+          {
+            "status": "allow",
+            "ns": 23450000
+          },
+          {
+            "status": "allow",
+            "ns": 24006300
+          }
+        ]
+      },
+      "retry": {
+        "passed": 100,
+        "latency_us": {
+          "p50": 1627.7,
+          "p95": 2211.2,
+          "p99": 2379.2
+        },
+        "samples": [
+          {
+            "status": "replay_detected",
+            "ns": 1966300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2029700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2097700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1981200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1881100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1612100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1628600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1421400
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1431900
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1627700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1531500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1754800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1940700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1659800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1984700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1760000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2041800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1757800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1970100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1878600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1513800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1699200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2186500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1806400
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1817500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1753000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1551200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2211200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1862100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2692500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1566800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2028500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2173000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1844800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1752100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1733500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1902500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2331700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1771600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1574400
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1918800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1646800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1449100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2261100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2123800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1883400
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2115000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1334700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1274600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1342100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1418600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1510800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1532700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1542200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1531700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1301500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1508000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2379200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1273500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1990400
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1597500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1281200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2161300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1641600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1304300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1153900
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1668000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1297500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1431300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1674600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1165300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1387600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1553100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1288000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1590100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1175100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1423300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1306000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1241600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1240600
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1465800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1520100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 2273100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1596700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1424500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1261800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1779000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1652200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1734500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1333000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1198900
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1243300
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1630200
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1113500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1581500
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1290000
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1639800
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1183100
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1235700
+          },
+          {
+            "status": "replay_detected",
+            "ns": 1747000
+          }
+        ]
+      }
+    }
+  }
+}

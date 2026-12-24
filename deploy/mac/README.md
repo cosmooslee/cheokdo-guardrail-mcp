@@ -1,8 +1,10 @@
 # Nomos local MCP on a Mac
 
 The per-user installer activates the repository's standard `mcp_server.py`
-over stdio. It exposes only `nomos_verify_action`. It never configures a
-database, enables payments or dispatches, starts a listener, or installs
+over stdio. It exposes only `cheokdo_verify_action`. The checker keeps
+payment reservations in `~/.cheokdo/guardrail.db` across clients and
+updates. Smoke tests use a separate temporary database. The installer
+never executes payments or dispatches, starts a listener, or installs
 a GitHub Actions runner on the Mac. The optional Rust library is tested
 separately on an Apple Silicon GitHub runner.
 
@@ -32,6 +34,24 @@ without reformatting and makes private backups.
 Conflicting entries, links and malformed JSON stop installation. Backups
 can contain sensitive settings. Do not copy them into this repository.
 No administrator access is needed.
+
+## Upgrading an existing installer
+
+The installed updater and the checker are separate files. Older updaters
+probe synthetic payments with a stripped environment. This version refuses
+stateful requests when neither a home directory nor a database is configured,
+so a legacy probe can leave the previous checker active. Before switching,
+quit clients, suspend the login job, back up the updater, compare it with
+`deploy/mac/local_mcp.py` from the reviewed checkout and replace the updater
+only after reviewing the differences. Keep the existing private permissions.
+Reload the job, run `update` and then `status` as below. Confirm the active
+commit. Installation refuses to overwrite a different updater automatically.
+
+The isolated checker needs an absolute `HOME` or an explicit absolute
+`CHEOKDO_STATE_DB` for reservations. Leave `CHEOKDO_LEDGER_PATH` unset
+in this single-file installation. When rolling back to an older checker,
+pause financial use until all writers agree on the same budget and order
+history. See [state and recovery](../../docs/SECURITY_LIMITS.md).
 
 ## Updates and rollback
 

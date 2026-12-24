@@ -1,5 +1,9 @@
 # SECURITY_LIMITS.md — Honest Scope of Cheokdo v2.4.3
 
+> This document records policy v2.4.3. For the current v1 stdio checker, read
+> [security limits and recovery](docs/SECURITY_LIMITS.md). Policy v2.5.0 uses
+> a shared local SQLite budget across restarts and separate clients.
+
 This document states plainly what `cheokdo-guardrail-mcp` **does** deterministically
 guarantee and what it **cannot** guarantee today, with measured evidence from the
 adversarial suite in `benchmarks/guardrail_200.py` (full failure list in
