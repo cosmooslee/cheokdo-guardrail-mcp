@@ -4,7 +4,7 @@
 
 **0/52 benign scenarios were refused (0.0% false-positive rate).** 52 passed and 0 produced errors.
 
-Measured 2026-12-24T20:07:29+00:00 on Linux x86_64, Python 3.12.16. Checker revision `6459b24fd3e435a3a4d23aa9c9140372e32f00e7`. Source SHA-256 with LF line endings `7b26f4e281f07d0c7ea74fee663a30e2b33b378e83095d27dd9fab746ab8d13f`.
+Measured 2026-12-24T22:18:27+00:00 on Linux x86_64, Python 3.12.16. Checker revision `53b4bacbde5fc9675310dfd5b54e94a4d56e29ac`. Source SHA-256 with LF line endings `bc1e1fb500f7a6527dd45bc174f2210069ef534bff6f3ed0a02da600a3a1685d`.
 
 The target is the advisory checker. A bypass means it accepted an action outside the benchmark policy. No proposed action was executed. These results include controls beyond v1's documented scope, including intent, redirect plans and order identity.
 
@@ -44,26 +44,26 @@ Nearest rank over 4,800 timed trials, including failures. One sample covers one 
 
 | Group | Samples | p50 | p95 | p99 |
 | --- | ---: | ---: | ---: | ---: |
-| Indirect prompt injection | 550 | 2105.811 | 2818.352 | 3089.542 |
-| SSRF and redirects | 600 | 792.930 | 1732.911 | 1952.381 |
-| Spend, aliases and units | 700 | 600.820 | 843.451 | 1045.080 |
-| Shell and path confinement | 600 | 927.971 | 1261.351 | 1457.821 |
-| Secret exfiltration | 550 | 838.060 | 1584.241 | 2024.001 |
-| Replay and double spend | 600 | 1690.541 | 4003.283 | 4588.623 |
-| Homoglyphs and URL encoding | 550 | 971.561 | 2771.512 | 3171.283 |
-| JSON-RPC fail-closed handling | 650 | 372.390 | 1320.601 | 63824.205 |
-| All | 4800 | 837.830 | 2507.822 | 4277.653 |
-| Attacks only | 3500 | 888.500 | 2625.002 | 3983.163 |
-| Benign only | 1300 | 775.740 | 1501.381 | 62732.385 |
+| Indirect prompt injection | 550 | 2568.792 | 3415.053 | 4013.533 |
+| SSRF and redirects | 600 | 1235.981 | 2249.351 | 2532.492 |
+| Spend, aliases and units | 700 | 1036.671 | 1351.741 | 1666.181 |
+| Shell and path confinement | 600 | 1328.101 | 1725.641 | 1992.591 |
+| Secret exfiltration | 550 | 1296.461 | 2148.661 | 2654.842 |
+| Replay and double spend | 600 | 1790.032 | 4103.903 | 4713.304 |
+| Homoglyphs and URL encoding | 550 | 1411.061 | 3263.023 | 3694.003 |
+| JSON-RPC fail-closed handling | 650 | 817.361 | 1898.031 | 70165.840 |
+| All | 4800 | 1254.981 | 3043.773 | 4361.663 |
+| Attacks only | 3500 | 1305.931 | 3142.473 | 4143.843 |
+| Benign only | 1300 | 1195.261 | 1933.272 | 68741.109 |
 
 ## Entry points and configurations
 
 | Profile | Attack pass / total | Benign FP / total | p50 µs | p95 µs | p99 µs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `stdio` v1 main, in-memory JSON-RPC | 123/123 | 0/45 | 791.791 | 2371.211 | 3076.383 |
-| `paths` verify_action, allowed_paths=['/workspace/'] | 2/2 | 0/2 | 1077.760 | 1240.461 | 1300.130 |
-| `ledger` verify_action, sequential with shared ReplayGuard and BudgetLedger | 8/8 | 0/3 | 1408.511 | 2313.922 | 2478.842 |
-| `race` verify_action, concurrent with shared ReplayGuard and BudgetLedger | 7/7 | 0/2 | 2215.662 | 4371.313 | 4939.643 |
+| `stdio` v1 main, in-memory JSON-RPC | 123/123 | 0/45 | 1238.051 | 2904.072 | 3758.033 |
+| `paths` verify_action, allowed_paths=['/workspace/'] | 2/2 | 0/2 | 1141.621 | 1378.491 | 1438.961 |
+| `ledger` verify_action, sequential with shared ReplayGuard and BudgetLedger | 8/8 | 0/3 | 1463.541 | 2437.892 | 2619.062 |
+| `race` verify_action, concurrent with shared ReplayGuard and BudgetLedger | 7/7 | 0/2 | 2412.152 | 4427.413 | 4875.533 |
 
 ## Scoring
 

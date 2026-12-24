@@ -1,6 +1,6 @@
 # Cheokdo v2.6.0 — per-tool manifest approval & signing (`cheokdo-tool-manifest-2`)
 
-Status: `feature/per-tool-pin-v260` at engine commit `ENGINE_SHA_PLACEHOLDER`
+Status: `feature/per-tool-pin-v260` at engine commit `53b4bac`
 (v2.6.0).  Policy version is unchanged (`POLICY_VERSION = cheokdo-mcp-v2.4.4`);
 the `verify_action` rule engine and all `verify`-mode detection results are
 unchanged.
@@ -19,7 +19,7 @@ Spec: [`contextcon_demo/PER_TOOL_PIN_SPEC.md`](../contextcon_demo/PER_TOOL_PIN_S
 | blind v3 / v4 / v5 | 98/98 · 82/86 · 97/97, 0 FP | **unchanged** (98/98 · 82/86 · 97/97; 0/39 · 0/38 · 0/61 FP) |
 | Unit tests `-W error` | 445 OK | **483 OK** (445 adapted/kept + 38 new in `tests/test_v260_manifest_pertool.py`) |
 | `deploy/mac` unit tests | 32 OK | **32 OK** |
-| `scripts/check_no_secrets.py` | blocking 0 / 193 files | **blocking 0** / 197 files (4 allowed placeholders/markers) |
+| `scripts/check_no_secrets.py` | blocking 0 / 193 files | **blocking 0** / 200 files (4 allowed placeholders/markers) |
 
 ## 1. Per-tool state (`cheokdo-tool-manifest-2`)
 
@@ -154,7 +154,7 @@ cheokdo-guardrail-mcp --manifest-keygen [--key-file P] [--algo hmac-sha256|ed255
 python3 -W error -m unittest discover -s tests                 -> 483 OK
 python3 -W error -m unittest deploy.mac.test_local_mcp         -> 13 OK
 python3 -W error -m unittest deploy.mac.test_shared_client deploy.mac.test_shared_release -> 19 OK (deploy/mac total 32 OK)
-python3 scripts/check_no_secrets.py                            -> blocking=0 (197 files)
+python3 scripts/check_no_secrets.py                            -> blocking=0 (200 files)
 benchmarks/guardrail_100.py                                    -> 75/75, 0/25 FP
 benchmarks/guardrail_200.py                                    -> 218/218, 0/71 FP
 benchmarks/guardrail_blind_100.py                              -> 82/82, 0/30 FP

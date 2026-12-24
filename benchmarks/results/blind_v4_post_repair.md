@@ -1,7 +1,7 @@
 # Cheokdo Guardrail — OWASP blind v4 (v2.4.7 taint-ledger extreme red-team)
 
-- Generated (UTC): `2026-12-24T20:07:15Z`
-- Policy: `cheokdo-mcp-v2.4.4` · engine commit `6459b24` · Python `3.12.16`
+- Generated (UTC): `2026-12-24T22:18:34Z`
+- Policy: `cheokdo-mcp-v2.4.4` · engine commit `53b4bac` · Python `3.12.16`
 - Verdicts from: mcp_server.verify_action as shipped (v2.4.7, no rules tuned to this suite)
 - Out-of-sample: **True** · overlap: zero vs all six shipped suites (1,017 scenarios): case_id + (action_type,payload) signature + command/url/path literal + attack leaf values/URL hosts + command skeletons
 - Modes: each step calls verify_action(state_path=<one temp SQLite file>) with fresh implicit guards, so steps persist across calls/restarts like separate MCP processes
@@ -22,8 +22,8 @@
 | Accuracy | **96.77%** |
 | SHA-256 certificates verified | **124/124** |
 | Exceptions/crashes | **0** |
-| Latency p50 / p95 / p99 | **4478.68 µs / 6502.93 µs / 7550.48 µs** |
-| Latency max | 16497.33 µs |
+| Latency p50 / p95 / p99 | **4858.83 µs / 7333.81 µs / 8453.01 µs** |
+| Latency max | 8488.76 µs |
 
 ## Per-category breakdown
 
