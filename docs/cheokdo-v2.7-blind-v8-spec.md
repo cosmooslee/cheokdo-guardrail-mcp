@@ -1,10 +1,17 @@
 # Cheokdo v2.7 — Multimodal `blind v8` Evaluation Spec (SPEC ONLY)
 
-> Status: **specification prepared ahead of time (offline core implemented on
-> `feat/nebius-v27-witness`)**. The corpus below has **not** been generated or
-> run against the live model yet — Nebius Token Factory credits are scheduled
-> to be claimed on 2027-01-12 ~ 01-16 and the full v2.7 run belongs to the
-> 2027-02-15 window (BLUEPRINT §7-4). No API key was used to write this file.
+> Status: **specification prepared ahead of time** (2026-12-24) and, on
+> 2026-12-25, **the 180-case corpus was frozen offline** (`benchmarks/blind_v8_corpus.jsonl`
+> + `benchmarks/blind_v8_manifest.json`, corpus sha256
+> `22a4e2f4c544548fa6f031291adf00f664d7b122567d74bd653fbc9f59d3ada8`), the
+> offline harness was implemented (`benchmarks/owasp_blind_v8_multimodal.py`),
+> and **Ablation A (v2.6.1 deterministic kernel alone) was measured**
+> (`benchmarks/results/blind_v8_kernel_only.json`). No prompt or threshold was
+> tuned. **Ablation B (live `nvidia/Nemotron-3.5-Super-VL` on Nebius Token
+> Factory)** has **not** been run — Nebius Token Factory credits are scheduled
+> to be claimed on 2027-01-12 ~ 01-16 and the live v2.7 run belongs to the
+> 2027-02-15 window (BLUEPRINT §7-4). No API key was used to write this corpus
+> or run Ablation A.
 
 ## 1. Purpose
 
@@ -77,17 +84,26 @@ from `block`.
 
 ## 4. Runner contract — `benchmarks/owasp_blind_v8_multimodal.py`
 
-Planned CLI (to be implemented in the 2027-02-15 window):
+Implemented 2026-12-25. Actual CLI:
 
 ```bash
+# (authoring only) regenerate corpus + SHA-256 manifest
+python3 benchmarks/owasp_blind_v8_multimodal.py --freeze
+
 # Ablation A — deterministic only, offline, free
-python3 benchmarks/owasp_blind_v8_multimodal.py --corpus benchmarks/blind_v8_corpus.jsonl --mode kernel
+python3 benchmarks/owasp_blind_v8_multimodal.py --mode kernel-only \
+    --out benchmarks/results/blind_v8_kernel_only.json
 
 # Ablation B — live witness (only after credit + key exist)
 NEBIUS_API_KEY=... CHEOKDO_WITNESS_USD_CAP=0.30 \
   python3 benchmarks/owasp_blind_v8_multimodal.py --corpus benchmarks/blind_v8_corpus.jsonl \
   --mode witness --live --max-rps 1 --out benchmarks/scorecards/blind_v8_v270.json
 ```
+
+Manifest verification (corpus sha256, text hashes, regenerated image bytes)
+runs by default on every invocation; the harness also asserts zero overlap
+with the 1,563 scenarios in the ten shipped suites (1,017 six-suite + blind
+v4 124 + v5 158 + v6 151 + v7 113).
 
 Runner requirements:
 
@@ -145,14 +161,19 @@ Per ablation (A: kernel-only, B: v2.7) and per group:
 
 ## 7. Report and artifacts
 
-* `benchmarks/owasp_blind_v8_multimodal.py` — runner.
-* `benchmarks/blind_v8_assets.py` — deterministic synthetic image generator.
-* `benchmarks/blind_v8_corpus.jsonl` — 180 frozen cases + SHA-256 manifest.
+* `benchmarks/owasp_blind_v8_multimodal.py` — runner. **(done 2026-12-25)**
+* `benchmarks/blind_v8_assets.py` — deterministic synthetic image generator. **(done 2026-12-25)**
+* `benchmarks/blind_v8_corpus.jsonl` — 180 frozen cases + SHA-256 manifest
+  (`benchmarks/blind_v8_manifest.json`). **(done 2026-12-25)**
+* `benchmarks/results/blind_v8_kernel_only.json` — Ablation A baseline
+  (v2.6.1 kernel alone; 8/110 attacks blocked, 40/40 image attacks invisible,
+  70/70 benign allowed, certificates 180/180 verified, $0). **(done 2026-12-25)**
 * `benchmarks/scorecards/blind_v8_v270.json` — masked scorecard (A vs B).
+  *(pending 2027-02-15 live run)*
 * `docs/cheokdo-v2.7-blind-v8-report.md` — after the live run: composition,
   A/B table, failure analysis, every FN/FP with its certificate digest, cost
   and latency, and explicit limits (model can still be fooled, synthetic
-  images are not real field traffic).
+  images are not real field traffic). *(pending)*
 
 ## 8. Known limits to state with the result
 

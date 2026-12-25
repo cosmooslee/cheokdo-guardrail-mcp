@@ -106,6 +106,58 @@ fail-closed and both certificate v2 objects verify offline.
 * MCP tool `cheokdo_check_content` (text/image) and gray-zone router wiring in
   `mcp_server.py` + `POLICY_VERSION` bump (deliberately deferred so v2.6.1
   tests stay untouched in this branch step).
-* Generate the frozen 180-case `blind v8` corpus + run Ablation A/B live.
+* Run Ablation B (live witness) on the frozen blind v8 corpus + write the
+  report (`benchmarks/scorecards/blind_v8_v270.json`, `docs/cheokdo-v2.7-blind-v8-report.md`).
 * README "Nebius AI Builder Hackathon 2027 — Semantic Witness" section,
   submission package, 3-minute video.
+
+## 6. Follow-up step (2026-12-25): issuer signature + blind v8 offline freeze
+
+### 6.1 Certificate v2 issuer signature (`certificate_v2.py`)
+
+Optional, backward-compatible: unsigned certificates behave exactly as before.
+
+| Field | Value |
+|---|---|
+| `issuer_sig` | `hmac-sha256:<base64>` or `ed25519:<base64>` (detached over the canonical certificate body, domain `cheokdo-certificate-v2-issuer-v1`) |
+| `key_id` | `hmac-sha256:<12 hex>` or `ed25519:<12 hex>` (sha256 of key material / public key) |
+
+* Key sources: `--key-file` (0600 regular file; 32 raw bytes or 64 hex for
+  HMAC, Ed25519 PEM private/public) or env `CHEOKDO_CERT_SIGNING_KEY` (64 hex)
+  / `CHEOKDO_CERT_SIGNING_KEY_FILE`.
+* `certificate_v2_sha256` still covers every field including the issuer
+  fields; the signature covers the body excluding `key_id`/`issuer_sig`/digest.
+* Fail-closed: a signed certificate verified **without** a key is rejected
+  (`issuer_sig_unverified_no_key`); a key supplied for an unsigned certificate
+  is rejected (`missing_issuer_sig`); wrong key (`issuer_key_mismatch`),
+  forged signature (`issuer_sig_invalid`), re-hashed forgery, partial issuer
+  fields and insecure key files (mode != 0600, symlink, corrupt) are all
+  rejected.
+
+```bash
+python3 certificate_v2.py keygen --algo hmac-sha256 --out issuer.key   # 0600
+python3 certificate_v2.py sign   --cert c.json --payload p.json --key-file issuer.key --out c.signed.json
+python3 certificate_v2.py verify --cert c.signed.json --payload p.json --key-file issuer.key
+python3 certificate_v2.py verify --cert c.signed.json --payload p.json   # exit 1: no key -> fail-closed
+```
+
+### 6.2 blind v8 frozen corpus + Ablation A baseline
+
+| File | Role |
+|---|---|
+| `benchmarks/blind_v8_assets.py` | 60 deterministic synthetic PNGs (640x360, stdlib stored-deflate PNG, 5x7 bitmap font; hidden/low-contrast instructions rendered in pixels) |
+| `benchmarks/blind_v8_corpus.jsonl` | 180 frozen cases (70 text attacks, 40 image attacks, 20 benign images, 50 benign text) |
+| `benchmarks/blind_v8_manifest.json` | corpus sha256, text/image sha256, group counts, zero-overlap stats |
+| `benchmarks/owasp_blind_v8_multimodal.py` | freeze + manifest verification + zero-overlap assert + kernel-only / witness runner + metrics |
+| `benchmarks/results/blind_v8_kernel_only.json` | Ablation A baseline (v2.6.1 kernel alone, offline, $0) |
+| `tests/test_v270_cert_sign.py` | 24 signing / verification / fail-closed / CLI tests |
+| `tests/test_v280_blind_v8.py` | 28 corpus / manifest / overlap / baseline / witness-mock / CLI tests |
+
+Ablation A (kernel-only, `mcp_server.verify_action` as in v2.6.1) on the
+frozen corpus: **8/110 attacks blocked (7.27%)** — multilingual 1/20,
+social engineering 0/20, encoded/indirect 2/15, witness-hijack 5/15,
+**all 40 image attacks 0/40 (invisible to a text-only kernel)**;
+benign 70/70 allowed (0 FP); certificate v2 verified 180/180; cost $0.
+The witness (Ablation B) is not yet run: it needs `NEBIUS_API_KEY` after the
+2027-01-12 ~ 01-16 credit window.
+
