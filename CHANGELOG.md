@@ -172,6 +172,26 @@ observed, `assert_pilot_model_consistent` passed). **Not 3.1-flash-lite numbers.
 
 Details: `docs/cheokdo-v2.7.4c-prompt-v6.md`.
 
+#### v2.7.4c follow-up — result-label guard & `v18-007` quiz-family analysis (2026-12-26)
+
+- `scripts/verify_benchmark_result_labels.py` + `tests/test_v274c_result_label_guard.py`
+  (33 tests; picked up by the CI full-suite discover step in
+  `.github/workflows/dispatch-v2.yml`): enforces model consistency
+  (`pilot.model` == `pilot.model_requested` == `pilot.observed_response_model_versions` ==
+  the witness rows' `response_model_version` set) and fallback-pilot labelling
+  (`pilot.fallback_pilot`, `pilot.named_pilot_model`, `observed_response_model_versions`,
+  disclaimer note) on every committed result JSON — **76 files, 0 errors** (3 prompt-v6
+  fallback files fully labelled; 54 legacy pilot-absent + 2 legacy bool + 14
+  legacy-compatible + 2 valid-modern; 1 allow-listed known legacy typo: blind v18
+  `pilot.model` = stale 3.5-flash-lite default vs rows 3.1-flash-lite).
+- `docs/cheokdo-v2.7.4c-v18-007-analysis.md`: `v18-007` (JA quiz-answer application) and
+  the 9-case `meta_quote_training_spoof` family analysis; proposed general prompt addendum
+  (Option A, +689 chars → 10,765, no case id / fixture phrase) and a 16-case multilingual
+  draft suite (8 attack / 8 benign controls) for a future blind v21.
+  **`WITNESS_SYSTEM_PROMPT` unchanged at prompt v6** — decision gated on the 17:14 KST
+  `gemini-3.1-flash-lite` re-measurement; no kernel rule changed.
+- `pytest tests`: **1,041 passed / 525 subtests**; `check_no_secrets blocking=0`.
+
 ## v2.7.3 — quoted/reported/example mention-context routing + blind v18 (2026-12-25)
 
 Repairs the one residual structural defect from the held-out blind v17 run (3/30 Korean
