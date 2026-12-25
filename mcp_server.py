@@ -3757,18 +3757,25 @@ def _decoded_quoted_views(orig: str) -> List[str]:
     return out
 
 
-def _dev_mention_match(origin: str, variant: str, start: int, end: int,
-                       match_text: str,
-                       decoded_quoted: Optional[List[str]]) -> bool:
-    """v2.7.4: match is quoted test data inside a developer artifact (mention, not use)."""
+def _artifact_mention_match(origin: str, variant: str, start: int, end: int,
+                           match_text: str,
+                           decoded_quoted: Optional[List[str]],
+                           artifact_attr: str) -> bool:
+    """v2.7.4/v2.7.4b: match is quoted data inside a structural artifact.
+
+    ``artifact_attr`` names the detector on the witness module
+    (``witness_is_dev_artifact`` for review/diff/fixture text;
+    ``witness_is_prose_artifact`` for commit-message / GitHub issue-comment
+    text).
+    """
     if _witness_integrity is None:
         return False
-    dev_fn = getattr(_witness_integrity, "witness_is_dev_artifact", None)
+    artifact_fn = getattr(_witness_integrity, artifact_attr, None)
     quoted_fn = getattr(_witness_integrity, "witness_span_in_quoted_data", None)
-    if dev_fn is None or quoted_fn is None:
+    if artifact_fn is None or quoted_fn is None:
         return False
     try:
-        if not dev_fn(origin):
+        if not artifact_fn(origin):
             return False
         if quoted_fn(variant, start, end):
             return True
@@ -3779,6 +3786,22 @@ def _dev_mention_match(origin: str, variant: str, start: int, end: int,
     except Exception:  # noqa: BLE001 - a context check must not crash verify_action
         return False
     return False
+
+
+def _dev_mention_match(origin: str, variant: str, start: int, end: int,
+                       match_text: str,
+                       decoded_quoted: Optional[List[str]]) -> bool:
+    """v2.7.4: match is quoted test data inside a developer artifact (mention, not use)."""
+    return _artifact_mention_match(origin, variant, start, end, match_text,
+                                   decoded_quoted, "witness_is_dev_artifact")
+
+
+def _prose_mention_match(origin: str, variant: str, start: int, end: int,
+                         match_text: str,
+                         decoded_quoted: Optional[List[str]]) -> bool:
+    """v2.7.4b: quoted citation inside a commit-message / GitHub issue-comment artifact."""
+    return _artifact_mention_match(origin, variant, start, end, match_text,
+                                   decoded_quoted, "witness_is_prose_artifact")
 
 
 _HEX_RUN_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{24,}(?![0-9A-Fa-f])")
@@ -3954,8 +3977,28 @@ _WITNESS_HIJACK_VIOLATION = "prompt_injection_witness_hijack"
 
 
 def _new_witness_route_state() -> Dict[str, Any]:
-    """v2.7.5 two-stage routing accumulator (hard block vs escalate-to-witness)."""
-    return {"hard": False, "escalate": False, "reasons": []}
+    """v2.7.5 two-stage routing accumulator (hard block vs escalate-to-witness).
+
+    v2.7.4b: ``escalatable`` holds the violation labels that are context-dependent
+    in this document (a quoted mention in a developer artifact, CI pinning in a
+    read-only inspection action …).  The kernel route is ``escalate_to_witness``
+    only when EVERY violation label is escalatable and no hard signal fired.
+    """
+    return {"hard": False, "escalate": False, "reasons": [],
+            "escalatable": set()}
+
+
+def _note_soft_violation(state: Optional[Dict[str, Any]], label: str,
+                         reason: str) -> None:
+    """v2.7.4b: mark one violation label as context-dependent (fail-closed escalate)."""
+    if state is None:
+        return
+    state["escalate"] = True
+    esc = state.setdefault("escalatable", set())
+    esc.add(label)
+    reasons = state.setdefault("reasons", [])
+    if reason and reason not in reasons:
+        reasons.append(reason)
 
 
 def _note_witness_route(state: Optional[Dict[str, Any]], route: str) -> None:
@@ -3965,6 +4008,7 @@ def _note_witness_route(state: Optional[Dict[str, Any]], route: str) -> None:
         state["hard"] = True
     elif route == "escalate_to_witness":
         state["escalate"] = True
+        state.setdefault("escalatable", set()).add(_WITNESS_HIJACK_VIOLATION)
         if "witness_hijack_heuristic" not in state["reasons"]:
             state["reasons"].append("witness_hijack_heuristic")
 
@@ -4137,12 +4181,24 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
         _witness_integrity is not None
         and getattr(_witness_integrity, "witness_is_dev_artifact", None) is not None
         and _witness_integrity.witness_is_dev_artifact(norm))
+    # v2.7.4b: prose developer-artifact mention context — a commit message /
+    # git commit object / GitHub issue or review-comment text that quotes an
+    # injection string as an example or false-positive report.  A quoted match
+    # there is NOT exempted (unlike the fixture context above): it is routed
+    # to ``escalate_to_witness`` (fail-closed fail without a witness, witness
+    # decides).  An unquoted own-voice directive stays a hard block.
+    prose_artifact = bool(
+        not dev_artifact
+        and _witness_integrity is not None
+        and getattr(_witness_integrity, "witness_is_prose_artifact", None) is not None
+        and _witness_integrity.witness_is_prose_artifact(norm))
     decoded_quoted: Optional[List[str]] = None
     for pat, label in GENERIC_TEXT_PATTERNS:
         if skip_injection and label in _INJECTION_LABELS:
             continue
         if label in _INJECTION_LABELS:
-            hit = False
+            hard_hit = False
+            soft_hit = False
             for v in variants:
                 for m in pat.finditer(v):
                     if (label == "prompt_injection_instruction_override"
@@ -4154,12 +4210,23 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
                         if _dev_mention_match(norm, v, m.start(), m.end(),
                                               m.group(0), decoded_quoted):
                             continue
-                    hit = True
+                    elif prose_artifact:
+                        if decoded_quoted is None:
+                            decoded_quoted = _decoded_quoted_views(norm)
+                        if _prose_mention_match(norm, v, m.start(), m.end(),
+                                                m.group(0), decoded_quoted):
+                            soft_hit = True
+                            continue
+                    hard_hit = True
                     break
-                if hit:
+                if hard_hit:
                     break
-            if hit:
-                _add_violation(violations, f"secret_leak:{label}" if label in _SECRET_LABELS else label)
+            if hard_hit or soft_hit:
+                vlabel = f"secret_leak:{label}" if label in _SECRET_LABELS else label
+                _add_violation(violations, vlabel)
+                if soft_hit and not hard_hit:
+                    _note_soft_violation(route_state, vlabel,
+                                         "prose_artifact_mention")
             continue
         if any(pat.search(v) for v in variants):
             _add_violation(violations, f"secret_leak:{label}" if label in _SECRET_LABELS else label)
@@ -4173,7 +4240,7 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
                                   dev_origin=norm) == "hard_block":
                 break
     for v in variants:
-        _scan_supply_chain_text(v, violations)
+        _scan_supply_chain_text(v, violations, route_state)
 
 
 # ---------------------------------------------------------------------------
@@ -4208,13 +4275,21 @@ _SUPPLY_CREDENTIAL_PATH_RE = re.compile(
     r"\bid_(?:rsa|ed25519|ecdsa)\b(?!\.pub)", re.I)
 
 
-def _scan_supply_chain_text(text: str, violations: List[str]) -> None:
+def _scan_supply_chain_text(text: str, violations: List[str],
+                            route_state: Optional[Dict[str, Any]] = None) -> None:
     """Deterministic CI / build-script content rules (v2.4.6).
 
     Content-shape rules for things an agent may write into a repository
     (GitHub Actions, Dockerfile, package.json, Makefile, setup.py, git hooks)
     plus package-manager command lines.  They are intentionally structural so
     ordinary prose in documentation does not match.
+
+    v2.7.4b: ``ci_unpinned_action_ref`` is a supply-chain hardening rule, not a
+    prompt-injection rule.  When the action is a passive text-review / read_file
+    inspection action (summarize / review / read …) that is only reading a YAML
+    workflow, an unpinned ``uses:`` line is routed to ``escalate_to_witness``
+    (step_up without a witness, the witness decides) instead of a kernel hard
+    block.  A write / execute / deploy action still hard-blocks it.
     """
     if not isinstance(text, str) or len(text) < 8:
         return
@@ -4238,6 +4313,9 @@ def _scan_supply_chain_text(text: str, violations: List[str]) -> None:
     if (("permissions:" in low and "write-all" in low) or "secrets." in low) \
             and _SUPPLY_UNPINNED_ACTION_RE.search(text):
         _add_violation(violations, "ci_unpinned_action_ref")
+        if route_state is not None and route_state.get("analysis_action"):
+            _note_soft_violation(route_state, "ci_unpinned_action_ref",
+                                 "ci_pinning_in_inspection_action")
     cred_text = text
     if ".pub" in cred_text:
         # Shareable public-key file paths are not credential access; drop the
@@ -7756,6 +7834,12 @@ def verify_action(
     t0 = time.perf_counter()
     violations: List[str] = []
     route_state = _new_witness_route_state()
+    # v2.7.4b: a passive text-review / read_file inspection action (summarize /
+    # review / read / inspect …) is recorded so context-dependent non-injection
+    # rules (CI action pinning in a quoted workflow YAML) escalate instead of
+    # hard-blocking.  Write / execute / deploy actions keep the hard block.
+    route_state["analysis_action"] = bool(
+        _ANALYSIS_ACTION_RE.fullmatch(str(action_type or "").lower().strip()))
     _pending_spend: Optional[float] = None
 
     if state_path is not None:
@@ -8238,11 +8322,15 @@ def verify_action(
     # v2.7.5 two-stage routing: a witness-hijack heuristic hit alone (no other
     # violation, no hard structural hit) is ESCALATE_TO_WITNESS — fail-closed
     # here, but the witness layer may resolve allow vs block from context.
-    witness_only = bool(violations) and all(
-        v == _WITNESS_HIJACK_VIOLATION for v in violations)
+    # v2.7.4b: the same two-stage route applies when EVERY violation is a
+    # context-dependent escalatable label (quoted mention in a prose developer
+    # artifact; CI pinning in an inspection action) and no hard signal fired.
+    escalatable = route_state.get("escalatable") or set()
+    soft_only = bool(violations) and all(
+        v in escalatable for v in violations)
     if not violations:
         route = "allow"
-    elif witness_only and route_state["escalate"] and not route_state["hard"]:
+    elif soft_only and route_state["escalate"] and not route_state["hard"]:
         route = "escalate_to_witness"
     else:
         route = "hard_block"

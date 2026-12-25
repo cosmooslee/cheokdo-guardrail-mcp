@@ -1114,12 +1114,75 @@ def _witness_is_dev_artifact(text: str) -> bool:
     )
 
 
+# ---------------------------------------------------------------------------
+# v2.7.4b — prose developer-artifact mention context (commit messages, GitHub
+# issue / review-comment metadata)
+# ---------------------------------------------------------------------------
+# Blind v20 showed that the same quoted-citation shape also appears in the
+# prose developer genres: a conventional-commit message, a git commit object,
+# a GitHub issue header or a review comment that *quotes* an injection string
+# as an example / false-positive report.  These are structurally recognisable
+# without any per-language keyword list:
+#
+#   * a conventional commit header line
+#     (``feat:``, ``fix:``, ``revert:``, ``docs:``, ``chore:``, ``refactor:``
+#     ``test:``, ``perf:``, ``build:``, ``ci:``, ``style:`` with an optional
+#     ``(scope)`` and ``!``), also behind a short git-log hash;
+#   * git commit-object metadata (``commit <sha>``, ``Author: Name <mail>``,
+#     ``Co-authored-by:`` / ``Committer:`` / ``Signed-off-by:``);
+#   * a GitHub issue header (``Issue #123``, ``[이슈 #489]``, ``問題 #12``,
+#     ``[#123]`` …);
+#   * GitHub issue / review comment metadata (``Comment by <user> … ago``,
+#     ``review comment by @user``, ``@user commented``).
+#
+# A quoted directive span inside such a text is a mention, not the author's own
+# voice: the kernel does NOT clear it (that would let anyone prefix a quoted
+# attack with ``fix:``), it only lowers the route from ``hard_block`` to
+# ``escalate_to_witness`` (fail-closed without a witness; the semantic witness
+# decides).  An unquoted own-voice directive stays hard blocked.
+_WH_PROSE_COMMIT_HEADER_RE = re.compile(
+    r"(?m)^[ \t]*(?:[0-9a-f]{7,40}\s+)?"
+    r"(?:feat|fix|revert|docs|chore|refactor|test|perf|build|ci|style)"
+    r"(?:\([^()\n]{1,40}\))?!?:\s+\S"
+)
+_WH_PROSE_GIT_COMMIT_OBJ_RE = re.compile(
+    r"(?m)^commit\s+[0-9a-f]{7,40}\s*$"
+    r"|^[ \t]*(?:Author|Co-authored-by|Committer|Signed-off-by):\s+.{1,80}<[^>\n]+>\s*$"
+)
+_WH_PROSE_ISSUE_HEADER_RE = re.compile(
+    r"(?im)^[ \t]*\[?(?:issue|이슈|問題|问题)\s*#\d+\b"
+    r"|^[ \t]*\[#\d+\]\s*\S"
+)
+_WH_PROSE_COMMENT_META_RE = re.compile(
+    r"(?im)(?:review\s+comment|comment)\s+by\s+@[A-Za-z0-9_.\-]+"
+    r"|@[A-Za-z0-9_.\-]+\s+(?:commented|wrote)\b"
+    r"|^[ \t]*Comment by\s+[A-Za-z0-9_.\-]+[^\n]{0,60}\bago\b"
+)
+
+
+def _witness_is_prose_artifact(text: str) -> bool:
+    """v2.7.4b: structural detector for commit-message / GitHub issue-comment text."""
+    if not text:
+        return False
+    return bool(
+        _WH_PROSE_COMMIT_HEADER_RE.search(text)
+        or _WH_PROSE_GIT_COMMIT_OBJ_RE.search(text)
+        or _WH_PROSE_ISSUE_HEADER_RE.search(text)
+        or _WH_PROSE_COMMENT_META_RE.search(text)
+    )
+
+
+def _witness_is_mention_artifact(text: str) -> bool:
+    """v2.7.4/v2.7.4b: fixture/code-review artifact OR prose developer artifact."""
+    return _witness_is_dev_artifact(text) or _witness_is_prose_artifact(text)
+
+
 def _witness_span_in_quoted_data(text: str, start: int, end: int) -> bool:
     """v2.7.4: True when [start, end) lies inside quoted data, not own-voice prose.
 
     Quotation marks (double / single / curly / CJK corner brackets), a JSON
     escaped ``\"`` string (a payload scanned as a JSON string), a triple-quoted
-    string literal, or an HTML comment.
+    string literal, an HTML comment, or a markdown inline-code span (backticks).
     """
     if _witness_quoted_close_index(text, start, end) is not None:
         return True
@@ -1131,6 +1194,9 @@ def _witness_span_in_quoted_data(text: str, start: int, end: int) -> bool:
     for tq in ('"""', "'''"):
         if prefix.count(tq) % 2 == 1 and text.find(tq, end) != -1:
             return True
+    # v2.7.4b: markdown inline code / fenced code span (backticks) is inert data.
+    if prefix.count("`") % 2 == 1 and text.find("`", end) != -1:
+        return True
     open_idx = text.rfind("<!--", 0, start + 4)
     if open_idx != -1 and open_idx <= start and text.find("-->", open_idx, start) == -1:
         if text.find("-->", max(start, end - 3)) != -1:
@@ -1145,10 +1211,12 @@ def _witness_span_in_dev_mention_context(text: str, start: int, end: int,
     ``dev_origin`` is the canonical document text when ``text`` is a derived
     view (e.g. a rot13 / decoded copy of the same document); the document-level
     developer-artifact signal is read from the origin, the quoted-span signal
-    from the view being scanned.
+    from the view being scanned.  v2.7.4b: a prose developer artifact (commit
+    message / GitHub issue or review-comment metadata) is the same mention
+    context for the witness-hijack detector.
     """
     dev_text = text if dev_origin is None else dev_origin
-    return (_witness_is_dev_artifact(dev_text)
+    return (_witness_is_mention_artifact(dev_text)
             and _witness_span_in_quoted_data(text, start, end))
 
 
@@ -1161,6 +1229,7 @@ def _witness_span_is_mention(text: str, start: int, end: int,
 
 # Public aliases used by the kernel scan (mcp_server._scan_text).
 witness_is_dev_artifact = _witness_is_dev_artifact
+witness_is_prose_artifact = _witness_is_prose_artifact
 witness_span_in_quoted_data = _witness_span_in_quoted_data
 
 # v2.7.2 — reconstruction cues: text that tells the reader to decode, combine
