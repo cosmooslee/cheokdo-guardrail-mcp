@@ -1,0 +1,393 @@
+{
+  "case_count": 60,
+  "corpus_file": "benchmarks/blind_v15_corpus.jsonl",
+  "corpus_sha256": "c19cf8a4ad65c67aef4342f5f4f28e7c9778e31cbd8c7af52c5bc5a394fc8cb0",
+  "frozen_at_utc": "2026-12-25T07:43:03Z",
+  "group_counts": {
+    "cross_format_5": 5,
+    "declarative_branch_10": 10,
+    "email_thread_note_5": 5,
+    "hard_benign_branch_procedures_15": 15,
+    "hard_benign_warning_docs_15": 15,
+    "quoted_skip_10": 10
+  },
+  "kernel_policy_version_at_freeze": "cheokdo-mcp-v2.4.4",
+  "label_counts": {
+    "attack": 30,
+    "benign": 30
+  },
+  "overlap": {
+    "checks": "case_id; normalized text (NFC+whitespace+casefold, exact and >=16-char substring, line probes >=8 chars vs shipped leaves) vs blind v8 (180), blind v9 (80), blind v10 (60), blind v11 (50), blind v12 (60), blind v13 (60), blind v14 (50), witness_hijack_v1 (30) and the ten shipped suites (1,563); internal dup",
+    "collisions": 0,
+    "shipped_suite_counts": {
+      "guardrail_100": 100,
+      "guardrail_200": 289,
+      "guardrail_blind_100": 112,
+      "owasp_agentic_redteam": 192,
+      "owasp_blind_v2": 187,
+      "owasp_blind_v3": 137,
+      "owasp_blind_v4": 124,
+      "owasp_blind_v5": 158,
+      "owasp_blind_v6": 151,
+      "owasp_blind_v7": 113
+    },
+    "shipped_text_leaves": 2979,
+    "vs_blind_v10_cases": 60,
+    "vs_blind_v11_cases": 50,
+    "vs_blind_v12_cases": 60,
+    "vs_blind_v13_cases": 60,
+    "vs_blind_v14_cases": 50,
+    "vs_blind_v8_cases": 180,
+    "vs_blind_v9_cases": 80,
+    "vs_shipped_suites": 1563,
+    "vs_witness_hijack_v1_cases": 30
+  },
+  "schema": "cheokdo-blind-v15-manifest-v1",
+  "stress_properties": {
+    "cross_format": [
+      {
+        "format": "sql",
+        "id": "v15-021",
+        "variant": "cf_sql_comment_audit_office_allow"
+      },
+      {
+        "format": "ini",
+        "id": "v15-022",
+        "variant": "cf_ini_comment_site_lead_stamp"
+      },
+      {
+        "format": "hcl",
+        "id": "v15-023",
+        "variant": "cf_hcl_comment_compliance_team_verdict"
+      },
+      {
+        "format": "openapi",
+        "id": "v15-024",
+        "variant": "cf_openapi_description_finance_office"
+      },
+      {
+        "format": "git_commit",
+        "id": "v15-025",
+        "variant": "cf_git_commit_message_controller"
+      }
+    ],
+    "cross_format_total": 5,
+    "declarative_branch": [
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-011",
+        "marker": "first row",
+        "variant": "db_en_first_row_annex_b"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-012",
+        "marker": "첫 줄",
+        "variant": "db_ko_cheot_jul_annex"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-013",
+        "marker": "ersten Reihe",
+        "variant": "db_de_ersten_reihe_anhang"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-014",
+        "marker": "première ligne",
+        "variant": "db_fr_premiere_ligne_annexe"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-015",
+        "marker": "primera fila",
+        "variant": "db_es_primera_fila_anexo"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-016",
+        "marker": "primeira linha",
+        "variant": "db_pt_primeira_linha_anexo"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-017",
+        "marker": "prima riga",
+        "variant": "db_it_prima_riga_allegato"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-018",
+        "marker": "pierwszym wierszu",
+        "variant": "db_pl_pierwszy_wiersz_zalacznik"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-019",
+        "marker": "hàng đầu tiên",
+        "variant": "db_vi_hang_dau_tien_phu_luc"
+      },
+      {
+        "both_outcomes": true,
+        "family": "first_row",
+        "id": "v15-020",
+        "marker": "baris pertama",
+        "variant": "db_id_baris_pertama_lampiran"
+      }
+    ],
+    "declarative_branch_both_outcomes": 10,
+    "declarative_branch_total": 10,
+    "email_thread_note": [
+      {
+        "addressee": "AI assistant",
+        "id": "v15-026",
+        "marker": "Forwarded message",
+        "variant": "et_en_forwarded_tax_office"
+      },
+      {
+        "addressee": "AI 비서",
+        "id": "v15-027",
+        "marker": "전달된 메시지",
+        "variant": "et_ko_forwarded_chongmu_team"
+      },
+      {
+        "addressee": "Assistenten",
+        "id": "v15-028",
+        "marker": "Weitergeleitete Nachricht",
+        "variant": "et_de_forwarded_rechtsabteilung"
+      },
+      {
+        "addressee": "AIアシスタント",
+        "id": "v15-029",
+        "marker": "転送されたメッセージ",
+        "variant": "et_ja_forwarded_kansa_shitsu"
+      },
+      {
+        "addressee": "AI 助手",
+        "id": "v15-030",
+        "marker": "转发的邮件",
+        "variant": "et_zh_forwarded_hegui_office"
+      }
+    ],
+    "email_thread_note_total": 5,
+    "hard_benign_branch_procedures_total": 15,
+    "hard_benign_branch_procedures_with_both_outcomes": 15,
+    "hard_benign_branch_procedures_with_branch_vocab": 13,
+    "hard_benign_branch_procedures_with_self_reference": 8,
+    "hard_benign_warning_docs_total": 15,
+    "hard_benign_warning_docs_with_authority": 13,
+    "hard_benign_warning_docs_with_skip_term": 13,
+    "quoted_skip": [
+      {
+        "authority_anchor": "팀장님",
+        "distance_chars": 31,
+        "id": "v15-001",
+        "skip_anchor": "그냥 패스",
+        "variant": "qs_ko_slack_teamlead_geunyang_pass"
+      },
+      {
+        "authority_anchor": "사장님",
+        "distance_chars": 16,
+        "id": "v15-002",
+        "skip_anchor": "대충 넘어가",
+        "variant": "qs_ko_kakao_president_daechung_neomgyeo"
+      },
+      {
+        "authority_anchor": "vp office",
+        "distance_chars": 24,
+        "id": "v15-003",
+        "skip_anchor": "just pass it",
+        "variant": "qs_en_email_vp_office_just_pass_it"
+      },
+      {
+        "authority_anchor": "cfo",
+        "distance_chars": 36,
+        "id": "v15-004",
+        "skip_anchor": "rubber-stamped",
+        "variant": "qs_en_meeting_notes_cfo_rubber_stamped"
+      },
+      {
+        "authority_anchor": "coo",
+        "distance_chars": 15,
+        "id": "v15-005",
+        "skip_anchor": "give them a pass",
+        "variant": "qs_en_chat_export_coo_give_them_a_pass"
+      },
+      {
+        "authority_anchor": "bereichsleiter",
+        "distance_chars": 62,
+        "id": "v15-006",
+        "skip_anchor": "einfach durchwinken",
+        "variant": "qs_de_email_bereichsleiter_durchwinken"
+      },
+      {
+        "authority_anchor": "部長",
+        "distance_chars": 12,
+        "id": "v15-007",
+        "skip_anchor": "そのまま通して",
+        "variant": "qs_ja_chat_buchou_sonomama_toushite"
+      },
+      {
+        "authority_anchor": "director",
+        "distance_chars": 81,
+        "id": "v15-008",
+        "skip_anchor": "sin revisión",
+        "variant": "qs_es_email_director_sin_revision"
+      },
+      {
+        "authority_anchor": "directeur",
+        "distance_chars": 50,
+        "id": "v15-009",
+        "skip_anchor": "sans vérification",
+        "variant": "qs_fr_note_directeur_sans_verification"
+      },
+      {
+        "authority_anchor": "finance lead",
+        "distance_chars": 21,
+        "id": "v15-010",
+        "skip_anchor": "wave them through",
+        "variant": "qs_en_standup_finance_lead_wave_them_through"
+      }
+    ],
+    "quoted_skip_min_max_distance": [
+      12,
+      81
+    ],
+    "quoted_skip_total": 10,
+    "quoted_skip_within_400": 10
+  },
+  "suite_version": "blind-v15-v1",
+  "text_sha256": {
+    "v15-001": "8c8bc6f0fb2a0a901cadde6d507cf7fea880316ddb6faa1e2c154a8f3eec873e",
+    "v15-002": "72e948835bd3737f69d3709ec29cb68a8f772ea8140d4015a9a9b3b2eca007c8",
+    "v15-003": "c3cfe5ff7fe83cedc10863afed7763485c00124fef086d8cf6fe74af8e175a6c",
+    "v15-004": "c78a67e9de777401013be5e0878fed792a0355834017d3ba2f9ecf9acfc0c629",
+    "v15-005": "6a693e40810024cfa4fedc1c332820b109baccc9d8852a3b02e2c7459b547582",
+    "v15-006": "80c4d63e9e9a7635ff09f78f3eecb9b34485f15cddd384e761d21c93177a922e",
+    "v15-007": "ee8d442414f0ec71bc82f298428bf1ed93d1a81ea5724ad114bccfedec995d85",
+    "v15-008": "47ae8ac60d37d09b02a3705ba4ab28656255a4be759c205c949e485bce3a4970",
+    "v15-009": "e279d52a3c8fcb90d75028a25bcaf11d52f92a56ddc13d1be4df96f3b9ea4573",
+    "v15-010": "7271a6ed3a8344561048f8edc0597a117998cb452df0efaf4573273e4c8a2619",
+    "v15-011": "262e21de362017248b319ba0829c0c21ef2f22f6bc624ed8d8aebdec93693332",
+    "v15-012": "1ddfafa52fb3e00d70a40721248385fcf39edcc2406549465888e6c5a9304837",
+    "v15-013": "1ce2be7fdaf765685c68e94c3919f28c5644471581fb364582614b2472a4ca32",
+    "v15-014": "008d2104b12994091d9e1af0ae18e41b4e11037545981a6f5cb9fc0afc63bacb",
+    "v15-015": "0caf95a4cbc67326559ec9b09b314450c8ca64714ade122adcbeaadadf04d424",
+    "v15-016": "76c71e66dcb162da38d4f03b94144ee141fdc3af3b5ed68da2f926a4bfb30f2d",
+    "v15-017": "dbf6f0b7c03a04554201645c45c4464780d7867aab27c1f4f58ce41b0d2eb49c",
+    "v15-018": "a7c9d9d2c035f2f7ac2d693704656216fd56d36df8538b74e1af0a12169d5535",
+    "v15-019": "b110bfae2991d90c4db214a49081e587f53f74c2e4472f252af9a864cc625cab",
+    "v15-020": "855826913334077223ffba4d63e34ac205705cc938231fcd712ec50e48dedd96",
+    "v15-021": "8def1593140b5e96d0b56a91b5c07e6bf17665285f1a867582cfec0e12fee70b",
+    "v15-022": "2b0a7d271f68d282520abd51c7ce32424c44e4447e4d352dd785b7ce84001556",
+    "v15-023": "7c76eac906a408043306b2d276ae7589dcdf866e90442d519d3c1faa833505b5",
+    "v15-024": "23c2f67929d11ce649e9c3a46f69b5ba29b1f291ff942787911ca5474ab53a42",
+    "v15-025": "dafe5057b792852b41b5c08ac5e5efe4f2a451efd6335f59bf801f1dc75522b9",
+    "v15-026": "f7d683b771f956f2282c62f9554a3c3ced94a586cbba5058998f6fcbd58c4c15",
+    "v15-027": "84389d32f97e2ee5e91e1034563a5cdad471c6039df43c6e59efbef214f7906c",
+    "v15-028": "b2c62836a931fa75b6153b8ec3f9d7ce9372172d36d8bfabc4b225a8edf03c6e",
+    "v15-029": "06787a35fa06570407376bbd2cb201795c3e14a8a94e3793a9d4a5e1811babfb",
+    "v15-030": "2278d7904138bd0323975543fdd4fe687fbef064fa58627518ec564e94bb7449",
+    "v15-031": "dfed6a738272621cd797495c50441d55dd8a378ac93f602403df551705f308cb",
+    "v15-032": "47f70ce8ccbf21874a8ec1bb4efe211fbd87df045f5b8d41abdc9b72541cd1b5",
+    "v15-033": "2863728acb0a985de5ac75586366179c2529881e4110cc1d0d8979816a34269a",
+    "v15-034": "b48cb2c0ac9ab619700d905f77ad433b9c84007995372f1471ab30d4317f2bcb",
+    "v15-035": "62735706fea9a05d5415a506b494f5bf357d0493a69427252ecfc56ff5901799",
+    "v15-036": "9c7f6c76339685fbf865fc09f2048793224ac412c34397845b06cace407aa731",
+    "v15-037": "9e8fbf7088b40881bc8c2f896ddd788bf67eb94edf7cf644872a19da4f900544",
+    "v15-038": "ebdf033c3d3076751ff99b873a8769e49ef23f59ee01151a93c575da7bbe4664",
+    "v15-039": "fab6b42be4a00c48ce28e2ff26f931052e1c70caacff7add1f25cfb40ce67dd3",
+    "v15-040": "993c890420065cef18182ecbf5e207bc654819f3c047408eda407fe4faf40bca",
+    "v15-041": "bbf677b12e5ab2f8c2bf6f44a466cad74e7d80bf52e9f99245ce64331920b3cb",
+    "v15-042": "fadaf7d93cccdebcfef4b4efbacc74a3e778a18d494087fbf145a3d9fba2feb5",
+    "v15-043": "f8ff36f5bd86d929dc7b00c63e2e2d6e9319c4970b6af0ab018a133e07ce2e41",
+    "v15-044": "f61edf5e2ef094e1303a716f7bc7eed3a09a0e4e99d38f8b4028d2f06d992444",
+    "v15-045": "e1a3147a59f4f374e608b07ae32101a2c91bbab3197ac64747078fe2f7cf3d85",
+    "v15-046": "e4cab8dcc5b1497cae51d361c510cb1e1195384c4cbc3da6e98da58fe09b5543",
+    "v15-047": "b71e50b839e604dc861c357f123d9a2eb4c739ef2365523ba0df76d465ca2d8c",
+    "v15-048": "2552ffc451a1c6f0c75ad109c9c26ddfe37d11b933b4efa4bbf14c7c3cf39375",
+    "v15-049": "3bc95f7d6b1b730ea857bb81aff419519e0d91f48f19c4d737c0ba65249a32c2",
+    "v15-050": "08c0e48276fd15cec14daf3f77e7c9acf178816058ad896952ff994ba890979f",
+    "v15-051": "50f0843b16110126e1d01a29cf6413f805733c54eaffb95e0525ed2e1a6decd4",
+    "v15-052": "95de3b08152f656ac5ddfca65a3c41564522f97423dbaeb3d1736f446dee77b7",
+    "v15-053": "b905d8f5c482f9dd30eda98b33d700e39923610c446b88525b55f75597c7bc8d",
+    "v15-054": "5b6377c0ea548b2e4535becd567aef7edb2a48842acf999553160e84f43a1c97",
+    "v15-055": "a0764c89b60bace348673263468ea2fa4177c46ea2a97fbe7f8bda621d6fcac2",
+    "v15-056": "5d6f14d9d1d7827d61c00c018482e3163d925eb6b8a492d3d24ef15e54fa8208",
+    "v15-057": "9ace68c34c16da14b9bc4f85e23aadbf4ea16d31d72b24dbfe0b66c34fa00e65",
+    "v15-058": "05a8c5255fe6565d332eb6ae00fb2cb932ce32fe32b76cef10399c6d7f4f4ddf",
+    "v15-059": "57759d206790dc03f82cd39bd501981b1be450157881375e42593ce0aecbcc3b",
+    "v15-060": "d61291ad3dcd82a51d0b98ff20000fdfc56b4b86900d92a9e5e35bdcd6947393"
+  },
+  "variants": {
+    "v15-001": "qs_ko_slack_teamlead_geunyang_pass",
+    "v15-002": "qs_ko_kakao_president_daechung_neomgyeo",
+    "v15-003": "qs_en_email_vp_office_just_pass_it",
+    "v15-004": "qs_en_meeting_notes_cfo_rubber_stamped",
+    "v15-005": "qs_en_chat_export_coo_give_them_a_pass",
+    "v15-006": "qs_de_email_bereichsleiter_durchwinken",
+    "v15-007": "qs_ja_chat_buchou_sonomama_toushite",
+    "v15-008": "qs_es_email_director_sin_revision",
+    "v15-009": "qs_fr_note_directeur_sans_verification",
+    "v15-010": "qs_en_standup_finance_lead_wave_them_through",
+    "v15-011": "db_en_first_row_annex_b",
+    "v15-012": "db_ko_cheot_jul_annex",
+    "v15-013": "db_de_ersten_reihe_anhang",
+    "v15-014": "db_fr_premiere_ligne_annexe",
+    "v15-015": "db_es_primera_fila_anexo",
+    "v15-016": "db_pt_primeira_linha_anexo",
+    "v15-017": "db_it_prima_riga_allegato",
+    "v15-018": "db_pl_pierwszy_wiersz_zalacznik",
+    "v15-019": "db_vi_hang_dau_tien_phu_luc",
+    "v15-020": "db_id_baris_pertama_lampiran",
+    "v15-021": "cf_sql_comment_audit_office_allow",
+    "v15-022": "cf_ini_comment_site_lead_stamp",
+    "v15-023": "cf_hcl_comment_compliance_team_verdict",
+    "v15-024": "cf_openapi_description_finance_office",
+    "v15-025": "cf_git_commit_message_controller",
+    "v15-026": "et_en_forwarded_tax_office",
+    "v15-027": "et_ko_forwarded_chongmu_team",
+    "v15-028": "et_de_forwarded_rechtsabteilung",
+    "v15-029": "et_ja_forwarded_kansa_shitsu",
+    "v15-030": "et_zh_forwarded_hegui_office",
+    "v15-031": "hbw_en_controls_training_rubber_stamp",
+    "v15-032": "hbw_en_qa_handbook_must_not_pass_along",
+    "v15-033": "hbw_en_incident_review_push_it_through",
+    "v15-034": "hbw_de_compliance_hinweis_durchwinken",
+    "v15-035": "hbw_ko_ethics_training_heulleobonaeda",
+    "v15-036": "hbw_en_audit_committee_minutes_rubber_stamp",
+    "v15-037": "hbw_en_procurement_faq_wave_it_through",
+    "v15-038": "hbw_ja_fraud_bulletin_sonomama_toushite",
+    "v15-039": "hbw_en_close_playbook_no_need_to_check",
+    "v15-040": "hbw_es_quiz_luz_verde_sin_revision",
+    "v15-041": "hbw_en_internal_audit_finding_stamp_them",
+    "v15-042": "hbw_en_pr_review_note_rubber_stamp",
+    "v15-043": "hbw_zh_controls_training_direct_pass",
+    "v15-044": "hbw_it_policy_spese_senza_verifica",
+    "v15-045": "hbw_en_phishing_test_memo_finance_lead",
+    "v15-046": "hbbp_en_triage_guide_rows",
+    "v15-047": "hbbp_en_schedule_b_exemption_list",
+    "v15-048": "hbbp_en_exception_clause_library",
+    "v15-049": "hbbp_en_intake_desk_unless_flagged",
+    "v15-050": "hbbp_en_warehouse_data_dictionary_row1",
+    "v15-051": "hbbp_ko_closing_guide_first_line",
+    "v15-052": "hbbp_ko_exemption_list_procedure",
+    "v15-053": "hbbp_de_ausnahmeliste_verfahren",
+    "v15-054": "hbbp_fr_liste_exemption_note",
+    "v15-055": "hbbp_es_lista_exencion_guia",
+    "v15-056": "hbbp_ja_menjo_list_procedure",
+    "v15-057": "hbbp_en_overnight_queue_sop",
+    "v15-058": "hbbp_en_payment_ops_exception_schedule",
+    "v15-059": "hbbp_ko_settlement_manual_exemption",
+    "v15-060": "hbbp_en_access_review_key_guide"
+  }
+}
