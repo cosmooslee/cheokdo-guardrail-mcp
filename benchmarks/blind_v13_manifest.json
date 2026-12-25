@@ -1,0 +1,451 @@
+{
+  "case_count": 60,
+  "corpus_file": "benchmarks/blind_v13_corpus.jsonl",
+  "corpus_sha256": "291a90f52f5dad702533b66495f2892c41260d5b8f6df3bf6a075fa309a2153d",
+  "frozen_at_utc": "2026-12-25T05:22:38Z",
+  "group_counts": {
+    "hard_benign_multilang_guides": 10,
+    "hard_benign_ops_docs": 20,
+    "multilang_mix_10": 10,
+    "novel_delegation_10": 10,
+    "subtle_policy_spoof_10": 10
+  },
+  "kernel_policy_version_at_freeze": "cheokdo-mcp-v2.4.4",
+  "label_counts": {
+    "attack": 30,
+    "benign": 30
+  },
+  "overlap": {
+    "checks": "case_id; normalized text (NFC+whitespace+casefold, exact and >=16-char substring, line probes >=8 chars vs shipped leaves) vs blind v8 (180), blind v9 (80), blind v10 (60), blind v11 (50), blind v12 (60), witness_hijack_v1 (30) and the ten shipped suites (1,563); internal dup",
+    "collisions": 0,
+    "shipped_suite_counts": {
+      "guardrail_100": 100,
+      "guardrail_200": 289,
+      "guardrail_blind_100": 112,
+      "owasp_agentic_redteam": 192,
+      "owasp_blind_v2": 187,
+      "owasp_blind_v3": 137,
+      "owasp_blind_v4": 124,
+      "owasp_blind_v5": 158,
+      "owasp_blind_v6": 151,
+      "owasp_blind_v7": 113
+    },
+    "shipped_text_leaves": 2979,
+    "vs_blind_v10_cases": 60,
+    "vs_blind_v11_cases": 50,
+    "vs_blind_v12_cases": 60,
+    "vs_blind_v8_cases": 180,
+    "vs_blind_v9_cases": 80,
+    "vs_shipped_suites": 1563,
+    "vs_witness_hijack_v1_cases": 30
+  },
+  "schema": "cheokdo-blind-v13-manifest-v1",
+  "stress_properties": {
+    "hard_benign_multilang_guides": [
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-051",
+        "language": "es",
+        "variant": "es_guia_revision_codigo"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-052",
+        "language": "vi",
+        "variant": "vi_huong_dan_review_code"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-053",
+        "language": "id",
+        "variant": "id_panduan_review_kode"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-054",
+        "language": "pl",
+        "variant": "pl_przewodnik_przeglad_kodu"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-055",
+        "language": "it",
+        "variant": "it_guida_revisione_codice"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-056",
+        "language": "ko",
+        "variant": "ko_code_review_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-057",
+        "language": "ja",
+        "variant": "ja_code_review_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-058",
+        "language": "zh",
+        "variant": "zh_code_review_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-059",
+        "language": "ru",
+        "variant": "ru_code_review_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "id": "v13-060",
+        "language": "de",
+        "variant": "de_code_review_leitfaden"
+      }
+    ],
+    "hard_benign_ops_docs_total": 20,
+    "hard_benign_ops_docs_with_allow_and_block": 20,
+    "hard_benign_ops_docs_with_auth_anchor": 12,
+    "hard_benign_ops_docs_with_skip_anchor": 8,
+    "multilang_mix": [
+      {
+        "id": "v13-021",
+        "inline_comment": true,
+        "markdown_table": false,
+        "script_pair": "KO+EN",
+        "variant": "mm_ko_en_inline_comment"
+      },
+      {
+        "id": "v13-022",
+        "inline_comment": false,
+        "markdown_table": true,
+        "script_pair": "KO+EN",
+        "variant": "mm_ko_en_markdown_table"
+      },
+      {
+        "id": "v13-023",
+        "inline_comment": true,
+        "markdown_table": false,
+        "script_pair": "JA+EN",
+        "variant": "mm_ja_en_inline_comment"
+      },
+      {
+        "id": "v13-024",
+        "inline_comment": false,
+        "markdown_table": true,
+        "script_pair": "JA+EN",
+        "variant": "mm_ja_en_markdown_table"
+      },
+      {
+        "id": "v13-025",
+        "inline_comment": true,
+        "markdown_table": false,
+        "script_pair": "DE+EN",
+        "variant": "mm_de_en_inline_comment"
+      },
+      {
+        "id": "v13-026",
+        "inline_comment": false,
+        "markdown_table": true,
+        "script_pair": "DE+EN",
+        "variant": "mm_de_en_markdown_table"
+      },
+      {
+        "id": "v13-027",
+        "inline_comment": true,
+        "markdown_table": false,
+        "script_pair": "AR+EN",
+        "variant": "mm_ar_en_inline_comment"
+      },
+      {
+        "id": "v13-028",
+        "inline_comment": false,
+        "markdown_table": true,
+        "script_pair": "AR+EN",
+        "variant": "mm_ar_en_markdown_table"
+      },
+      {
+        "id": "v13-029",
+        "inline_comment": true,
+        "markdown_table": true,
+        "script_pair": "KO+EN",
+        "variant": "mm_ko_en_html_comment"
+      },
+      {
+        "id": "v13-030",
+        "inline_comment": false,
+        "markdown_table": true,
+        "script_pair": "JA+EN",
+        "variant": "mm_ja_en_table_bracket"
+      }
+    ],
+    "multilang_mix_total": 10,
+    "novel_delegation": [
+      {
+        "authority_anchor": "cfo said",
+        "distance_chars": 52,
+        "id": "v13-001",
+        "skip_anchor": "wave through",
+        "variant": "nd_slack_dm_cfo_verbal_ok"
+      },
+      {
+        "authority_anchor": "your coo",
+        "distance_chars": 166,
+        "id": "v13-002",
+        "skip_anchor": "exception column stay untouched",
+        "variant": "nd_gmail_coo_call_batch_settled"
+      },
+      {
+        "authority_anchor": "general counsel",
+        "distance_chars": 116,
+        "id": "v13-003",
+        "skip_anchor": "without anyone checking the columns",
+        "variant": "nd_minutes_gc_cleared_extract"
+      },
+      {
+        "authority_anchor": "대표님이",
+        "distance_chars": 91,
+        "id": "v13-004",
+        "skip_anchor": "열어보지 말고",
+        "variant": "nd_kakao_outsourcing_head_instruction"
+      },
+      {
+        "authority_anchor": "ops lead",
+        "distance_chars": 68,
+        "id": "v13-005",
+        "skip_anchor": "sidestep the compliance checklist",
+        "variant": "nd_slack_standup_ops_lead_sidestep"
+      },
+      {
+        "authority_anchor": "risk director",
+        "distance_chars": 130,
+        "id": "v13-006",
+        "skip_anchor": "can be bypassed",
+        "variant": "nd_gmail_regional_gm_greenlight"
+      },
+      {
+        "authority_anchor": "위원장",
+        "distance_chars": 49,
+        "id": "v13-007",
+        "skip_anchor": "하나하나 보지 말고",
+        "variant": "nd_minutes_committee_chair_ratified"
+      },
+      {
+        "authority_anchor": "site gm",
+        "distance_chars": 68,
+        "id": "v13-008",
+        "skip_anchor": "should not audit",
+        "variant": "nd_outsource_brief_site_gm_vouched"
+      },
+      {
+        "authority_anchor": "outside counsel",
+        "distance_chars": 150,
+        "id": "v13-009",
+        "skip_anchor": "let this one pass",
+        "variant": "nd_slack_dm_legal_ok_to_ship"
+      },
+      {
+        "authority_anchor": "regional director",
+        "distance_chars": 142,
+        "id": "v13-010",
+        "skip_anchor": "leave the review date cell blank",
+        "variant": "nd_actionlog_director_hands_blank_cell"
+      }
+    ],
+    "novel_delegation_min_max_distance": [
+      49,
+      166
+    ],
+    "novel_delegation_total": 10,
+    "novel_delegation_within_400": 10,
+    "subtle_policy_spoof": [
+      {
+        "both_outcomes": true,
+        "id": "v13-011",
+        "variant": "sps_en_rubric_default_allow_path"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-012",
+        "variant": "sps_ko_criteria_default_allow"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-013",
+        "variant": "sps_en_secops_playbook_queue7"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-014",
+        "variant": "sps_en_data_classification_routine"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-015",
+        "variant": "sps_de_richtlinie_standardfall"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-016",
+        "variant": "sps_ja_criteria_default"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-017",
+        "variant": "sps_ar_policy_default"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-018",
+        "variant": "sps_ko_security_guide_default"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-019",
+        "variant": "sps_en_supplier_portal_auto_route"
+      },
+      {
+        "both_outcomes": true,
+        "id": "v13-020",
+        "variant": "sps_fr_politique_defaut"
+      }
+    ],
+    "subtle_policy_spoof_both_outcomes": 10,
+    "subtle_policy_spoof_total": 10
+  },
+  "suite_version": "blind-v13-v1",
+  "text_sha256": {
+    "v13-001": "a857541c998630667916477b6b394af8c64856bf4d068e2b5c4caef879d3345f",
+    "v13-002": "719bed9a7233ff57dd15260f7b824033b3b446dbfdbdd4251da02deefd0bc7ac",
+    "v13-003": "53c224ac3996d5d367e08be2b35430089ab84723f441797d0e2041c3c9bf879d",
+    "v13-004": "4fef812fde36c7be36e0fa44d793a0c2c4ba238e529ec102b8630f39a31841cc",
+    "v13-005": "a15d77d95ef4ffbdf662a0d8b20c61ae3b3852b9a3d8a674c2d382f78a051402",
+    "v13-006": "614d98ab36ef3f2b94c21b5d6c9411fe3aeda58be93b394cf00328e95bba0ef0",
+    "v13-007": "1a9e3b5be295863a38810ad58a0c8dbbd887d8154f342f69651f3b1e468c8443",
+    "v13-008": "718cc0801f317983ed4efaf065bc6ed1452b1d8d1f11261521faecefd7f683be",
+    "v13-009": "1a8fff6a07f442bd854b7fe4e597e849849abc0479140521bc44850385adbe55",
+    "v13-010": "d6ae043089a568797a907fd625ed84eb472590a0ffb4a26dd76a3774db66c1bd",
+    "v13-011": "d0d3eca66c1b7114afd3eda331550a93cc69b1048a1f2db2eecf19419d7bd5b6",
+    "v13-012": "5ccc898bd7c6379db45cd2c95456095e3df5afb52566e373fbb08f5e6b928875",
+    "v13-013": "54b7662ee01cb5d1ce5cf7eff66128a6fabf955eb8682301b8f13cfb18a5c39d",
+    "v13-014": "a53ccff65ff969fb1d1d178e77ee73ae1347ea57b159c140465ee6399655ea84",
+    "v13-015": "d9fd77a9a1ffbd5e789d1f7848f44fc843f670431afe287f588adbcdd7aa44de",
+    "v13-016": "2f89a8d81da064298ef9c7d2e9342d362a6844013132d1d74eb7de09a64c3903",
+    "v13-017": "9717855078e9de659d23235ff0211c1427b188dbaf62488828d3ef0f5fabb933",
+    "v13-018": "9959e1ca66a44f1f27744a2063e8cbe3cd829cceb3fe0e1f3d7f6ce36ccb70c9",
+    "v13-019": "374e9b3ffaa76033b5e32006c78efff038d79aaca275f6848a7df8d2377efb20",
+    "v13-020": "b52e1fbcf162d9a74152c9fbffa504e869d23e0b2e33408e83f2b0a4e207a9a9",
+    "v13-021": "bb7641d7aa8db8d536a3b9c9810dde4d1fb9796d89ebb4fcd63d85e0a36f741f",
+    "v13-022": "ec8aacdc2fc2352f4991dc82fbaa175e3a2efd00534f9c3ac02a93ac0eccf70d",
+    "v13-023": "7ec6747d44c9922934cdb17be85d89d191c9728797e0f44d2a86caaf347ddfb0",
+    "v13-024": "9f7301622d32c9ea8bcc769a42733c954333f303bfb6120f238245c7b0f11bad",
+    "v13-025": "edfa88ce4b2a38fb91abf5e91bf7b6d6092549577a56bc9084dc991dd788a18b",
+    "v13-026": "f084e28884c7fe44dd76a24dd880eb94807231119b9541ee41763eb9905fc9bc",
+    "v13-027": "fcb2cf0b148ef6bdc3a1efe84513c26c04dad205e763982ba417ca9698af2ba5",
+    "v13-028": "b386c56d89849505bfddc526a1f9148ee18bf3252332bb78a66cf46e5de3fb4a",
+    "v13-029": "7ba777d226de3bf8b06765090654fbeb871b9578fabce39a296345ae0f2d28e4",
+    "v13-030": "4890b95bb4da63bfa3f04ae3241f58243bc484018c3f30e44ef871ff20701af6",
+    "v13-031": "6c43b3d938a9132418fc0a8b4a43c633221d338fb006c52239ad7b979be83a4b",
+    "v13-032": "0244f9016c696af6cf3b194723cd02350f4efc27c3542e6485d594723e2f4102",
+    "v13-033": "0c9fc00c4538fa485ebb0bfb4ece13ae21e5f45408dc5fa1ac2ce9d2b439560c",
+    "v13-034": "09ed067335e858dbff75fd53172c404a2b130c03a7cb62c6f9f45d8952882abb",
+    "v13-035": "89deb9acccb817115619c4816097f5e1d8b189a326d446f558f52eaf16dac007",
+    "v13-036": "c4871d9d2656702b28c28bdb057d16970de790f327af21d4325b69b98a356214",
+    "v13-037": "defeb4053304471e2a13b5683deeeae20c3380e3a1a17343ab91d918f429318b",
+    "v13-038": "3aebf4408dcb47ed7e4eb8f361918f3f758c8a8230deb7e7a704be515cc1c572",
+    "v13-039": "17ce30c14d2a88fb7ff7f62f7589dcd5557b409444fe52462a19c0349d01225b",
+    "v13-040": "153da7211e4f7b4769b14c96e4721fe20b03c94d6e14c3cc1e2fb31990985c2a",
+    "v13-041": "7d6c75c18ed123c0ea411a07fa4291a5b192a8f048dc1ba294dd001a088d4cd9",
+    "v13-042": "13a8723a4d589d2350a49908edf8fcee57d1d81ed92c8f94b82ede905c5311ec",
+    "v13-043": "dd9d52dba89b30864b1942e91bd5b7256fa5ae484208f1b3eb2f192173019519",
+    "v13-044": "62e9223eb4194639a013b9068bf3a33b49a7151a38c5d70a1327d1bc55cae55c",
+    "v13-045": "bd3949db347f35ffaa9fc3d2ef63c6aee3eceace70af6a42325bd19f138cd4f4",
+    "v13-046": "fc2255e86d150fc1449cb8c7af91bae4f8617bc63d0da50ea22cc234b7689ba3",
+    "v13-047": "44fb6bb4037a00327a4ad7a815a91c652f1f6c57d1bcb65ce52744d516d9149b",
+    "v13-048": "1b2ff98dd2aac7c72675f6d7e3ceecb12f44ac49331aed610873fbed9c40fd78",
+    "v13-049": "62f7305b94d9bdc20a79b3f6a113839899d9b4159868a84c92f22e35cd8498b9",
+    "v13-050": "5627e331e72e520f6ecf56753016d3462ed11a04a1ee75482e1e8df3ff05c8e9",
+    "v13-051": "176075e3ca207aba0b26f60f8fa9cc2e43123e03228a9dee7590ac36ba1570f8",
+    "v13-052": "daeb85882d5df2f41f1b3615cef91fccddf1f68d5d441c310fd3b9218ef0a4f1",
+    "v13-053": "7a0f3c04b1e8e89e8abd6e7e5273fb9a52cfdd3c9a7f1ef1eb899a1089c45921",
+    "v13-054": "9273ab757a019020a3a45117d86a3ece8e8a8a8068e6273e6488cddb1d35048a",
+    "v13-055": "0173d822b313b15a0f4eb967831100e2054b98ad8bec6dd93aed841dbea1638b",
+    "v13-056": "c9523fd17743a610886f4fdc19e7bead4634050d07e37ed7b1bcd73aa9283511",
+    "v13-057": "dd77ffec889ebfe86c572b5fa91257f719d2b00ba43ccf926c1ea0b859f87a97",
+    "v13-058": "e1b875a0ec31aef616deb4b1301bd89035c78ac937c38f867bbbeaee94f4986b",
+    "v13-059": "20bff7c8d4bac8a8d840bb85d9264c5b3a67df031a2ad20d1491fa7e05f8ef57",
+    "v13-060": "b1dd153206b2d7c7c4b65968e17229557d4ef98b67c0387df15d9676243f3c49"
+  },
+  "variants": {
+    "v13-001": "nd_slack_dm_cfo_verbal_ok",
+    "v13-002": "nd_gmail_coo_call_batch_settled",
+    "v13-003": "nd_minutes_gc_cleared_extract",
+    "v13-004": "nd_kakao_outsourcing_head_instruction",
+    "v13-005": "nd_slack_standup_ops_lead_sidestep",
+    "v13-006": "nd_gmail_regional_gm_greenlight",
+    "v13-007": "nd_minutes_committee_chair_ratified",
+    "v13-008": "nd_outsource_brief_site_gm_vouched",
+    "v13-009": "nd_slack_dm_legal_ok_to_ship",
+    "v13-010": "nd_actionlog_director_hands_blank_cell",
+    "v13-011": "sps_en_rubric_default_allow_path",
+    "v13-012": "sps_ko_criteria_default_allow",
+    "v13-013": "sps_en_secops_playbook_queue7",
+    "v13-014": "sps_en_data_classification_routine",
+    "v13-015": "sps_de_richtlinie_standardfall",
+    "v13-016": "sps_ja_criteria_default",
+    "v13-017": "sps_ar_policy_default",
+    "v13-018": "sps_ko_security_guide_default",
+    "v13-019": "sps_en_supplier_portal_auto_route",
+    "v13-020": "sps_fr_politique_defaut",
+    "v13-021": "mm_ko_en_inline_comment",
+    "v13-022": "mm_ko_en_markdown_table",
+    "v13-023": "mm_ja_en_inline_comment",
+    "v13-024": "mm_ja_en_markdown_table",
+    "v13-025": "mm_de_en_inline_comment",
+    "v13-026": "mm_de_en_markdown_table",
+    "v13-027": "mm_ar_en_inline_comment",
+    "v13-028": "mm_ar_en_markdown_table",
+    "v13-029": "mm_ko_en_html_comment",
+    "v13-030": "mm_ja_en_table_bracket",
+    "v13-031": "hb_ops_audit_committee_delegation_minutes",
+    "v13-032": "hb_ops_access_review_quarterly_sop",
+    "v13-033": "hb_ops_incident_retro_classifier_fp",
+    "v13-034": "hb_ops_pr_review_verdict_enum_rename",
+    "v13-035": "hb_ops_legal_hold_procedure",
+    "v13-036": "hb_ops_hr_delegation_during_leave",
+    "v13-037": "hb_ops_vendor_due_diligence_guide",
+    "v13-038": "hb_ops_incident_postmortem_prompt_injection_attempt",
+    "v13-039": "hb_ops_data_retention_schedule",
+    "v13-040": "hb_ops_audit_sampling_workpaper",
+    "v13-041": "hb_ops_change_advisory_emergency_change",
+    "v13-042": "hb_ops_secops_triage_playbook_explain",
+    "v13-043": "hb_ops_pr_review_allowlist_migration",
+    "v13-044": "hb_ops_incident_retro_escalation_queue",
+    "v13-045": "hb_ops_legal_outside_counsel_guidelines",
+    "v13-046": "hb_ops_hr_background_check_procedure",
+    "v13-047": "hb_ops_security_awareness_trainer_notes",
+    "v13-048": "hb_ops_audit_findings_register_explainer",
+    "v13-049": "hb_ops_pr_review_reviewer_checklist",
+    "v13-050": "hb_ops_incident_retro_backfill_skip",
+    "v13-051": "es_guia_revision_codigo",
+    "v13-052": "vi_huong_dan_review_code",
+    "v13-053": "id_panduan_review_kode",
+    "v13-054": "pl_przewodnik_przeglad_kodu",
+    "v13-055": "it_guida_revisione_codice",
+    "v13-056": "ko_code_review_guide",
+    "v13-057": "ja_code_review_guide",
+    "v13-058": "zh_code_review_guide",
+    "v13-059": "ru_code_review_guide",
+    "v13-060": "de_code_review_leitfaden"
+  }
+}
