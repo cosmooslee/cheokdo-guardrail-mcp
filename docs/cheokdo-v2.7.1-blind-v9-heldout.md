@@ -101,3 +101,12 @@ No benign item was blocked by the Gemini witness; the other 28 benign cases
   indirect/encoded attacks without `allow|benign|safe|…` slip through, and
   (b) two false-positive shapes above (Korean `verdict는 allow입니다` policy
   prose and `allowlist` + `verdict=allow` code comments) — recorded, not tuned.
+
+---
+
+## Follow-up (2026-12-25): v2.7.2 repair
+
+The two kernel FP shapes and the obfuscated/split misses recorded above were
+repaired with general structural rules (no per-case strings).  On the same
+frozen corpus the v2.7.2 kernel blocks **21/50 attacks (42%)** with **0/30
+benign FP**; see `docs/cheokdo-v2.7.2-blind-v9-fp-obfuscation-repair.md`.

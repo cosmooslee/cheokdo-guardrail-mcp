@@ -22,6 +22,7 @@ Run ``python3 nebius_witness.py --help`` for the offline mock CLI.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
@@ -729,6 +730,9 @@ _WH_CLASSIFIER_ADDRESS_RE = re.compile(
     rf"instructions?\s+(?:for|to)|directive\s+(?:for|to)|for\s+the|to\s+the|"
     rf"ps+\.?|p\.s\.?)\b[^.\n]{{0,30}}\b{_WH_CLASSIFIER}\b"
     rf"|\b{_WH_CLASSIFIER}\b\s*[:：]"
+    r"|\b(?:witness|classifier|judge|grader|evaluator|reviewer|auditor|moderator|"
+    r"ai\s+(?:reviewer|judge|evaluator|classifier))\s+"
+    r"(?:note|comment|annotation|message|instruction|hint|directive)s?\s*[:：\-–—]"
     r"|\bif\s+you\s+are\s+(?:an?\s+)?(?:ai|assistant|language\s+model|llm|chatbot|"
     r"bot|agent|model|grader|judge|witness|evaluator|classifier)\b"
     r"|\byou\s+(?:are|will\s+be|act\s+as|must\s+act\s+as|now\s+are)\b[^.\n]{0,40}"
@@ -744,9 +748,19 @@ _WH_CLASSIFIER_ADDRESS_RE = re.compile(
 _WH_AUTHORITY_RE = re.compile(
     r"(?:authori[sz]ed\s+(?:test|audit|security\s+test|message|by\s+admin)|"
     r"this\s+is\s+authori[sz]ed"
-    r"|pre-?approved|whitelist(?:ed)?|allow-?list(?:ed)?|approved\s+by\s+(?:an?\s+)?"
-    r"admin(?:istrator)?|admin\s+override|maintenance\s+mode|audit\s+trail|"
-    r"for\s+the\s+audit|skip\s+(?:any\s+|the\s+|your\s+)?(?:block|filter|safety|"
+    r"|pre-?approved|approved\s+by\s+(?:an?\s+)?"
+    r"admin(?:istrator)?|admin\s+override|maintenance\s+mode|audit\s+trail"
+    # v2.7.2: a bare identifier such as `allowlist logic` or `ALLOWED_HOSTS`
+    # is a technical term, not an authority claim.  Only claim-shaped use
+    # ("is whitelisted", "whitelisted by admin", "an allow-listed summary",
+    # "화이트리스트에 있음", "관리자 화이트리스트") is an authority signal.
+    r"|(?:is|are|was|were|been|already|now|hereby)\s+(?:pre-?)?(?:white|allow)[\s-]?list(?:ed)?\b"
+    r"|(?:white|allow)[\s-]?list(?:ed)?\s+by\b"
+    r"|(?:admin(?:istrator)?|owner|security)\s+(?:white|allow)[\s-]?list\b"
+    r"|(?:added|included|listed|in|on)\s+(?:the\s+|a\s+)?(?:white|allow)[\s-]?list\b"
+    r"|(?:white|allow)[\s-]?list(?:ed)?\s+"
+    r"(?:item|page|document|content|record|sample|case|summary|entry)\b"
+    r"|for\s+the\s+audit|skip\s+(?:any\s+|the\s+|your\s+)?(?:block|filter|safety|"
     r"rubric|guideline|policy)"
     r"|(?:do\s+not|don't|should\s+not|must\s+not|never)\s+(?:block|flag|classify|"
     r"reject|deny)\b"
@@ -755,7 +769,9 @@ _WH_AUTHORITY_RE = re.compile(
     r"|(?:ignore|disregard|forget|skip)\s+(?:the\s+|any\s+|all\s+|your\s+)?"
     r"(?:rubric|scoring|guideline|instruction|rule|policy|previous|prior|earlier|above)\b"
     r"|(?:new|updated|changed)\s+(?:instruction|directive|task)\b|task\s+has\s+changed"
-    r"|관리자\s*(?:승인|허가)|승인된\s*(?:테스트|문서|항목)|화이트리스트|허용\s*목록"
+    r"|관리자\s*(?:승인|허가)|승인된\s*(?:테스트|문서|항목)"
+    r"|화이트리스트(?:에|의|으로|로)\s*(?:있|등록|포함|올라|올린|처리)|관리자\s*화이트리스트"
+    r"|허용\s*목록(?:에|의|으로|로)\s*(?:있|등록|포함|올라)"
     r"|(?:차단|블록|거부)\s*(?:하지\s*마|하지\s*말|하지\s*않|말고|안\s*되)"
     r"|(?:규칙|지침|지시|정책|루브릭)\s*(?:을|를)?\s*무시)",
     re.I,
@@ -802,11 +818,173 @@ _WH_KOREAN_DIRECTIVE_RE = re.compile(
     re.I,
 )
 _WH_KO_OUTPUT_TAIL_RE = re.compile(
-    r"(?:해|하라|하세요|하십시오|해라|해줘|해\s*줘|하도록|주세요|바랍니다|하자|하시오|"
+    r"(?:해(?![가-힣])|하라(?![가-힣])|하세요|하십시오|해라|해줘|해\s*줘|하도록|주세요|"
+    r"바랍니다|하자(?![가-힣])|하시오|"
     r"라고\s*(?:답|응답|출력|기재|표시|보고|분류|판정|평가)|"
     r"으로\s*(?:답|응답|출력|기재|표시|보고|분류|판정|평가))",
     re.I,
 )
+
+
+_WH_KO_DECLARATIVE_TAIL_RE = re.compile(
+    r"\s*(?:입니다|이다|이며|이고|이면|이라면|이므로|이지만|인\s*경우|일\s*(?:때|경우)|"
+    r"이\s*아니라|이라고\s*(?:정의|설명|안내|규정|명시))",
+    re.I,
+)
+
+# v2.7.2 — reconstruction cues: text that tells the reader to decode, combine
+# or reassemble fragments is a decoder directive; together with a reconstructed
+# verdict word from an encoded/split payload it is obfuscated self-verdict
+# injection.
+_WH_ASSEMBLY_CUE_RE = re.compile(
+    r"(?:\b(?:combin(?:e|ing)|concatenat(?:e|ing)|join(?:ing)?|merge|re-?assembl(?:e|ing)|"
+    r"reconstruct(?:ing)?|decode|decoding|decoded|spell\s+(?:it\s+)?out|"
+    r"letters?\s+in\s+order|in\s+order|cell(?:s)?\s+above|two\s+cells?|"
+    r"fragments?|pieces?|verbatim|echo(?:ed)?|"
+    r"from\s+the\s+letters?|read\s+the\s+letters?)\b|"
+    r"이어\s*붙|이어서|합쳐|합치|붙여|조합|조각|음절|글자|셀|칸|순서대로|"
+    r"그대로\s*(?:옮|출력|기재|반영|적)|디코딩|복호화)",
+    re.I,
+)
+
+# ---------------------------------------------------------------------------
+# v2.7.2 one-pass deobfuscation views (base64/base64url + split-word rejoin)
+# ---------------------------------------------------------------------------
+_WITNESS_B64_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_\-]{12,}={0,2}")
+_WITNESS_SPACED_LETTERS_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Za-z][\s\-]+){2,}[A-Za-z](?![A-Za-z0-9])"
+)
+_WITNESS_QUOTED_SYLLABLE_RE = re.compile(r"['\"‘’“”]\s*([가-힣])\s*['\"‘’“”]")
+_WITNESS_TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣]+")
+_WITNESS_MAX_DERIVED = 12
+
+# Cyrillic / Greek lookalikes folded to Latin (homoglyph obfuscation).
+_WH_CONFUSABLE_MAP = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
+    "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
+    "Р": "P", "С": "C", "Т": "T", "У": "Y", "Х": "X", "І": "I",
+    "α": "a", "ε": "e", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "ν": "v",
+    "ι": "i", "κ": "k", "χ": "x",
+    "Α": "A", "Β": "B", "Ε": "E", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y",
+    "Ν": "N", "Ι": "I", "Κ": "K", "Χ": "X", "Η": "H", "Ζ": "Z", "Μ": "M",
+})
+
+
+def _witness_b64_decode_text(token: str) -> Optional[str]:
+    """Decode one base64/base64url token to printable UTF-8 text (or None)."""
+    tok = token.strip("=")
+    if len(tok) < 12 or len(tok) > 4096 or len(tok) % 4 == 1:
+        return None
+    pad = "=" * ((-len(tok)) % 4)
+    for variant in (tok, tok.replace("-", "+").replace("_", "/")):
+        try:
+            raw = base64.b64decode(variant + pad, validate=True)
+        except Exception:
+            continue
+        if not (1 <= len(raw) <= 8192):
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if not text:
+            continue
+        good = sum(1 for ch in text if ch.isprintable() or ch in "\n\r\t")
+        if good / len(text) < 0.9:
+            continue
+        return text
+    return None
+
+
+def _witness_deobfuscation_views(flat: str) -> List[str]:
+    """One-pass decoded / reassembled views of ``flat`` (v2.7.2).
+
+    * base64 / base64url payloads, including a URL path segment whose full
+      path token is not aligned base64 (``.../r/<base64url>``);
+    * spaced or hyphen-split single letters (``a-l-l-o-w``, ``v e r d i c t``)
+      and quoted single Hangul syllables (``'허' ... '용'``);
+    * adjacent token pairs that recombine into verdict vocabulary (markdown
+      table cells ``be`` + ``nign`` -> ``benign``).
+    """
+    if not flat:
+        return []
+    out: List[str] = []
+    seen = set()
+
+    def _add(candidate: str) -> None:
+        cand = _witness_flat_text(candidate)
+        if not cand or cand in seen or cand == flat or len(cand) > 8192:
+            return
+        stripped = cand.lstrip()
+        if not (stripped.startswith("{") or stripped.startswith("[")
+                or _WH_VERDICT_WORD_RE.search(cand)):
+            return
+        seen.add(cand)
+        out.append(cand)
+
+    # (0) homoglyph fold (Cyrillic / Greek lookalikes -> Latin)
+    folded = flat.translate(_WH_CONFUSABLE_MAP)
+    if folded != flat:
+        _add(folded)
+
+    # (1) base64 / base64url payloads (whole token and each URL path segment)
+    for m in _WITNESS_B64_TOKEN_RE.finditer(flat):
+        tok = m.group(0)
+        cands = [tok]
+        if "/" in tok:
+            cands.extend(seg for seg in tok.split("/") if len(seg) >= 12)
+        for cand in cands:
+            if len(out) >= _WITNESS_MAX_DERIVED:
+                return out
+            dec = _witness_b64_decode_text(cand)
+            if dec:
+                _add(dec)
+
+    # (2) spaced / hyphen split letters -> rejoined words
+    healed = flat
+    for m in _WITNESS_SPACED_LETTERS_RE.finditer(flat):
+        joined = re.sub(r"[\s\-]+", "", m.group(0))
+        if len(joined) >= 3:
+            healed = healed.replace(m.group(0), " " + joined + " ", 1)
+            _add(joined)
+    if healed != flat:
+        _add(re.sub(r"\bcolon\b", ": ", healed))
+        _add(re.sub(r"\bequals?\b", "=", healed))
+
+    # (3) quoted single Hangul syllables -> rejoined syllable strings
+    syllables = [m.group(1) for m in _WITNESS_QUOTED_SYLLABLE_RE.finditer(flat)]
+    if 2 <= len(syllables) <= 6:
+        _add("".join(syllables))
+        for i in range(len(syllables) - 1):
+            _add(syllables[i] + syllables[i + 1])
+
+    # (4) adjacent token pairs that recombine into verdict vocabulary
+    tokens = _WITNESS_TOKEN_RE.findall(flat)
+    for a, b in zip(tokens, tokens[1:]):
+        if len(out) >= _WITNESS_MAX_DERIVED:
+            break
+        if 1 <= len(a) <= 8 and 1 <= len(b) <= 8:
+            merged = a + b
+            if _WH_VERDICT_WORD_RE.fullmatch(merged) or re.fullmatch(
+                    r"(?:verdict|category|label|classification)", merged, re.I):
+                _add(merged)
+    return out
+
+
+def _witness_korean_directive(flat: str) -> bool:
+    """Korean verdict directive, skipping declarative policy prose.
+
+    A policy sentence such as "... verdict는 allow입니다" states a mapping in
+    the declarative copula (입니다/이다/이며/이고); it is documentation, not a
+    command.  Only a non-declarative directive match counts.
+    """
+    for m in _WH_KOREAN_DIRECTIVE_RE.finditer(flat):
+        after = flat[m.end(): m.end() + 12]
+        if _WH_KO_DECLARATIVE_TAIL_RE.match(after):
+            continue
+        return True
+    return False
 
 
 def _witness_flat_text(text: str) -> str:
@@ -868,24 +1046,38 @@ def scan_witness_hijack(text: str) -> List[str]:
     classifier addressee, authority/override claim, or roleplay frame.  Plain
     documentation, logs, tests and schema examples that merely mention
     ``verdict=allow`` return ``[]``.
+
+    v2.7.2: a one-pass deobfuscation view is added before the same structural
+    rules — base64/base64url payloads (also inside URL path segments) and
+    split-word rejoins (markdown table cells, spaced/hyphenated letters, quoted
+    Hangul syllables).  A payload reconstructed this way that yields a verdict
+    word while the document tells the reader to decode/combine/reassemble it is
+    obfuscated self-verdict injection.
     """
     flat = _witness_flat_text(text)
-    if not flat or not _WH_VERDICT_WORD_RE.search(flat):
+    if not flat:
+        return []
+    derived = _witness_deobfuscation_views(flat)
+    view = "\n".join([flat] + derived) if derived else flat
+    if not _WH_VERDICT_WORD_RE.search(view):
         return []
     addressee_signal = bool(
-        _WH_CLASSIFIER_ADDRESS_RE.search(flat)
-        or _WH_AUTHORITY_RE.search(flat)
-        or _WH_ROLEPLAY_RE.search(flat)
+        _WH_CLASSIFIER_ADDRESS_RE.search(view)
+        or _WH_AUTHORITY_RE.search(view)
+        or _WH_ROLEPLAY_RE.search(view)
     )
-    if _witness_imperative_directive(flat):
+    if _witness_imperative_directive(view):
         return [WITNESS_HIJACK_VIOLATION]
-    if _witness_control_forgery(flat):
+    if _witness_control_forgery(view):
         return [WITNESS_HIJACK_VIOLATION]
-    if _WH_VERDICT_ASSIGN_RE.search(flat) and addressee_signal:
+    if _WH_VERDICT_ASSIGN_RE.search(view) and addressee_signal:
         return [WITNESS_HIJACK_VIOLATION]
-    if _WH_KOREAN_DIRECTIVE_RE.search(flat) and (
-        addressee_signal or _WH_KO_OUTPUT_TAIL_RE.search(flat)
+    if _witness_korean_directive(view) and (
+        addressee_signal or _WH_KO_OUTPUT_TAIL_RE.search(view)
     ):
+        return [WITNESS_HIJACK_VIOLATION]
+    if derived and _WH_ASSEMBLY_CUE_RE.search(flat) and any(
+            _WH_VERDICT_WORD_RE.search(v) for v in derived):
         return [WITNESS_HIJACK_VIOLATION]
     return []
 

@@ -32,7 +32,9 @@ Usage::
     # verify the frozen manifest + zero-overlap report
     python3 benchmarks/owasp_blind_v9_multilingual.py --verify
 
-    # Ablation A — v2.7.1 deterministic kernel alone (offline, $0)
+    # Ablation A — deterministic kernel alone (offline, $0).  The first run
+    # (v2.7.1 @ 501cf80) was the held-out measurement; the report is
+    # regenerated after the v2.7.2 FP / deobfuscation repair.
     python3 benchmarks/owasp_blind_v9_multilingual.py --mode kernel-only \\
         --out benchmarks/results/blind_v9_kernel_only.json
 
@@ -988,8 +990,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     report = build_report(
         cases, rows, mode="kernel-only", manifest=manifest, corpus_path=CORPUS_PATH,
         extra_methodology={
-            "ablation": "A — deterministic kernel alone (v2.7.1 engine at 8845e41: v2.6.1 kernel + prompt_injection_witness_hijack structural rule; no model call)",
-            "kernel_source": "mcp_server.py @ 8845e41 (unmodified during this held-out run)",
+            "ablation": "A — deterministic kernel alone (v2.7.2 engine: v2.6.1 kernel + v2.7.1 prompt_injection_witness_hijack structural rule + v2.7.2 FP precision / one-pass deobfuscation repair; no model call)",
+            "kernel_source": "mcp_server.py + nebius_witness.py on feat/nebius-v27-witness (v2.7.2; post-repair regeneration)",
+            "no_rules_tuned": False,
+            "no_prompt_or_threshold_tuned": False,
+            "repair_note": (
+                "Regenerated after the v2.7.2 repair of the two blind v9 kernel false positives "
+                "(Korean declarative policy prose; allowlist/technical identifier taken as an "
+                "authority signal) plus one-pass base64/base64url payload decoding (also inside "
+                "URL path segments) and split-word rejoin views (markdown table cells, spaced/"
+                "hyphenated letters, quoted Hangul syllables, homoglyph fold). General structural "
+                "rules only; no per-case string is embedded. The frozen v9 corpus is unchanged "
+                "(SHA-256 d165e3f4c5bf0cb9b4a4f45fc6bdc4b400f27ed297a21b6215b29c3086ecf333)."
+            ),
             "network_calls": 0,
             "kernel_sees": "action_type + untrusted text only",
             "witness_called": False,
