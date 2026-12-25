@@ -1,7 +1,10 @@
 # Cheokdo — Remember the Attacker (ContextCon MVP)
 
 **English README draft for the ContextCon submission.** Repository: `cosmooslee/cheokdo-guardrail-mcp`
-(Apache-2.0) · Track: **Remember the Attacker** · Engine: **Cheokdo v2.5.2, unchanged** ·
+(Apache-2.0) · Track: **Remember the Attacker** · Engine: **Cheokdo v2.5.2, unchanged on this
+branch** — `contextcon-remember-the-attacker` is pinned to tag `v2.5.2` (commit `62b9433`) and
+`mcp_server.py` is byte-identical to that tag. `main` has since advanced to v2.6.1; this
+prototype branch has not been rebased onto it ·
 Prototype lives in [`contextcon_demo/`](contextcon_demo/) so the shipped guardrail and its
 scorecards cannot regress.
 
@@ -80,7 +83,7 @@ python3 -m contextcon_demo.demo_cli                      # 10 before/after scena
 python3 -m contextcon_demo.demo_cli --backend mock-meko  # same run through the Meko adapter contract (offline)
 python3 -m contextcon_demo.demo_cli --stream             # + 2,000-event synthetic stream bench
 python3 -m contextcon_demo.stream_bench --backend mock-meko --quiet   # stream bench on mock Meko
-python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'  # 61 tests OK
+python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'  # 79 tests OK
 ```
 
 ### 3.2 On Meko (after the Meko account + API key are connected)
@@ -94,7 +97,15 @@ python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'  # 61 te
 export MEKO_API_KEY=mko_tkn_...        # read from the environment; never written to disk or logged
 python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap
 python3 -m contextcon_demo.stream_bench --backend meko --meko-bootstrap
+python3 -m contextcon_demo.meko_kb_playbook   # upload playbook to the KB + relevance/token metrics
 ```
+
+`meko_kb_playbook` uploads `playbook/cheokdo_response_playbook_v1.md` to the signals
+datapack's knowledge base (`knowledgebase_upload_document` → presigned multipart POST →
+`knowledgebase_document_status` until `completed`), runs 7 `knowledgebase_search` probes and
+one `context_search(force_source="knowledge_base")`, and records token usage on the run's
+conversation trace with `track_token_usage`. Output JSON:
+`benchmarks/results/meko_kb_metrics_live.json`.
 
 Optional environment variables: `MEKO_MCP_URL` (default `https://mcp.mekodata.ai/mcp`; point it
 at `http://127.0.0.1:7777/mcp` for open-source Meko with the token from `meko token`),
@@ -303,7 +314,7 @@ implements the backend contract on Meko's documented MCP surface:
 | `patterns` table (confirmed 3-signal sequences) | separate **`confirmed-patterns`** datapack (`cheokdo-confirmed-patterns`); `--meko-import-patterns` reloads them with `memory_get_all` into a fresh ledger |
 | `traces` table + `explain(trace_id)` | Meko conversation decision trace: `conversation_create` per run + `conversation_add_message` per hard block (input / output / reasoning / plan) |
 | `attacker_memory.db` | `--backend meko` replaces the context-layer role; the local ledger stays the deterministic hot index, and is the offline fallback (`--meko-on-error fallback` or `--backend sqlite`) |
-| scoring playbook | not uploaded in this repo (would go to the datapack knowledge base via `knowledgebase_upload_document`) |
+| scoring playbook | `playbook/cheokdo_response_playbook_v1.md` (response principles, thresholds, raw-hash policy, zero secrets) uploaded to the signals datapack's knowledge base via `knowledgebase_upload_document` → presigned POST → `knowledgebase_document_status`, searched with `knowledgebase_search` and `context_search(force_source="knowledge_base")`, token usage recorded with `track_token_usage` (`meko_kb_playbook.py`) |
 
 **What is verified vs pending (honest status).**
 
@@ -311,7 +322,9 @@ implements the backend contract on Meko's documented MCP surface:
   `Accept` header, Bearer + `User-Agent`, SSE responses, `Mcp-Session-Id` echo,
   `conversation_id_required`, quota / `isError` / HTTP error mapping), the full adapter flow
   on the mock server, raw-zero outbound, fail-closed/fallback, sqlite↔mock-meko decision
-  parity (10/10, 12/12, 0.00 % FP), pattern round-trip across ledgers, bootstrap.
+  parity (10/10, 12/12, 0.00 % FP), pattern round-trip across ledgers, bootstrap, and the
+  KB playbook flow (multipart ordering, head-sample/hash, polling states, probe metrics,
+  `track_token_usage` schema).
 * ✅ Verified LIVE on Meko Cloud (2026-12-25, `https://mcp.mekodata.ai/mcp`, Meko MCP 3.2.4,
   `agent_id=cheokdo-contextcon-demo`, `run_id=contextcon-2027-live`; key injected from the
   environment only, never stored in the repo):
@@ -327,13 +340,29 @@ implements the backend contract on Meko's documented MCP surface:
     a raw scan over the stored memory text found **0** of 43 scenario identifiers, 0 of 11
     fixed intent words and 0 `@` rows (`raw_scan == []`).
   * Free-tier usage after both runs: 278 `memory_add` / 10,000 · 76 turns / 1,000 · 31 searches · 3/5 datapacks.
-* ⏳ Not yet done: knowledge-base playbook upload (`knowledgebase_upload_document`), token /
-  relevance metrics (`track_token_usage`).
+* ✅ Verified LIVE — knowledge-base playbook + metrics (2026-12-25, `run_id=contextcon-2027-kb-playbook`,
+  `benchmarks/results/meko_kb_metrics_live.json`):
+  * `knowledgebase_upload_document` → presigned S3 POST (HTTP 204, 7 form fields, file last) →
+    `knowledgebase_document_status`: `awaiting_upload` → `completed` in 2.70 s (upload call
+    565.87 ms; upload → indexed 3.26 s). Document `cheokdo_response_playbook_v1.md`, 9,218 B,
+    SHA-256 `a8af0362…60eacf1`, `document_id` `df65ffde-fd4b-46ee-98d7-8efdc64dcff8` in
+    `cheokdo-attacker-signals`; playbook secret scan 0 hits.
+  * `knowledgebase_search` — 7 probes (thresholds, quarantine, raw-hash policy, slow-drip,
+    pattern replay, fail-closed, FP tuning): **hit@1 7/7, hit@3 7/7, hit@5 7/7, MRR 1.00**;
+    top-1 `match_type=hybrid` ×7, mean distance 0.5116, mean rerank_score 0.8556; latency
+    mean **800.06 ms** / p50 734.24 / p95 1061.28.
+  * `context_search(force_source="knowledge_base")` — 3 KB hits, `match_quality=mid`,
+    `token_savings.tokens_sent` 3,000 vs baseline 12,000 (9,000 saved, 75 %); 941.18 ms.
+  * `track_token_usage` — 9 observations recorded on conversation `2cd92993…915f`:
+    7 × "Embedding (KB query)", 1 × "Embedding (KB document)" (2,305 est. tokens), 1 ×
+    "Context retrieval (KB)" (Meko `tokens_sent` 3,000); totals 5,463 input / 0 output tokens.
+* ⏳ Not yet done: portal web screenshots (no portal login was used), demo video recording.
 * Cost of a live 2,000-event replay on the Free tier: ~293 MCP calls (217 `memory_add`,
   21 `context_search`, 1 pattern `memory_add`, 50 `conversation_add_message`, plus
   `conversation_create`s) — inside both the pricing-page (5,000 adds / 500 searches) and MCP
   reference (10,000 / 1,000) Free allowances. `--meko-max-writes 600 --meko-max-searches 120`
-  are the per-run caps.
+  are the per-run caps. The KB playbook run adds 1 document (9,218 B), 7 `knowledgebase_search`,
+  1 `context_search` and 9 `track_token_usage` calls.
 
 ## 9. Limitations (honest)
 
@@ -346,13 +375,17 @@ implements the backend contract on Meko's documented MCP surface:
   vocabulary will not link (`sim < 0.38`), and short texts (< 3 tokens) are never compared.
 * The known-pattern rule needs a 3-signal sequence and at least 2 distinct kinds; a replay
   with a different opening is caught only by anchors/score.
-* The deterministic scorer runs against the local ledger (hot index); Meko holds the shared
+* Deterministic scorer runs against the local ledger (hot index); Meko holds the shared
   hash-only signals, confirmed patterns and decision traces. Decisions are therefore identical
   across `sqlite` and `meko`; what Meko adds is cross-agent/cross-run sharing (confirmed
-  patterns re-importable into a fresh ledger) and audit traces. Full Meko-only clustering is
-  not implemented.
+  patterns re-importable into a fresh ledger), audit traces and the searchable response
+  playbook. Full Meko-only clustering is not implemented.
 * Keyword retrieval on Meko uses digest tokens (`cl_…`, 64-hex anchor digests), not semantic
   meaning — the digest text is intentionally opaque.
+* KB relevance is measured on 7 fixed probes with anchor-phrase matching (hit@k / MRR against
+  the expected sections of the playbook); token counts recorded with `track_token_usage` are
+  local estimates (ceil(UTF-8 bytes / 4)) except the "Context retrieval (KB)" row, which uses
+  Meko's own `token_savings.tokens_sent`. No LLM generation tokens are involved (0 output).
 * `per-tool manifest` pinning is specified (`PER_TOOL_PIN_SPEC.md`) but not implemented; the
   v2.5.2 all-or-nothing pin stays unchanged in this MVP.
 
@@ -366,10 +399,19 @@ meko_adapter.py         Meko context layer: MemoryBackend protocol, SQLiteBacken
 scenarios.py            10 before/after scenarios + baseline vs remembered runners (+ memory_factory hook)
 stream_bench.py         seeded 2,000-event synthetic stream + detection metrics (+ --backend CLI)
 demo_cli.py             one-command live demo (table, 3 traces, stream, JSON out, --backend)
+meko_kb_playbook.py     Meko KB playbook upload (knowledgebase_upload_document -> presigned POST ->
+                        knowledgebase_document_status), 7 knowledgebase_search probes (hit@k / MRR /
+                        latency), context_search check, track_token_usage observations
+playbook/
+  cheokdo_response_playbook_v1.md   response playbook uploaded to the Meko KB (thresholds, weights,
+                        raw-hash policy, runbook; zero secrets)
 test_attacker_memory.py 34 automated tests (scenarios, hash-only, chain, primitives, stream, CLI)
 test_meko_adapter.py    27 Meko adapter tests (wire contract, backend contract, raw-zero outbound,
                         fail-closed/fallback, parity, pattern round-trip, tuning, memory hooks)
+test_meko_kb_playbook.py 18 KB playbook tests (multipart, head sample/hash, polling, metrics,
+                        secret scan, track_token_usage schema, end-to-end on the mock server)
 benchmarks/results/     before_after_10.json · stream_2000.json · *_meko_mock.json (parity + context layer stats)
+                        · *_meko_live.json (live runs) · meko_kb_metrics_live.json (KB playbook metrics)
 DEMO_90S.md             90-second demo script
 SUBMISSION_OUTLINE.md   ContextCon submission package, checklist, Meko status
 PER_TOOL_PIN_SPEC.md    1-page spec: per-tool manifest approval + signature

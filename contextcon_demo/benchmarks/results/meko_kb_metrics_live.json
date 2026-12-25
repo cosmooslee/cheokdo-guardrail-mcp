@@ -1,0 +1,566 @@
+{
+  "schema": "cheokdo-meko-kb-metrics-1",
+  "title": "Meko Knowledge Base playbook upload + token / latency / relevance metrics (LIVE)",
+  "generated_at": "2026-12-25T10:46:32+09:00",
+  "run_id": "contextcon-2027-kb-playbook",
+  "meko": {
+    "mcp_url": "https://mcp.mekodata.ai/mcp",
+    "server_info": {
+      "name": "Meko MCP",
+      "version": "3.2.4",
+      "websiteUrl": "https://mekodata.ai",
+      "icons": [
+        {
+          "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABmJLR0QA/wD/AP+gvaeTAAABI0lEQVRYhe3VsS4EURTG8d8uoiBBFGqVgsYLCAnRKyT7HryAksoLSBSiVqiIkChWoiJRrAIVihUPsNlVWDKZvXfNboTmfslJJvf8z3e+mWRmSEpK+meVCjATmMUk3lHDc4Sdwkx7po47vPUbbgmnaKCVqSausZ65gTVctXtZtoFzLPeyuISdnFGsDnFQkN3FQJEAWwUN+6ntn5bP6Xzkv1lNzHcLsBcYusQqprGAoy4LjrHYZldwEWD2uwV4ycG3GM4xJZwEjM90vlVDuMlxr7HlowHTjQhbCbCVCLsZYEe+muUMOBYYfoqYPvTAPgbOxkMBQh+lVsQ0dN4L+72rHGj+qVKAFCAFGMxc133+47OqRubuA2wtwlYDbL1QuqSkpL/QB9QRlZZThrRgAAAAAElFTkSuQmCC",
+          "mimeType": "image/png",
+          "sizes": [
+            "32x32"
+          ]
+        }
+      ]
+    },
+    "protocol_version": "2025-03-26",
+    "agent_id": "cheokdo-contextcon-demo",
+    "requests": 27
+  },
+  "datapack": {
+    "name": "cheokdo-attacker-signals",
+    "datapack_id": "f5d33767-00cf-45f4-91fb-c13cb0cdae11"
+  },
+  "conversations": {
+    "bootstrap_id": "be75835510c243ffde0035ab4a368422",
+    "kb_run_id": "2cd92993aea6657b336f0ca86719915f"
+  },
+  "document": {
+    "filename": "cheokdo_response_playbook_v1.md",
+    "size": 9218,
+    "sha256": "a8af03623cdfa76e6e580bcb4b3b958eef54a9555b6472d462785f45860eacf1",
+    "document_key": "60e1111f-c44c-46d2-ad85-4275ad5f6987/f5d33767-00cf-45f4-91fb-c13cb0cdae11/a8af03623cdfa76e6e580bcb4b3b958eef54a9555b6472d462785f45860eacf1/cheokdo_response_playbook_v1.md",
+    "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+    "already_uploaded": false,
+    "upload_http_status": 204,
+    "presigned_fields_count": 7,
+    "index_state": "completed",
+    "index_states": [
+      {
+        "t_ms": 260.6,
+        "state": "awaiting_upload"
+      },
+      {
+        "t_ms": 2698.8,
+        "state": "completed"
+      }
+    ],
+    "index_message": "The file is indexed and searchable.",
+    "upload_call_ms": 565.87,
+    "upload_to_indexed_ms": 3264.74
+  },
+  "knowledgebase_search": {
+    "limit": 5,
+    "probes": [
+      {
+        "probe_id": "thresholds",
+        "query": "At what risk score does Cheokdo require a step-up challenge versus block the action?",
+        "anchors": [
+          "step-up threshold = 30",
+          "block threshold = 55"
+        ],
+        "n_results": 4,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.065089606,
+          "match_type": "hybrid",
+          "distance": 0.3678739276881109,
+          "rerank_score": 0.9971291732954204,
+          "chunk_chars": 1138
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.3678739276881109,
+            "rerank_score": 0.9971291732954204,
+            "contains_anchor": true
+          },
+          {
+            "rank": 2,
+            "match_type": "hybrid",
+            "distance": 0.5275369702025551,
+            "rerank_score": 0.9427995211486185,
+            "contains_anchor": false
+          },
+          {
+            "rank": 3,
+            "match_type": "hybrid",
+            "distance": 0.4931561724767063,
+            "rerank_score": 0.9246990331211511,
+            "contains_anchor": false
+          },
+          {
+            "rank": 4,
+            "match_type": "hybrid",
+            "distance": 0.41931968533801023,
+            "rerank_score": 0.873514732185791,
+            "contains_anchor": false
+          }
+        ],
+        "latency_ms": 919.44
+      },
+      {
+        "probe_id": "quarantine",
+        "query": "How long is a cluster quarantined after a block and what happens to retries during quarantine?",
+        "anchors": [
+          "quarantine_seconds = 43200",
+          "attacker_memory:quarantine_active",
+          "quarantined for 12 h"
+        ],
+        "n_results": 2,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.065562114,
+          "match_type": "hybrid",
+          "distance": 0.6041032133129544,
+          "rerank_score": 0.9854030455757594,
+          "chunk_chars": 1138
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.6041032133129544,
+            "rerank_score": 0.9854030455757594,
+            "contains_anchor": true
+          },
+          {
+            "rank": 2,
+            "match_type": "hybrid",
+            "distance": 0.6858315554430496,
+            "rerank_score": 0.6795332338473736,
+            "contains_anchor": true
+          }
+        ],
+        "latency_ms": 1061.28
+      },
+      {
+        "probe_id": "raw_hash_policy",
+        "query": "What data is hashed before it leaves the ledger and which raw identifiers are never sent to Meko?",
+        "anchors": [
+          "salted SHA-256",
+          "Raw identifiers are never stored"
+        ],
+        "n_results": 3,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.04735358,
+          "match_type": "hybrid",
+          "distance": 0.30935000198234064,
+          "rerank_score": 0.9989133084563069,
+          "chunk_chars": 871
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.30935000198234064,
+            "rerank_score": 0.9989133084563069,
+            "contains_anchor": true
+          },
+          {
+            "rank": 2,
+            "match_type": "hybrid",
+            "distance": 0.5344360551768033,
+            "rerank_score": 0.9956829289523079,
+            "contains_anchor": true
+          },
+          {
+            "rank": 3,
+            "match_type": "hybrid",
+            "distance": 0.5406994237238552,
+            "rerank_score": 0.7212721059943986,
+            "contains_anchor": false
+          }
+        ],
+        "latency_ms": 724.59
+      },
+      {
+        "probe_id": "slow_drip",
+        "query": "How does the slow-drip budget probe rule work and what is the probe amount ratio?",
+        "anchors": [
+          "probe_amount_ratio = 0.10",
+          "slow_drip"
+        ],
+        "n_results": 1,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.035462413,
+          "match_type": "hybrid",
+          "distance": 0.8383389552553077,
+          "rerank_score": 0.6348553971431401,
+          "chunk_chars": 756
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.8383389552553077,
+            "rerank_score": 0.6348553971431401,
+            "contains_anchor": true
+          }
+        ],
+        "latency_ms": 734.24
+      },
+      {
+        "probe_id": "pattern_replay",
+        "query": "How is a confirmed attack pattern recorded and how does it trigger on a new account replaying the same sequence?",
+        "anchors": [
+          "known_attacker_pattern",
+          "confirmed 3-signal pattern",
+          "cheokdo-confirmed-patterns"
+        ],
+        "n_results": 3,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.053175453,
+          "match_type": "hybrid",
+          "distance": 0.3857391249810638,
+          "rerank_score": 0.997976356494257,
+          "chunk_chars": 736
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.3857391249810638,
+            "rerank_score": 0.997976356494257,
+            "contains_anchor": true
+          },
+          {
+            "rank": 2,
+            "match_type": "hybrid",
+            "distance": 0.4933291937120431,
+            "rerank_score": 0.9290098380816965,
+            "contains_anchor": true
+          },
+          {
+            "rank": 3,
+            "match_type": "hybrid",
+            "distance": 0.4567553390557819,
+            "rerank_score": 0.6791362154032462,
+            "contains_anchor": true
+          }
+        ],
+        "latency_ms": 742.91
+      },
+      {
+        "probe_id": "fail_closed",
+        "query": "What is the fail-closed behavior when the Meko context layer is unavailable?",
+        "anchors": [
+          "MEKO_UNAVAILABLE",
+          "fail-closed"
+        ],
+        "n_results": 2,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.048634168,
+          "match_type": "hybrid",
+          "distance": 0.4911927027054577,
+          "rerank_score": 0.9956040692067636,
+          "chunk_chars": 760
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.4911927027054577,
+            "rerank_score": 0.9956040692067636,
+            "contains_anchor": true
+          },
+          {
+            "rank": 2,
+            "match_type": "hybrid",
+            "distance": 0.6259608826149645,
+            "rerank_score": 0.9824314311344333,
+            "contains_anchor": true
+          }
+        ],
+        "latency_ms": 710.13
+      },
+      {
+        "probe_id": "fp_tuning",
+        "query": "How was the false-positive rate tuned for benign high-frequency card spending?",
+        "anchors": [
+          "Volume-bonus repeat gate",
+          "0.00 %",
+          "0.52 %"
+        ],
+        "n_results": 1,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "hit_at_5": true,
+        "top1": {
+          "document_id": "df65ffde-fd4b-46ee-98d7-8efdc64dcff8",
+          "rank": 0.048634168,
+          "match_type": "hybrid",
+          "distance": 0.58445630795982,
+          "rerank_score": 0.3796472552558772,
+          "chunk_chars": 1409
+        },
+        "result_states": [
+          {
+            "rank": 1,
+            "match_type": "hybrid",
+            "distance": 0.58445630795982,
+            "rerank_score": 0.3796472552558772,
+            "contains_anchor": true
+          }
+        ],
+        "latency_ms": 707.81
+      }
+    ],
+    "latency_ms": [
+      919.44,
+      1061.28,
+      724.59,
+      734.24,
+      742.91,
+      710.13,
+      707.81
+    ],
+    "aggregate": {
+      "n_probes": 7,
+      "hit_at_1": {
+        "count": 7,
+        "rate": 1.0
+      },
+      "hit_at_3": {
+        "count": 7,
+        "rate": 1.0
+      },
+      "hit_at_5": {
+        "count": 7,
+        "rate": 1.0
+      },
+      "mrr": 1.0,
+      "mean_top1_distance": 0.5116,
+      "mean_top1_rerank_score": 0.8556,
+      "top1_match_types": {
+        "hybrid": 7
+      },
+      "latency_ms": {
+        "mean": 800.06,
+        "p50": 734.24,
+        "p95": 1061.28,
+        "max": 1061.28
+      }
+    }
+  },
+  "context_search_check": {
+    "query": "At what risk score does Cheokdo require a step-up challenge versus block the action?",
+    "latency_ms": 941.18,
+    "knowledge_base_hits": 3,
+    "top1_match_type": "hybrid",
+    "top1_distance": 0.3678739276881109,
+    "top1_rerank_score": 0.9971291732954204,
+    "match_quality": "mid",
+    "agent_hint": "Partial match: use these results, and tell the user what is missing.",
+    "token_savings": {
+      "total_tokens": 3000,
+      "knowledge_base": {
+        "tokens_sent": 3000,
+        "tokens_saved": 0
+      },
+      "tokens_saved": 9000
+    },
+    "results_buckets": [
+      "conversation",
+      "knowledge_base",
+      "memory"
+    ]
+  },
+  "token_usage": {
+    "method": "input_tokens are local estimates ceil(UTF-8 bytes / 4) for embedding sinks; the 'Context retrieval (KB)' row uses Meko's own token_savings.tokens_sent. output_tokens = 0 (no LLM generation in this run).",
+    "totals": {
+      "observations": 9,
+      "input_tokens": 5463,
+      "output_tokens": 0,
+      "total_tokens": 5463,
+      "ok": 9
+    },
+    "observations": [
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 21,
+        "output_tokens": 0,
+        "total_tokens": 21,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 24,
+        "output_tokens": 0,
+        "total_tokens": 24,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 25,
+        "output_tokens": 0,
+        "total_tokens": 25,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 21,
+        "output_tokens": 0,
+        "total_tokens": 21,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 28,
+        "output_tokens": 0,
+        "total_tokens": 28,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 19,
+        "output_tokens": 0,
+        "total_tokens": 19,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB query)",
+        "input_tokens": 20,
+        "output_tokens": 0,
+        "total_tokens": 20,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Embedding (KB document)",
+        "input_tokens": 2305,
+        "output_tokens": 0,
+        "total_tokens": 2305,
+        "model": "estimate:ceil(utf8_bytes/4)",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      },
+      {
+        "name": "Context retrieval (KB)",
+        "input_tokens": 3000,
+        "output_tokens": 0,
+        "total_tokens": 3000,
+        "model": "meko-context-search tokens_sent",
+        "ok": true,
+        "reply_keys": [
+          "recorded"
+        ],
+        "reply": {
+          "recorded": true
+        }
+      }
+    ]
+  },
+  "latency_ms": {
+    "kb_search": {
+      "mean": 800.06,
+      "p50": 734.24,
+      "p95": 1061.28,
+      "max": 1061.28
+    },
+    "context_search": 941.18,
+    "upload_call": 565.87,
+    "upload_to_indexed": 3264.74,
+    "total_run": 14115.15
+  },
+  "raw_scan": {
+    "playbook_secret_hits": [],
+    "clean": true
+  }
+}

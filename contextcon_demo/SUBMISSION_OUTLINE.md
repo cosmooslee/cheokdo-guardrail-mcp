@@ -115,6 +115,7 @@ double):
 | `memory_get_all` paginates (page_size ≤ 100) | `load_patterns` (confirmed patterns reload, `--meko-import-patterns`) |
 | `conversation_add_message` = decision trace (input / output / reasoning / plan) | `write_trace` on every hard block |
 | `datapack_list` / `datapack_create` | `bootstrap()` / `--meko-bootstrap` (creates `cheokdo-attacker-signals`, `cheokdo-confirmed-patterns`) |
+| `knowledgebase_upload_document` (presigned URL, head sample 3,072 B, SHA-256) → multipart POST → `knowledgebase_document_status`; `knowledgebase_search` (hybrid, `distance` / `match_type` / `rerank_score`); `track_token_usage` | `meko_kb_playbook.py` (uploads `playbook/cheokdo_response_playbook_v1.md`, 7 probes, token observations) |
 | Free tier (one-time): pricing page 5 datapacks · 500 turns · 5,000 adds · 500 searches each; MCP reference 10,000 adds · 1,000 searches | default caps `--meko-max-writes 600 --meko-max-searches 120`; stream run = 217 writes · 21 searches · 1 pattern · 50 trace turns (293 calls) |
 
 **One command (verified live 2026-12-25):**
@@ -123,6 +124,7 @@ double):
 export MEKO_API_KEY=mko_tkn_...
 python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap     # 10 scenarios, live Meko
 python3 -m contextcon_demo.stream_bench --backend meko --meko-bootstrap # 2,000-event stream, live Meko
+python3 -m contextcon_demo.meko_kb_playbook                            # KB playbook + relevance/token metrics
 ```
 
 **Live results (Meko MCP 3.2.4, `run_id=contextcon-2027-live`):** datapacks
@@ -135,13 +137,25 @@ python3 -m contextcon_demo.stream_bench --backend meko --meko-bootstrap # 2,000-
 Meko: 272 signal memories + 76 trace turns + 6 patterns; `raw_scan == []` (43 identifiers,
 11 intent words, 0 `@`); Free tier used 278/10,000 adds · 76/1,000 turns · 3/5 datapacks.
 
+**Live KB playbook + metrics (2026-12-25, `run_id=contextcon-2027-kb-playbook`,
+`benchmarks/results/meko_kb_metrics_live.json`):** `cheokdo_response_playbook_v1.md` (9,218 B,
+SHA-256 `a8af0362…60eacf1`) uploaded to the `cheokdo-attacker-signals` knowledge base —
+presigned POST HTTP 204, `awaiting_upload` → `completed` in 2.70 s, `document_id`
+`df65ffde-fd4b-46ee-98d7-8efdc64dcff8`, playbook secret scan 0 hits. 7 `knowledgebase_search`
+probes: **hit@1 7/7 · hit@3 7/7 · MRR 1.00**, top-1 `hybrid` ×7, mean distance 0.5116, mean
+rerank_score 0.8556, latency mean 800.06 ms / p95 1061.28. `context_search`
+(`force_source="knowledge_base"`): 3 KB hits, `match_quality=mid`, `token_savings.tokens_sent`
+3,000 (9,000 saved vs 12,000 baseline). 9 `track_token_usage` observations (7 KB query
+embeddings + 1 KB document embedding 2,305 est. tokens + 1 context retrieval 3,000 Meko
+`tokens_sent`); totals 5,463 input / 0 output.
+
 **Failure modes:** `--meko-on-error fail-closed` (default) → exit 2 with `MEKO_UNAVAILABLE`,
 never a fake success; `--meko-on-error fallback` → switches to `SQLiteBackend`, marks
 `degraded: true`. Offline dry-run: `--backend mock-meko --mock-meko-fault down|quota`.
 
 **Remaining (optional) steps:**
-1. Upload the scoring playbook to the knowledge base (`knowledgebase_upload_document`) and
-   record token usage on the live traces (`track_token_usage`).
+1. ✅ Done 2026-12-25: KB playbook upload (`knowledgebase_upload_document`) + token / relevance
+   metrics (`track_token_usage`) → `meko_kb_metrics_live.json`.
 2. Record the demo video from the live captures (`captures/09`–`12` in the pitch pack).
 
 If the live server's reply shape differs from the documented one, the client fails with a
@@ -170,7 +184,7 @@ walkthroughs, Meko integration status, limitations, file map).
 | Date | Task |
 | --- | --- |
 | 2026-12-25 | ✅ Meko adapter (`meko_adapter.py`) + `--backend` + mock contract tests + FP tuning (0.52 % → 0.00 %) |
-| 2026-12-25 ~ 12-27 | Live Meko run with the key (`--backend meko --meko-bootstrap`), save live results |
-| 2026-12-29 ~ 01-05 | Token/relevance metrics + optional knowledge-base playbook upload |
+| 2026-12-25 | ✅ Live Meko run #1/#2 (10 scenarios, 2,000-event stream) + KB playbook upload + token/relevance metrics |
+| 2026-12-29 ~ 01-05 | *(done 12-25)* KB playbook + `meko_kb_metrics_live.json` · optional pitch-deck refresh |
 | 2027-01-06 ~ 01-12 | 3–4 min video (90 s cut + Meko portal trace view), final README |
 | 2027-01-13 ~ 01-16 | Fresh-clone reproducibility check, submit on HackerEarth (deadline 01-18 16:59 KST) |

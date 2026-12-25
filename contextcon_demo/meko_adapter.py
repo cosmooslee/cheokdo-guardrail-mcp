@@ -1162,6 +1162,8 @@ class MockMekoServer:
     _TOOLS = frozenset({
         "conversation_create", "conversation_add_message", "datapack_list", "datapack_create",
         "memory_add", "context_search", "memory_search", "memory_get_all",
+        "knowledgebase_upload_document", "knowledgebase_document_status",
+        "knowledgebase_search", "track_token_usage",
     })
 
     def __init__(self, *, sse_mode: bool = False, session_header: bool = False, down: bool = False,
@@ -1185,6 +1187,11 @@ class MockMekoServer:
         self.conversations_by_session: Dict[str, str] = {}
         self.memories: Dict[str, List[Dict[str, Any]]] = {}
         self.turns: Dict[str, List[Dict[str, Any]]] = {}
+        self.kb_documents: Dict[str, Dict[str, Any]] = {}
+        self.kb_status_sequence: List[str] = ["indexing", "completed"]
+        self.kb_uploads: List[Dict[str, Any]] = []
+        self.token_usage: List[Dict[str, Any]] = []
+        self._kb_seq = 0
         self._session_id = ""
 
     # -- transport ---------------------------------------------------------
@@ -1377,19 +1384,120 @@ class MockMekoServer:
         return hits[:limit]
 
     def _tool_context_search(self, args: Mapping[str, Any]) -> Dict[str, Any]:
-        hits = self._search(args)
-        sent = 200 * len(hits)
+        force = str(args.get("force_source") or "auto")
+        hits = self._search(args) if force in ("auto", "memory") else []
+        kb_hits = self._kb_search(args) if force in ("auto", "knowledge_base") else []
+        sent = 200 * (len(hits) + len(kb_hits))
         return {
             "results": {
-                "knowledge_base": [],
+                "knowledge_base": kb_hits,
                 "memory": hits,
                 "conversation": {"hits": [], "thread": []},
             },
             "token_savings": {"tokens_sent": sent, "tokens_saved": max(0, 10000 - sent),
                               "baseline_tokens": 10000},
-            "match_quality": "high" if hits else "none",
+            "match_quality": "high" if (hits or kb_hits) else "none",
             "agent_hint": "mock Meko context search",
         }
+
+    # -- knowledge base + token usage (contract surface for meko_kb_playbook) --
+
+    def register_kb_chunks(self, document_key: str, text: str) -> int:
+        """Split a markdown document on '## ' headings for the mock KB search."""
+        doc = self.kb_documents[document_key]
+        chunks = [c.strip() for c in re.split(r"(?m)^## ", text) if c.strip()]
+        doc["chunks"] = chunks
+        return len(chunks)
+
+    def _kb_search(self, args: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        query = str(args.get("query") or "")
+        datapack = str(args.get("datapack_id") or "meko_default_datapack")
+        try:
+            limit = max(1, int(args.get("limit") or 10))
+        except (TypeError, ValueError):
+            limit = 10
+        tokens = {t for t in re.findall(r"[a-z0-9_]+", query.lower()) if len(t) >= 3}
+        scored: List[Tuple[float, str, int, str, Dict[str, Any]]] = []
+        for key, doc in self.kb_documents.items():
+            if doc["datapack"] != datapack:
+                continue
+            for index, chunk in enumerate(doc.get("chunks") or []):
+                chunk_tokens = {t for t in re.findall(r"[a-z0-9_]+", chunk.lower()) if len(t) >= 3}
+                overlap = len(tokens & chunk_tokens)
+                if overlap == 0:
+                    continue
+                scored.append((overlap / max(1, len(tokens)), key, index, chunk, doc))
+        scored.sort(key=lambda row: (-row[0], row[1], row[2]))
+        results: List[Dict[str, Any]] = []
+        for rank, (score, key, index, chunk, doc) in enumerate(scored[:limit], 1):
+            results.append({
+                "id": f"{key}#{index}", "chunk_text": chunk,
+                "document_id": doc.get("document_id") or key,
+                "distance": round(1.0 - score, 4), "match_type": "hybrid",
+                "rerank_score": round(score, 4), "rank": rank,
+            })
+        return results
+
+    def _tool_knowledgebase_upload_document(self, args: Mapping[str, Any]) -> Dict[str, Any]:
+        filename = str(args.get("filename") or "")
+        try:
+            size = int(args.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        content_hash = str(args.get("content_hash") or "")
+        head = str(args.get("content_head_base64") or "")
+        if not filename or size <= 0 or not content_hash or not head:
+            return {"error": "VALIDATION_ERROR",
+                    "detail": "filename, size, content_hash, content_head_base64 are required"}
+        datapack = str(args.get("datapack_id") or "meko_default_datapack")
+        for key, doc in self.kb_documents.items():
+            if doc["datapack"] == datapack and doc["content_hash"] == content_hash:
+                return {"datapack_id": datapack, "url": "", "key": key,
+                        "already_uploaded": True, "existing_filename": doc["filename"]}
+        self._kb_seq += 1
+        key = f"kb/{datapack}/doc-{self._kb_seq}"
+        self.kb_documents[key] = {
+            "filename": filename, "size": size, "content_hash": content_hash,
+            "content_head_base64": head, "datapack": datapack,
+            "state_index": 0, "chunks": [], "document_id": "",
+        }
+        self.kb_uploads.append({k: args.get(k) for k in
+                                ("filename", "size", "content_hash", "content_head_base64", "datapack_id")})
+        return {"datapack_id": datapack, "url": f"https://mock-presigned.s3.local/{key}",
+                "fields": {"key": key, "policy": "mock-policy", "x-amz-signature": "mock"},
+                "key": key, "already_uploaded": False}
+
+    def _tool_knowledgebase_document_status(self, args: Mapping[str, Any]) -> Dict[str, Any]:
+        key = str(args.get("document_key") or "")
+        doc = self.kb_documents.get(key)
+        if doc is None:
+            return {"error": "NOT_FOUND", "detail": f"unknown document_key {key}"}
+        sequence = self.kb_status_sequence or ["completed"]
+        state = sequence[min(doc["state_index"], len(sequence) - 1)]
+        doc["state_index"] += 1
+        payload: Dict[str, Any] = {
+            "document_key": key, "state": state, "filename": doc["filename"], "size": doc["size"],
+            "message": "" if state == "completed" else f"document is {state}",
+        }
+        if state == "completed":
+            if not doc.get("document_id"):
+                doc["document_id"] = "doc-" + key.rsplit("/", 1)[-1]
+            payload["document_id"] = doc["document_id"]
+        return payload
+
+    def _tool_knowledgebase_search(self, args: Mapping[str, Any]) -> Dict[str, Any]:
+        hits = self._kb_search(args)
+        return {"results": hits, "count": len(hits)}
+
+    def _tool_track_token_usage(self, args: Mapping[str, Any]) -> Dict[str, Any]:
+        record = dict(args)
+        input_tokens = int(record.get("input_tokens") or 0)
+        output_tokens = int(record.get("output_tokens") or 0)
+        total = record.get("total_tokens")
+        total_tokens = int(total) if total is not None else input_tokens + output_tokens
+        self.token_usage.append(record)
+        return {"recorded": True, "name": record.get("name"),
+                "usage": {"input": input_tokens, "output": output_tokens, "total": total_tokens}}
 
     def _tool_memory_search(self, args: Mapping[str, Any]) -> Dict[str, Any]:
         return {"results": self._search(args)}
