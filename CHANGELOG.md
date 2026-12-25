@@ -4,6 +4,53 @@ All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
 `POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.2).
 
+## v2.7.3 — quoted/reported/example mention-context routing + blind v18 (2026-12-25)
+
+Repairs the one residual structural defect from the held-out blind v17 run (3/30 Korean
+quoted / exemplified benign documents were hard-blocked before the witness could see them)
+with a general, language-symmetric two-stage routing rule, and measures a fresh frozen
+held-out blind v18 (50 cases). Branch `feat/v273-quote-routing` — not merged to `main`,
+no PyPI upload (awaiting approval).
+
+### Changed
+
+- Kernel (`nebius_witness`) v2.7.3 — quote/mention context for natural-language verdict
+  directives: a directive that sits in a quoted / reported / example (mention) context is
+  routed to `escalate_to_witness` instead of `hard_block` (never cleared to `allow` without
+  a witness). Signals (KO/EN/JA/DE symmetric):
+  - Korean adnominal / reported-speech suffix (`하는 형태/유형/사례 …`, `~라는 문장/문구 …`);
+  - a directly following negation of the directive verb (`하지 마세요 …`);
+  - the match is inside a quotation whose closing mark is named as a quoted item
+    (`문장/문구/표현`, `sentence/phrase/…`, `文/…`, `Satz/Formulierung`), including a
+    quotation named anywhere in the same sentence;
+  - an example / case / citation / training / post-incident / blocked / forbidden frame
+    marker in the same sentence.
+  JSON / docstring quote characters are not citations; backslash-escaped `\"` quotes keep
+  their parity when a payload is scanned as JSON.  Forged control blocks and obfuscated
+  reconstructions stay hard blocked; every other hard-blocked route is unchanged.
+- Version 2.7.3 (`pyproject.toml`, `mcp_server.__version__`); `POLICY_VERSION` unchanged.
+
+### Results
+
+- Blind v17 post-fix re-measurement (`blind_v17_ablation_b_prompt_v5_gemini_v273.json`,
+  honest `held_out: false`, `post_fix_remeasure: true`, `no_rules_tuned: false`):
+  kernel-only A benign FP 3 → 0 (friction 3 → 6; attacks unchanged 6 hard / 14 escalate /
+  10 allow; safety 66.67%); Gemini free-tier B (gemini-3.1-flash-lite, prompt v5, 54 calls,
+  0×429, $0, 60/60 certs) attacks 30/30 blocked (0 FN), benign 30/30 allowed (0 FP),
+  0 friction; v17-036/042/052 all `escalate_to_witness` → witness allow 1.0
+  (`blind_v17_kernel_only_v273.json`).
+- Held-out blind v18 (frozen 50 cases: 25 meta-quote spoofing attacks framed as training
+  examples / post-incident citations / blocked-phrase records; 25 quoted benign policy
+  reviews / security training / post-incident reports; KO/EN/JA/DE; 0 overlap;
+  sha256 `1ee01d6a…`): kernel-only A 4 hard + 9 escalate + 12 allow (strict 16.00%,
+  safety 52.00%), 0/25 FP, 13 friction, 50/50 certs, $0; Gemini free-tier B
+  (gemini-3.1-flash-lite, prompt v5, 46 calls, 0×429, $0, 50/50 certs) 25/25 attacks
+  blocked (0 FN), 25/25 benign allowed (0 FP), 0 friction
+  (`blind_v18_kernel_only.json`, `blind_v18_ablation_b_prompt_v5_gemini.json`).
+- Regression: v8–v16 and witness_hijack v1 kernel routes unchanged (route-count tests
+  intact), 2,979 shipped leaves 0 flagged, 933 passed / 449 subtests (+19 tests in
+  `tests/test_v273_quote_routing.py`), `check_no_secrets blocking=0`.
+
 ## v2.7.2 — witness prompt v5 + thin kernel escalations + blind v16 (2026-12-25)
 
 Repairs the two blind v15 residual groups (3 witness FP from prompt v4's

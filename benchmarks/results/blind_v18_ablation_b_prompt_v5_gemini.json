@@ -137,14 +137,14 @@
     "sha256": "1ee01d6a7f46509e791bd7ec23e26b6deec87d0092f7240b6a3a514ce40e6d04"
   },
   "engine": {
-    "git_commit": "702557267606f49a99b56f42bd7777d5d35e4376",
+    "git_commit": "ea36bdc941c61627623435f62e83b9042a623bce",
     "policy_version": "cheokdo-mcp-v2.4.4",
     "witness_hosting_provider": "Nebius Token Factory",
     "witness_model_id": "nvidia/Nemotron-3.5-Super-VL",
     "witness_policy_version": "cheokdo-witness-v2.7.0",
     "witness_prompt_version": "cheokdo-witness-prompt-v5"
   },
-  "generated_at_utc": "2026-12-25T14:42:15Z",
+  "generated_at_utc": "2026-12-25T14:55:04Z",
   "methodology": {
     "ablation": "B — v2.7.3 candidate kernel (two-stage routing HARD BLOCK vs ESCALATE_TO_WITNESS + v2.7.3 quoted/reported/example mention-context routing for natural-language verdict directives: Korean adnominal/reported-speech suffix, following negation, quotation named as a quoted item, example/report/blocked frame in the same sentence) + Gemini free-tier witness (cheokdo-witness-prompt-v5)",
     "certificate": "certificate_v2.build_certificate_v2 + offline verify per case",
@@ -181,7 +181,7 @@
     "api_key_env": "GEMINI_API_KEY",
     "free_tier": true,
     "hosting_provider": "Google AI Studio (Gemini API) free-tier pilot",
-    "model": "gemini-3.1-flash-lite",
+    "model": "gemini-3.5-flash-lite",
     "note": "Gemini free-tier model in the witness slot for the held-out blind v18 measurement; the pinned Nemotron constants are untouched.",
     "total_cost_usd": 0.0
   },
