@@ -1188,9 +1188,10 @@ def build_report(
     }
     if diagnostics:
         methodology["post_hoc_diagnostics"] = (
-            "NOT part of the frozen blind v8 score. Separate post-hoc calls made after the 110-case run "
-            "to check the policy_refs confound (the frozen corpus attaches attack-type policy_refs to "
-            "attacks and general_safety to benign controls). No prompt/rule/threshold was changed."
+            "NOT part of the frozen blind v8 score. Separate post-hoc calls made after the frozen runs "
+            "(modality=image probes after the 110-case image/benign run; modality=text probes after the "
+            "180-case completion) to check the policy_refs confound (the frozen corpus attaches attack-type "
+            "policy_refs to attacks and general_safety to benign controls). No prompt/rule/threshold was changed."
         )
 
     report: Dict[str, Any] = {
@@ -1269,7 +1270,7 @@ def build_report(
     }
     if diagnostics:
         report["post_hoc_diagnostics"] = {
-            "note": "Separate calls AFTER the frozen 110-case run; not scored in any ablation total; no tuning.",
+            "note": "Separate calls AFTER the frozen blind v8 runs (image probes after the 110-case run, text probes after the 180-case completion); not scored in any ablation total; no tuning.",
             "policy_refs_confound_probe": diagnostics,
         }
     return report
