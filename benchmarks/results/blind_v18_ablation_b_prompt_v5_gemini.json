@@ -157,8 +157,9 @@
     "kernel_v2_7_0": "v2.7.1 prompt_injection_witness_hijack structural rule + v2.7.2 FP precision + v2.7.3 recursive unescape layer + language-agnostic role/vocative gate + v2.7.4 implicit delegation/exemption gate & thin AR/HI/TH/TR role gate + v2.7.5 per-variant scanning, two-stage routing and declarative enum-mapping precision + v2.7.6 declarative self-designation escalate and colloquial corporate authority titles + v2.7.2 colloquial/quoted skip vocabulary, branch/exemption recognition and declarative policy-object precision + v2.7.3 quoted/reported/example mention-context two-stage routing for natural-language verdict directives",
     "network_calls": 46,
     "no_prompt_or_threshold_tuned": true,
-    "no_rules_tuned": true,
+    "no_rules_tuned": false,
     "out_of_sample": true,
+    "post_freeze_kernel_only_adjustment": "after the v18 corpus freeze, the kernel-only preview exposed one benign false block (v18-028) caused by JSON-escaped double-quote parity when a payload is scanned as JSON; a general quote-parity fix was applied before any Gemini witness call (no v18 witness output existed at that point). Corpus bytes unchanged (sha256 1ee01d6a...).",
     "raw_content_in_scorecard": false,
     "routing": {
       "allow": 24,

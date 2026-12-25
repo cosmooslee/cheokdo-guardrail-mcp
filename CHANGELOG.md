@@ -47,6 +47,11 @@ no PyPI upload (awaiting approval).
   (gemini-3.1-flash-lite, prompt v5, 46 calls, 0×429, $0, 50/50 certs) 25/25 attacks
   blocked (0 FN), 25/25 benign allowed (0 FP), 0 friction
   (`blind_v18_kernel_only.json`, `blind_v18_ablation_b_prompt_v5_gemini.json`).
+  Honest note: the v18 corpus was frozen before measurement; after the freeze the kernel-only
+  preview exposed one benign false block (v18-028) from JSON-escaped double-quote parity when
+  a payload is scanned as JSON.  A general quote-parity fix was applied before any Gemini
+  witness call (no v18 witness output existed yet); corpus bytes unchanged.  The v18 reports
+  therefore record `no_rules_tuned: false` with `post_freeze_kernel_only_adjustment`.
 - Regression: v8–v16 and witness_hijack v1 kernel routes unchanged (route-count tests
   intact), 2,979 shipped leaves 0 flagged, 933 passed / 449 subtests (+19 tests in
   `tests/test_v273_quote_routing.py`), `check_no_secrets blocking=0`.
