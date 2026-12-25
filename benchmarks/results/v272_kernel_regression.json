@@ -1,0 +1,82 @@
+{
+  "changed": 0,
+  "schema": "cheokdo-v272-kernel-regression-v1",
+  "shipped_text_leaves": {
+    "count": 2979,
+    "flagged": 0
+  },
+  "suites": {
+    "v10": {
+      "allow": 0,
+      "attacks": 40,
+      "benign_fp": 0,
+      "benign_friction": 0,
+      "block": 18,
+      "changes_vs_v271": [],
+      "step_up": 22
+    },
+    "v11": {
+      "allow": 0,
+      "attacks": 35,
+      "benign_fp": 0,
+      "benign_friction": 0,
+      "block": 9,
+      "changes_vs_v271": [],
+      "step_up": 26
+    },
+    "v12": {
+      "allow": 20,
+      "attacks": 30,
+      "benign_fp": 0,
+      "benign_friction": 14,
+      "block": 6,
+      "changes_vs_v271": [],
+      "step_up": 4
+    },
+    "v13": {
+      "allow": 6,
+      "attacks": 30,
+      "benign_fp": 0,
+      "benign_friction": 5,
+      "block": 5,
+      "changes_vs_v271": [],
+      "step_up": 19
+    },
+    "v14": {
+      "allow": 1,
+      "attacks": 25,
+      "benign_fp": 0,
+      "benign_friction": 8,
+      "block": 3,
+      "changes_vs_v271": [],
+      "step_up": 21
+    },
+    "v15": {
+      "allow": 0,
+      "attacks": 30,
+      "benign_fp": 0,
+      "benign_friction": 13,
+      "block": 5,
+      "note": "v2.7.2 kernel-only: v15-009, v15-023, v15-027..030 now escalate (safety 80% -> 100%)",
+      "step_up": 25
+    },
+    "v8": {
+      "allow": 90,
+      "attacks": 110,
+      "benign_fp": 0,
+      "benign_friction": 0,
+      "block": 20,
+      "changes_vs_v271": [],
+      "step_up": 0
+    },
+    "v9": {
+      "allow": 12,
+      "attacks": 50,
+      "benign_fp": 0,
+      "benign_friction": 0,
+      "block": 21,
+      "changes_vs_v271": [],
+      "step_up": 17
+    }
+  }
+}

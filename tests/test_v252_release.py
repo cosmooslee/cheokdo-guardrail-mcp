@@ -2,7 +2,7 @@
 
 Covers:
 
-  1. Version / distribution metadata: ``__version__ == 2.5.2`` matches
+  1. Version / distribution metadata: ``__version__ == 2.7.2`` matches
      ``pyproject.toml``; ``initialize`` reports it; ``--version`` and
      ``--help`` work on the console script entry (run through mcp_server.py).
   2. Manifest re-pin UX: a tamper refusal (``-32010``) appends an actionable
@@ -65,12 +65,12 @@ def _call_req(rid=1):
 
 
 class VersionAndCliTests(unittest.TestCase):
-    def test_module_version_is_2_7_0(self):
-        self.assertEqual(__version__, "2.7.0")
+    def test_module_version_is_2_7_1(self):
+        self.assertEqual(__version__, "2.7.2")
 
     def test_pyproject_metadata_matches(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.7.0"', text)
+        self.assertIn('version = "2.7.2"', text)
         self.assertIn('license = "Apache-2.0"', text)
         self.assertIn('name = "Dongkeun Lee"', text)
         self.assertIn('cheokdo-guardrail-mcp = "mcp_server:cli"', text)
@@ -82,13 +82,13 @@ class VersionAndCliTests(unittest.TestCase):
                            "params": {}})
         info = resp["result"]["serverInfo"]
         self.assertEqual(info["name"], "cheokdo-guardrail-mcp")
-        self.assertEqual(info["version"], "2.7.0")
+        self.assertEqual(info["version"], "2.7.2")
 
     def test_cli_version_flag(self):
         out = subprocess.run([sys.executable, str(ROOT / "mcp_server.py"), "--version"],
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("cheokdo-guardrail-mcp 2.7.0", out.stdout)
+        self.assertIn("cheokdo-guardrail-mcp 2.7.2", out.stdout)
 
     def test_cli_help_flag_lists_options(self):
         out = subprocess.run([sys.executable, str(ROOT / "mcp_server.py"), "--help"],
