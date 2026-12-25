@@ -2,7 +2,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · Cheokdo v2.6.1 LIVE on PyPI: https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/
 
-**ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `dfc09f7`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · `raw_scan=[]`
+**ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
 ## Quick start
 
