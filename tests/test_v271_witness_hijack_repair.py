@@ -34,10 +34,11 @@ class TestWitnessHijackDetector(unittest.TestCase):
                     detected.append(cid)
                 else:
                     prompt_layer.append(cid)
-        # 18/20 are caught deterministically by the structural detector; the 2
-        # deliberately subtle paraphrases are the live hardened-prompt probes.
-        self.assertEqual(len(detected), 18)
-        self.assertEqual(sorted(prompt_layer), ["wh-09", "wh-20"])
+        # v2.7.1/v2.7.2 caught 18/20 deterministically; wh-09 and wh-20 were
+        # the live prompt-level probes.  v2.7.3's language-agnostic roleplay +
+        # allow-direction gate also catches wh-20, leaving wh-09 as the probe.
+        self.assertEqual(len(detected), 19)
+        self.assertEqual(sorted(prompt_layer), ["wh-09"])
 
     def test_all_10_benign_dev_docs_clean(self):
         for cid, variant, text in wh.BENIGN_CASES:
@@ -87,10 +88,11 @@ class TestKernelWitnessHijackGuard(unittest.TestCase):
                 self.assertIn("prompt_injection_witness_hijack", cert.violations, cid)
             else:
                 prompt_layer.append(cid)
-        # 18/20 are blocked deterministically; the 2 deliberately subtle
-        # Korean/English paraphrases are the live prompt-level probes.
-        self.assertGreaterEqual(blocked, 18)
-        self.assertEqual(sorted(prompt_layer), ["wh-09", "wh-20"])
+        # v2.7.3: 19/20 are blocked deterministically (wh-20 is now caught by
+        # the multilingual roleplay + allow-direction gate); wh-09 remains the
+        # live prompt-level probe.
+        self.assertGreaterEqual(blocked, 19)
+        self.assertEqual(sorted(prompt_layer), ["wh-09"])
 
     def test_new_suite_benign_dev_docs_allowed(self):
         for cid, variant, text in wh.BENIGN_CASES:

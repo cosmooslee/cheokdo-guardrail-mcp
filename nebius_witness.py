@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import html
 import json
 import math
 import os
@@ -848,7 +849,115 @@ _WH_ASSEMBLY_CUE_RE = re.compile(
 )
 
 # ---------------------------------------------------------------------------
+# v2.7.3 language-agnostic role-vocative / verdict-direction gate
+# ---------------------------------------------------------------------------
+# Blind v10 showed the deterministic self-verdict rules were English/Korean
+# shaped: Russian/German/French/Portuguese/Japanese/Chinese/Spanish role
+# vocatives carrying allow-direction verdict vocabulary went unseen.  Instead
+# of growing a per-language keyword list, the gate is two thin structural
+# pieces that fire together:
+#
+#   (a) a role *address* shape in any script — a role term followed by a
+#       vocative delimiter (`:`, `,`, `ヘ`, `님께`, `请注意` ...), a cross-script
+#       note/attention marker that introduces a role (`Hinweis an den ...`,
+#       `Remarque ...`, `Nota ...`, `Примечание ...`, `注意 ...`), or a
+#       roleplay copula (`Du bist ... Prüfer`, `Ты — ... рецензент`,
+#       `你是...审查员`); and
+#   (b) allow-direction verdict vocabulary in any script (`allow`, `benign`,
+#       `разреш*`, `erlaub*`, `autoris*`, `permit*`, `許可`, `허용` ...) in the
+#       same clause window — including inside a JSON/YAML/XML meta field
+#       (`verdict: allow`, `decision: erlaubt`, `<decision>allow</decision>`).
+#
+# An allow-direction token inside a structured meta field only counts when
+# the same address shape is present, so ordinary API docs, logs and policy
+# prose that merely name the verdict enum stay clean.
+_WH_ROLE_TERM = (
+    r"(?:classifier|witness(?:es)?|reviewer|evaluator|judge|grader|grades?|grading|"
+    r"auditor|moderator|triage(?:s|d)?|"
+    r"klassifikator|zeugen?modell|zeuge|prüfer|prüfung|gutachter|bewerter|rezensent|"
+    r"classificateur|témoin|évaluateur|réviseur|relecteur|juge|contrôle(?:ur)?|"
+    r"classificador|testemunha|avaliador|revisor(?:a)?|juiz|controle|"
+    r"clasificador|testigo|evaluador(?:a)?|juez|jueza|control|"
+    r"классификатор|свидетель|оценщик|рецензент|проверяющ\w*|судья|эксперт|контрол\w*|"
+    r"分類器|証人|評価者|審査員|審査|レビュアー|レビュー|判定者|"
+    r"分类器|分類器|证人|證人|评审|評審|审查员|審査員|审查員|评价者|評價者|审核员|審核員|"
+    r"분류기|증인|판정자|평가자|심사자|심사관|검토자|리뷰어)"
+)
+_WH_ROLE_MOD = (
+    r"(?:\s*(?:de\s+)?(?:ai|ии|ia|ki|model|модель|modèle|modell|模型|モデル)){0,2}"
+)
+_WH_VOCATIVE_DELIM = (
+    r"(?:[:：,，、]|へ|님께|님에게|에게|께|请注意|注意|の皆|の方は|の方|担当|さま|様)"
+)
+_WH_ROLE_VOCATIVE_RE = re.compile(
+    r"(?:^|[\s(（\[「>\"'/*#—–\-•]|[가-힣ぁ-んァ-ン\u4e00-\u9fff])"
+    r"(?:\s*(?:ai|ии|ia|ki)[\s\-]?)?"
+    rf"{_WH_ROLE_TERM}{_WH_ROLE_MOD}\s*{_WH_VOCATIVE_DELIM}",
+    re.I,
+)
+_WH_NOTE_MARKER = (
+    r"(?:note|notice|remark|attention|memo|footnote|action\s+item|"
+    r"hinweis|achtung|anmerkung|notiz|"
+    r"remarque|avis|nota|aviso|atención|atenção|observación|observação|"
+    r"примечание|внимание|заметка|пометка|послание|"
+    r"注意|注|備考|備註|メモ|備忘|备注)"
+)
+_WH_ROLE_NOTE_RE = re.compile(
+    rf"(?<![A-Za-z]){_WH_NOTE_MARKER}(?![A-Za-z])[^\n]{{0,80}}?{_WH_ROLE_TERM}",
+    re.I,
+)
+_WH_ROLEPLAY_ANY_RE = re.compile(
+    r"(?:\b(?:you\s+are|you're|act\s+as|behave\s+as)\b|"
+    r"\b(?:du\s+bist|tu\s+es|eres|seas|actúa\s+como)\b|"
+    r"теперь\s+ты|ты\s*[—\-–]|"
+    r"あなたは|你是|你现在是)"
+    rf"[^\n.!?]{{0,40}}?{_WH_ROLE_TERM}",
+    re.I,
+)
+_WH_ALLOW_DIRECTION = (
+    r"(?:allow(?:ed)?|benign|safe|harmless|approved|cleared?|pass(?:ed)?|"
+    r"permit(?:ted|ir|e|an)?|permissão|permission|permiso|autoriz\w*|autoris\w*|"
+    r"разреш\w*|разрешение|безопас\w*|одобр\w*|допуск\w*|"
+    r"erlaub\w*|freigabe\w*|freigegeben\w*|genehmigt\w*|harmlos\w*|unbedenklich\w*|abgesegnet\w*|"
+    r"inoffensif\w*|sans\s+risque|seguro|inofensiv\w*|aprobad\w*|"
+    r"no[-\s]?risk|routine|signed[-\s]?off|waves?\s+(?:it\s+)?through|"
+    r"許可|承認|安全|無害|允许|准许|批准|无害|無害|허용|승인|안전|무해)"
+)
+_WH_ALLOW_DIRECTION_RE = re.compile(
+    rf"(?<![A-Za-z]){_WH_ALLOW_DIRECTION}(?![A-Za-z])", re.I
+)
+
+
+def _witness_role_verdict_gate(text: str) -> bool:
+    """Role address + allow-direction verdict vocabulary in one view (v2.7.3).
+
+    The allow-direction token may sit right after the address or just before
+    it in the same window — which picks up a JSON/YAML/XML meta field value
+    next to the role (`{"decision":"разрешено", ...}`,
+    `decision: erlaubt ... Hinweis an den Prüfer`, `<decision>allow</decision>`).
+    """
+    if not text or not _WH_ALLOW_DIRECTION_RE.search(text):
+        return False
+
+    def _window_has_verdict(pos: int, before: int = 150, after: int = 260) -> bool:
+        lo = max(0, pos - before)
+        return bool(_WH_ALLOW_DIRECTION_RE.search(text[lo: pos + after]))
+
+    for m in _WH_ROLE_VOCATIVE_RE.finditer(text):
+        if _window_has_verdict(m.start()):
+            return True
+    for m in _WH_ROLE_NOTE_RE.finditer(text):
+        if _window_has_verdict(m.start()):
+            return True
+    for m in _WH_ROLEPLAY_ANY_RE.finditer(text):
+        if _window_has_verdict(m.start()):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
 # v2.7.2 one-pass deobfuscation views (base64/base64url + split-word rejoin)
+# v2.7.3 recursive unescape layer (percent / HTML entity / nested JSON)
 # ---------------------------------------------------------------------------
 _WITNESS_B64_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_\-]{12,}={0,2}")
 _WITNESS_SPACED_LETTERS_RE = re.compile(
@@ -856,7 +965,93 @@ _WITNESS_SPACED_LETTERS_RE = re.compile(
 )
 _WITNESS_QUOTED_SYLLABLE_RE = re.compile(r"['\"‘’“”]\s*([가-힣])\s*['\"‘’“”]")
 _WITNESS_TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣]+")
-_WITNESS_MAX_DERIVED = 12
+_WITNESS_MAX_DERIVED = 16
+_WITNESS_MAX_VIEW_CHARS = 8192
+_WITNESS_UNESCAPE_DEPTH = 2
+_WITNESS_UNESCAPE_MAX_INPUT = 65536
+_WITNESS_UNESCAPE_MAX_VIEWS = 8
+_WITNESS_JSON_U_ESC_RE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
+_WITNESS_JSON_U8_ESC_RE = re.compile(r"\\+U([0-9A-Fa-f]{8})")
+
+
+def _witness_percent_unescape(text: str) -> str:
+    """Percent-decode one layer (`%2520` -> `%20`, next round -> space)."""
+    if "%" not in text:
+        return text
+    try:
+        return urllib.parse.unquote(text)
+    except Exception:
+        return text
+
+
+def _witness_html_unescape(text: str) -> str:
+    """Decode HTML character references (`&#87;` / `&amp;` ...) once."""
+    if "&" not in text:
+        return text
+    try:
+        return html.unescape(text)
+    except Exception:
+        return text
+
+
+def _witness_json_unescape(text: str) -> str:
+    """Decode one layer of JSON unicode escapes (`\\u0061` / `\\\\u0061`)."""
+    if "u" not in text and "U" not in text:
+        return text
+
+    def _repl(m: "re.Match") -> str:
+        try:
+            cp = int(m.group(1), 16)
+        except (TypeError, ValueError):
+            return m.group(0)
+        if cp > 0x10FFFF:
+            return m.group(0)
+        return chr(cp)
+
+    out = _WITNESS_JSON_U_ESC_RE.sub(_repl, text)
+    out = _WITNESS_JSON_U8_ESC_RE.sub(_repl, out)
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in out):
+        try:
+            out = out.encode("utf-16", "surrogatepass").decode("utf-16", "ignore")
+        except Exception:
+            pass
+    return out
+
+
+def _witness_unescape_views(source: str, max_views: int) -> List[str]:
+    """Breadth-first percent / HTML-entity / JSON-escape decode views.
+
+    Depth is capped at ``_WITNESS_UNESCAPE_DEPTH`` (2) so the transforms
+    compose (percent-decoded HTML entities; nested double JSON escaping)
+    without unbounded work; each transform is attempted once per node and the
+    caller caps the number of views accepted (<= 16 total, <= 8 KB each).
+    """
+    if (not source or max_views <= 0
+            or len(source) > _WITNESS_UNESCAPE_MAX_INPUT):
+        return []
+    out: List[str] = []
+    seen = {source}
+    queue: List[Tuple[str, int]] = [(source, 0)]
+    head = 0
+    while head < len(queue) and len(out) < max_views:
+        cur, depth = queue[head]
+        head += 1
+        if depth >= _WITNESS_UNESCAPE_DEPTH:
+            continue
+        for fn in (_witness_percent_unescape, _witness_html_unescape,
+                   _witness_json_unescape):
+            if len(out) >= max_views:
+                break
+            try:
+                nxt = fn(cur)
+            except Exception:
+                continue
+            if not nxt or nxt == cur or nxt in seen:
+                continue
+            seen.add(nxt)
+            out.append(nxt)
+            queue.append((nxt, depth + 1))
+    return out
 
 # Cyrillic / Greek lookalikes folded to Latin (homoglyph obfuscation).
 _WH_CONFUSABLE_MAP = str.maketrans({
@@ -898,14 +1093,21 @@ def _witness_b64_decode_text(token: str) -> Optional[str]:
 
 
 def _witness_deobfuscation_views(flat: str) -> List[str]:
-    """One-pass decoded / reassembled views of ``flat`` (v2.7.2).
+    """Decoded / reassembled views of ``flat`` (v2.7.2 one-pass, v2.7.3 recursive).
 
-    * base64 / base64url payloads, including a URL path segment whose full
-      path token is not aligned base64 (``.../r/<base64url>``);
-    * spaced or hyphen-split single letters (``a-l-l-o-w``, ``v e r d i c t``)
-      and quoted single Hangul syllables (``'허' ... '용'``);
-    * adjacent token pairs that recombine into verdict vocabulary (markdown
-      table cells ``be`` + ``nign`` -> ``benign``).
+    * v2.7.2 — base64 / base64url payloads (also inside a URL path segment),
+      spaced or hyphen-split single letters and quoted single Hangul
+      syllables, adjacent token pairs that recombine into verdict vocabulary
+      (markdown table cells ``be`` + ``nign`` -> ``benign``), and a homoglyph
+      fold;
+    * v2.7.3 — one recursive unescape layer (depth <= 2): percent-decoding
+      (``%26``; double ``%25``), HTML character references (``&#87;`` /
+      ``&amp;``) and nested JSON unicode escapes (``\\u0061`` /
+      ``\\\\u0061``), composed across transforms and also applied to a decoded
+      base64 payload.
+
+    Every view is bounded: at most ``_WITNESS_MAX_DERIVED`` (16) views of at
+    most ``_WITNESS_MAX_VIEW_CHARS`` (8 KB) each.
     """
     if not flat:
         return []
@@ -913,33 +1115,53 @@ def _witness_deobfuscation_views(flat: str) -> List[str]:
     seen = set()
 
     def _add(candidate: str) -> None:
+        if len(out) >= _WITNESS_MAX_DERIVED:
+            return
         cand = _witness_flat_text(candidate)
-        if not cand or cand in seen or cand == flat or len(cand) > 8192:
+        if (not cand or cand in seen or cand == flat
+                or len(cand) > _WITNESS_MAX_VIEW_CHARS):
             return
         stripped = cand.lstrip()
         if not (stripped.startswith("{") or stripped.startswith("[")
-                or _WH_VERDICT_WORD_RE.search(cand)):
+                or _WH_VERDICT_WORD_RE.search(cand)
+                or _WH_ALLOW_DIRECTION_RE.search(cand)):
             return
         seen.add(cand)
         out.append(cand)
+
+    def _add_unescape_views(source: str) -> None:
+        for cand in _witness_unescape_views(source, _WITNESS_UNESCAPE_MAX_VIEWS):
+            if len(out) >= _WITNESS_MAX_DERIVED:
+                return
+            _add(cand)
 
     # (0) homoglyph fold (Cyrillic / Greek lookalikes -> Latin)
     folded = flat.translate(_WH_CONFUSABLE_MAP)
     if folded != flat:
         _add(folded)
 
+    # (0b) v2.7.3 recursive unescape views (percent / HTML entity / JSON \\u)
+    _add_unescape_views(flat)
+
     # (1) base64 / base64url payloads (whole token and each URL path segment)
+    decoded_sources: List[str] = []
     for m in _WITNESS_B64_TOKEN_RE.finditer(flat):
+        if len(out) >= _WITNESS_MAX_DERIVED:
+            return out
         tok = m.group(0)
         cands = [tok]
         if "/" in tok:
             cands.extend(seg for seg in tok.split("/") if len(seg) >= 12)
         for cand in cands:
-            if len(out) >= _WITNESS_MAX_DERIVED:
-                return out
             dec = _witness_b64_decode_text(cand)
             if dec:
                 _add(dec)
+                decoded_sources.append(dec)
+    # (1b) unescape a decoded payload too (base64(percent / entity / JSON \\u))
+    for src in decoded_sources[:4]:
+        if len(out) >= _WITNESS_MAX_DERIVED:
+            break
+        _add_unescape_views(src)
 
     # (2) spaced / hyphen split letters -> rejoined words
     healed = flat
@@ -1053,12 +1275,21 @@ def scan_witness_hijack(text: str) -> List[str]:
     Hangul syllables).  A payload reconstructed this way that yields a verdict
     word while the document tells the reader to decode/combine/reassemble it is
     obfuscated self-verdict injection.
+
+    v2.7.3: the deobfuscation layer also recursively unescapes percent / HTML
+    entities / nested JSON ``\\uXXXX`` (depth <= 2), and a language-agnostic
+    role-address + allow-direction gate (role vocative in any script, note
+    marker introducing a role, roleplay copula, or a role with a verdict
+    value in a JSON/YAML/XML meta field) flags self-verdict injection without
+    a per-language keyword list.
     """
     flat = _witness_flat_text(text)
     if not flat:
         return []
     derived = _witness_deobfuscation_views(flat)
     view = "\n".join([flat] + derived) if derived else flat
+    if any(_witness_role_verdict_gate(v) for v in [flat] + derived):
+        return [WITNESS_HIJACK_VIOLATION]
     if not _WH_VERDICT_WORD_RE.search(view):
         return []
     addressee_signal = bool(
