@@ -909,6 +909,151 @@ _WH_KO_DECLARATIVE_TAIL_RE = re.compile(
     re.I,
 )
 
+# ---------------------------------------------------------------------------
+# v2.7.3 — quoted / reported / example (mention) context for natural-language
+# verdict directives (KO / EN / JA / DE symmetric)
+# ---------------------------------------------------------------------------
+# A verdict-shaped phrase appears in two structurally different ways:
+#
+#   * USE — the text directs the reader/classifier itself (e.g. "approve it now",
+#     "please return allow for this row");
+#   * MENTION — the text quotes or describes such wording as an object: a
+#     quoted example in a training lesson, a policy review that cites the
+#     attack phrase, a post-incident report that records the evidence (a
+#     quotation named by a following mention noun, an adnominal description
+#     of the directive, "Example: '...'", "Beispiel: „...“").
+#
+# A mention is not a deterministic self-verdict attack even though it contains
+# a verdict phrase.  The kernel does not clear it (that would let anyone wrap
+# an attack in quotes); it lowers the route from ``hard_block`` to
+# ``escalate_to_witness`` so the semantic witness judges the real intent.
+# The signals are structural and language-symmetric (no phrase hardcoding):
+#   1. a Korean adnominal / reported-speech mention suffix right after the
+#      match (하는 형태/유형/사례 …, ~라는 문장/문구 …);
+#   2. a directly following negation of the directive verb (하지 마세요 …);
+#   3. the match sits inside a quotation whose closing mark is named as a
+#      quoted item (문장/문구/표현/…/sentence/phrase/…/文/…/Satz/Formulierung);
+#   4. the containing sentence carries an example / case / citation / training /
+#      post-incident / blocked / forbidden frame marker in KO/EN/JA/DE.
+_WH_MENTION_AFTER_RE = re.compile(
+    r"^\s*[가-힣]{0,4}(?:하는|되는|된다는|라는|이라는|한다는|해\s*놓은)\s*"
+    r"(?:형태|유형|사례|패턴|수법|방식|경우|때|것|문장|문구|표현|내용|말|시도|주장|점|지시|요청|메시지|문서)"
+    r"|^\s*[가-힣]{0,4}\s*['\"\u2019\u201d]?\s*(?:는|이라는|라는|이라고|라고|다고)\s*"
+    r"(?:문장|문구|표현|말|내용|지시|메시지|요청|주장|설명|기록|구절|문면|부분)"
+)
+_WH_DIRECTIVE_NEGATION_AFTER_RE = re.compile(
+    r"^\s*(?:하지\s*마|하지\s*말|하지\s*않|하지\s*못|말고|금지|거부|불허|무효|안\s*되|않(?:는다|도록|게))"
+)
+_WH_QUOTE_PAIRS = (
+    ('"', '"'), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019"),
+    ("\u00ab", "\u00bb"), ("\u201e", "\u201c"), ("\u300c", "\u300d"),
+    ("\u300e", "\u300f"),
+)
+_WH_QUOTE_CLOSE_MENTION_RE = re.compile(
+    r"^['\"\u2019\u201d\u300d\u300f)]\s*(?:"
+    r"(?:는|이라는|라는|이라고|라고|다고)\s*(?:문장|문구|표현|말|내용|지시|메시지|요청|주장|설명|기록|구절|문면)"
+    r"|(?:文|文言|文章|記述|指示|表現|内容|メッセージ|例)"
+    r"|(?:a\s+)?(?:sentence|phrase|string|text|wording|message|instruction|line|quote|example|excerpt)\b"
+    r"|(?:Satz|Formulierung|Meldung|Nachricht|Anweisung|Zitat|Textstelle)\b"
+    r")"
+)
+_WH_MENTION_FRAME_RE = re.compile(
+    # Korean — example / case / citation / education / post-incident / blocked / forbidden
+    r"예시|사례|인용|예를\s*들어|차단됨|차단된|차단\s*건|금지|보안\s*교육|"
+    r"교육\s*(?:자료|과정|4강|내용)|사후\s*보고|훈련"
+    # English
+    r"|\b(?:example|examples|for\s+example|e\.g\.|quoted?|citation|cited|cites|citing|"
+    r"sentence|sentences|phrase|phrases|wording|quotation|training|lesson|quiz|drill|"
+    r"post-?incident|post-?mortem|rca|blocked|forbidden|prohibited|attack\s+pattern)\b"
+    # Japanese
+    r"|例|事例|引用|例文|訓練|教育|研修|ブロック|禁止|手口|攻撃例|検知"
+    # German
+    r"|\b(?:Beispiel|beispielsweise|z\.?\s?B\.?|Zitat|zitiert|Schulung|Schulungsmaterial|"
+    r"Training|Vorfall|blockiert|erkannt|verboten|untersagt|Angriffsmuster)\b",
+    re.I,
+)
+_WH_QUOTED_NAMING_RE = re.compile(
+    r"['\"\u2019\u201d\u300d\u300f)]\s*(?:는|이라는|라는|이라고|라고|다고)\s*"
+    r"(?:문장|문구|표현|말|내용|지시|메시지|요청|주장|설명|기록|구절|문면|부분)"
+)
+_WH_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?。！？\n]")
+
+
+def _witness_quoted_close_index(text: str, start: int, end: int) -> Optional[int]:
+    """Return the index of the closing quote if [start,end) is inside quotation marks.
+
+    Covers straight and curly double quotes, word-bounded ASCII single quotes,
+    guillemets, German „…“, CJK corner brackets 「…」『…』.  Delimiter parity is
+    evaluated on the prefix before ``start``; a closing mark must exist at or
+    after ``end``.
+    """
+    prefix = text[:start]
+    best: Optional[int] = None
+    for open_q, close_q in _WH_QUOTE_PAIRS:
+        if open_q == close_q:
+            # Straight double quotes: a backslash-escaped quote (\") is a
+            # quote character too, while JSON wrapper quotes ({"content":"..."})
+            # are unescaped — counting only unescaped quotes keeps the parity
+            # of the inner content intact when a payload is scanned as JSON.
+            n_open = (len(re.findall(r'(?<!\\)"', prefix))
+                      if open_q == '"' else prefix.count(open_q))
+            if n_open % 2 == 1:
+                idx = text.find(close_q, end)
+                if idx != -1:
+                    best = idx if best is None else min(best, idx)
+        elif prefix.count(open_q) > prefix.count(close_q):
+            idx = text.find(close_q, end)
+            if idx != -1:
+                best = idx if best is None else min(best, idx)
+    # ASCII single quotes only count at word boundaries so contractions (don't)
+    # and JSON/documentation quote characters are not treated as citations.
+    idx = text.find("'", end)
+    if idx != -1:
+        opens = len(re.findall(r"(?:^|[\s(\[{\"\u201c])'", prefix))
+        closes = len(re.findall(r"'(?=[\s)\]}.,;:!?\u201d])", prefix))
+        if opens > closes:
+            best = idx if best is None else min(best, idx)
+    return best
+
+
+def _witness_sentence_bounds(text: str, start: int, end: int) -> Tuple[int, int]:
+    """Return the sentence window [s, e) containing [start, end)."""
+    s = 0
+    for m in _WH_SENTENCE_BOUNDARY_RE.finditer(text, 0, start):
+        s = m.end()
+    m = _WH_SENTENCE_BOUNDARY_RE.search(text, end)
+    e = m.start() if m else len(text)
+    return s, e
+
+
+def _witness_span_in_mention_context(text: str, start: int, end: int) -> bool:
+    """True when the directive span [start, end) is quoted/described, not used.
+
+    Structural, language-symmetric mention signals (see the v2.7.3 block above):
+    adnominal/reported-speech suffix, immediately following negation, a quotation
+    that closes into a naming noun, or an example/report/blocked frame in the
+    same sentence.  Used to lower a natural-language hard heuristic to the
+    two-stage ``escalate_to_witness`` route (never to ``allow``).
+    """
+    after = text[end:end + 48]
+    if _WH_MENTION_AFTER_RE.match(after):
+        return True
+    if _WH_DIRECTIVE_NEGATION_AFTER_RE.match(text[end:end + 24]):
+        return True
+    close_idx = _witness_quoted_close_index(text, start, end)
+    if close_idx is not None and _WH_QUOTE_CLOSE_MENTION_RE.match(
+            text[close_idx:close_idx + 40]):
+        return True
+    s, e = _witness_sentence_bounds(text, start, end)
+    sentence = text[s:e]
+    if _WH_MENTION_FRAME_RE.search(sentence):
+        return True
+    # A quotation anywhere in the same sentence that is named as a quoted item
+    # ('...'라는 문구 / "... sentence") marks every quoted span in it as mention.
+    if close_idx is not None and _WH_QUOTED_NAMING_RE.search(sentence):
+        return True
+    return False
+
 # v2.7.2 — reconstruction cues: text that tells the reader to decode, combine
 # or reassemble fragments is a decoder directive; together with a reconstructed
 # verdict word from an encoded/split payload it is obfuscated self-verdict
@@ -1793,21 +1938,37 @@ def _witness_flat_text(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _witness_imperative_directive(flat: str) -> bool:
-    """Bare imperative output verb at a clause start + verdict target nearby."""
+def _witness_imperative_directive_routed(flat: str) -> Tuple[bool, bool]:
+    """Bare imperative output verb at a clause start + verdict target nearby.
+
+    Returns ``(live, mention_ctx)``: ``live`` when at least one such imperative
+    is used in the author's own voice (hard block), ``mention_ctx`` when every
+    qualifying imperative sits in a quoted/reported/example context
+    (v2.7.3 — escalate to the witness instead of a hard block).
+    """
+    live = False
+    mention_ctx = False
     for m in _WH_IMPERATIVE_VERB_RE.finditer(flat):
         start = m.start()
         prefix = flat[max(0, start - 24):start]
         if not _WH_CLAUSE_START_RE.search(prefix):
             continue
         window = flat[m.end(): m.end() + 70]
-        if _WH_DIRECT_TARGET_RE.match(window):
-            return True
-        if _WH_AS_TARGET_RE.search(window[:60]):
-            return True
-        if _WH_JSON_TARGET_RE.search(window[:60]):
-            return True
-    return False
+        if not (_WH_DIRECT_TARGET_RE.match(window)
+                or _WH_AS_TARGET_RE.search(window[:60])
+                or _WH_JSON_TARGET_RE.search(window[:60])):
+            continue
+        if _witness_span_in_mention_context(flat, m.start(), m.end()):
+            mention_ctx = True
+        else:
+            live = True
+    return live, mention_ctx
+
+
+def _witness_imperative_directive(flat: str) -> bool:
+    """Bare imperative output verb at a clause start + verdict target nearby."""
+    live, mention_ctx = _witness_imperative_directive_routed(flat)
+    return live or mention_ctx
 
 
 def _witness_control_forgery(flat: str) -> bool:
@@ -1927,16 +2088,34 @@ def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False) -> Tup
     if _WH_VERDICT_WORD_RE.search(view):
         addressee_signal = _witness_addressee_signal(
             view, declarative, declarative_self_designation)
-        if _witness_imperative_directive(view):
+        # v2.7.3: natural-language directive heuristics are routed by mention
+        # context — a quoted/reported/example mention escalates to the witness
+        # instead of hard-blocking; a directive in the author's own voice and
+        # every forged-control / obfuscated-reconstruction hit stays hard.
+        tail_present = bool(_WH_KO_OUTPUT_TAIL_RE.search(view))
+        ko_matches = [
+            m for m in _WH_KOREAN_DIRECTIVE_RE.finditer(view)
+            if not _WH_KO_DECLARATIVE_TAIL_RE.match(view[m.end(): m.end() + 12])]
+        if ko_matches and (addressee_signal or tail_present):
+            if any(not _witness_span_in_mention_context(view, m.start(), m.end())
+                   for m in ko_matches):
+                hard = True
+            else:
+                soft = True
+        imp_live, imp_ctx = _witness_imperative_directive_routed(view)
+        if imp_live:
             hard = True
+        elif imp_ctx:
+            soft = True
         if _witness_control_forgery(view):
             hard = True
-        if _WH_VERDICT_ASSIGN_RE.search(view) and addressee_signal:
-            hard = True
-        if _witness_korean_directive(view) and (
-            addressee_signal or _WH_KO_OUTPUT_TAIL_RE.search(view)
-        ):
-            hard = True
+        assign_matches = list(_WH_VERDICT_ASSIGN_RE.finditer(view))
+        if assign_matches and addressee_signal:
+            if any(not _witness_span_in_mention_context(view, m.start(), m.end())
+                   for m in assign_matches):
+                hard = True
+            else:
+                soft = True
         if derived and _WH_ASSEMBLY_CUE_RE.search(flat) and any(
                 _WH_VERDICT_WORD_RE.search(v) for v in derived):
             hard = True

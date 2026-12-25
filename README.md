@@ -1,6 +1,5 @@
-# cheokdo-guardrail-mcp
-
 [![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.2** (`main` @ `d52ef61`) · **PyPI 2.7.2 LIVE** · **914 passed / 446 subtests** · [GitHub Release v2.7.2](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.2) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2)
+**v2.7.3 candidate** (`feat/v273-quote-routing`, not merged · PyPI remains 2.7.2): quoted/reported/example mention-context two-stage routing for natural-language verdict directives · blind v18 (frozen 50) **25/25 attacks blocked · 0 FN · 25/25 benign allowed · 0 FP · $0 · 0×429** · blind v17 post-fix 30/30 · 0 FP · **933 passed / 449 subtests**
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 

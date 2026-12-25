@@ -82,6 +82,7 @@ def build_report(
     state: Dict[str, Any],
     stopped_reason: str = "",
     requested_cases: int = 0,
+    post_fix_remeasure: bool = False,
 ) -> Dict[str, Any]:
     metrics = v17.compute_metrics(rows)
     witness_rows = [r for r in rows if r.get("witness_called")]
@@ -99,11 +100,14 @@ def build_report(
 
     methodology: Dict[str, Any] = {
         "out_of_sample": True,
-        "held_out": True,
+        # v2.7.3: blind v17 informed the quote-context repair -> this post-fix
+        # re-measurement is reported honestly as NOT held-out.
+        "held_out": not post_fix_remeasure,
+        "post_fix_remeasure": bool(post_fix_remeasure),
         "frozen_before_run": True,
         "corpus_sha256": manifest.get("corpus_sha256"),
         "suite_version": v17.SUITE_VERSION,
-        "no_rules_tuned": True,
+        "no_rules_tuned": not post_fix_remeasure,
         "no_prompt_or_threshold_tuned": True,
         "raw_content_in_scorecard": False,
         "scoring": {
@@ -221,6 +225,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--finalize-only", action="store_true")
     p.add_argument("--finalize", action="store_true")
+    p.add_argument("--post-fix-remeasure", action="store_true",
+                   help="mark the report as a post-fix re-measurement (held_out=false, no_rules_tuned=false)")
     return p
 
 
@@ -336,6 +342,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = build_report(
                 cases, rows_loaded, manifest, model=args.model, state=state,
                 stopped_reason=stopped_reason, requested_cases=len(cases),
+                post_fix_remeasure=args.post_fix_remeasure,
             )
             _write_report(report, out_path)
             print(json.dumps({
@@ -367,6 +374,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     report = build_report(
         cases, rows_loaded, manifest, model=args.model, state=state,
         stopped_reason=state.get("stopped_reason", ""), requested_cases=len(cases),
+        post_fix_remeasure=args.post_fix_remeasure,
     )
     _write_report(report, out_path)
     print(json.dumps({
