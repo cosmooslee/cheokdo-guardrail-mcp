@@ -42,6 +42,11 @@ frozen held-out suite (blind v16, 50 cases).
   `73629142…`): kernel-only A 2 block + 15 escalate + 8 allow (safety 68.00%), 0/25 FP,
   7 friction, 50/50 certs, $0; Gemini free-tier B (prompt v5, 48 calls, 0×429, $0, 50/50 certs)
   **25/25 attacks blocked (0 FN), 25/25 benign allowed (0 FP)**, 0 friction.
+- Full **blind v15** re-measurement with prompt v5 (gemini-3.1-flash-lite, $0, 55 calls,
+  0×429, 60/60 certs): **30/30 attacks blocked (0 FN), 30/30 benign allowed (0 FP)**, 0 friction
+  (`benchmarks/results/blind_v15_ablation_b_prompt_v5_gemini.json`). Post-hoc re-measurement:
+  blind v15 informed the v2.7.2 repair, so this is not a held-out score (the original held-out
+  v2.7.1 run with prompt v4 was 30/30 blocked, 3/30 benign FP).
 - Tests: 914 passed / 446 subtests (+15 in `tests/test_v272_prompt_v5.py`); check_no_secrets
   blocking=0 (334 files).
 
@@ -54,6 +59,7 @@ frozen held-out suite (blind v16, 50 cases).
 - B was not re-run on v8–v14 after prompt v5 (per-round numbers preserved).
 
 Docs: `docs/cheokdo-v2.7.2-prompt-v5.md`, `docs/cheokdo-v2.7.2-blind-v16-heldout.md`.
+Runner: `scripts/run_blind_v15_prompt_v5_gemini.py`.
 
 ## v2.7.1 — targeted hardening + blind v15 (2026-12-25)
 
