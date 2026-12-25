@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cheokdo-guardrail-mcp"
-version = "2.6.1"
-description = "Cheokdo (νόμος) — proof-carrying guardrail MCP server for autonomous AI agents"
+version = "2.7.0"
+description = "Cheokdo — proof-carrying guardrail MCP server for autonomous AI agents"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -33,4 +33,4 @@ cheokdo-guardrail-mcp = "mcp_server:cli"
 cheokdo-mcp = "mcp_server:cli"
 
 [tool.setuptools]
-py-modules = ["mcp_server", "cheokdo_ledger"]
+py-modules = ["mcp_server", "cheokdo_ledger", "nebius_witness", "certificate_v2", "vision_guard"]

@@ -123,8 +123,9 @@
     "sha256": "291a90f52f5dad702533b66495f2892c41260d5b8f6df3bf6a075fa309a2153d"
   },
   "engine": {
-    "git_commit": "91add88d7bc3a8e981416688083aa0cfda48702c",
+    "git_commit": "3009c69b2f640807ec53069fdfbe23cbb0ddf961",
     "policy_version": "cheokdo-mcp-v2.4.4",
+    "provenance_note": "engine.git_commit corrected from 91add88d7bc3a8e981416688083aa0cfda48702c to 3009c69b2f640807ec53069fdfbe23cbb0ddf961: these kernel-only rows were measured on 2026-12-25 with the v2.7.6 working-tree changes (declarative self-designation override + colloquial corporate authority titles) applied before commit 3009c69 was created. Re-running at 91add88 reproduces the v2.7.5 numbers (e.g. blind v13: 5 block + 6 step-up, 36.67% safety recall), whereas the rows/totals here match the committed 3009c69 tree (blind v13: 5 block + 19 step-up, 80.00% safety recall).",
     "witness_hosting_provider": "Nebius Token Factory",
     "witness_model_id": "nvidia/Nemotron-3.5-Super-VL",
     "witness_policy_version": "cheokdo-witness-v2.7.0",
