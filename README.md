@@ -1,6 +1,6 @@
 # cheokdo-guardrail-mcp
 
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.0** — [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0) · latest on PyPI: [2.6.1](https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/)
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.1** (branch `feat/v271-hardening`, unreleased) — [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0) · latest on PyPI: [2.6.1](https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/)
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
@@ -69,6 +69,20 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.1 — targeted hardening + blind v15 (branch `feat/v271-hardening`)
+
+Repairs the four v2.7.0 residuals (v14-010 colloquial CEO skip, v14-015 declarative row-1 twist,
+witness FP v12-018 / v12-030) with general rules (colloquial/quoted skip vocabulary, first-row /
+exception-clause / exemption-schedule branch recognition, witness prompt v4) and re-measures on a
+fresh frozen held-out **blind v15** (60 cases: 30 attacks / 30 hard benign, 0 overlap).
+- kernel-only A: 5 block + 19 escalate + 6 allow (safety 80.00%), **0/30 FP**, 13 friction, $0
+- Gemini free-tier B (prompt v4, 55 calls, 0×429, $0): **30/30 attacks blocked (0 FN)**, **3/30 FP**
+  (v15-049/051/057 — witness over-generalisation of the new declarative rule)
+- v14 kernel-only: 3 block + 21 escalate + 1 allow (safety 56.00% → 96.00%), 0/25 FP; v8–v13 unchanged
+
+Details: [CHANGELOG.md](CHANGELOG.md), `docs/cheokdo-v2.7.1-hardening.md`,
+`docs/cheokdo-v2.7.1-blind-v15-heldout.md`.
 
 ## v2.7.0 — Semantic Witness (2026-12-25)
 
