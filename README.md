@@ -1,5 +1,9 @@
 # cheokdo-guardrail-mcp
 
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · Cheokdo v2.6.1 LIVE on PyPI: https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/
+
+**ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
+
 ## Quick start
 
 ```bash
@@ -13,6 +17,8 @@ cheokdo-guardrail-mcp --manifest-show --manifest-path ~/.cheokdo/manifest.json  
 # Key rotation (v2.6.1) — list both keys old-first in `CHEOKDO_MANIFEST_TRUSTED_KEYS="hmac-sha256:<old hex>,hmac-sha256:<new hex>"` AND point `CHEOKDO_MANIFEST_KEY_FILE` at the NEW key (the new key listed after the current one is the rotation target even if the old key is still in `CHEOKDO_MANIFEST_KEY`), then `--manifest-approve <tool>` / `--manifest-repin` re-signs EVERY entry with the new key and prints `rotated_from` + `key_id`.
 # Retire the old key — `--manifest-show` is read-only and now prints each entry's `key_id` + `stale_key` + real cryptographic `sig_ok`/`signature_ok` + `stale_key_entries`; drop the old key only once `stale_key_entries` is `[]` (every entry on the new `key_id`). With `CHEOKDO_MANIFEST_TRUSTED_KEYS` set it is the ONLY trust source: the env key / key file are signing keys and must be in the trusted set to sign.
 ```
+
+**Verified Field PoC (2026-12-25)** · [Real stdio JSON-RPC on the released wheel: 2/2 exfil blocked, 5/5 normal calls allowed (median 1.816 ms round trip · 621.06 µs certificate), rug-pull refused -32010, per-tool quarantine, HMAC k1→k2 rotation, ledger 8/8 verified](docs/field_poc_2026-12-25/README.md)
 
 **Shared MCP for Codex, Claude Desktop and Cursor** · [One P2-H dispatch budget, trusted operator setup and recovery](docs/shared-mcp.md)
 
