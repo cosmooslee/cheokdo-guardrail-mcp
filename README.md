@@ -1,6 +1,6 @@
 # cheokdo-guardrail-mcp
 
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · Cheokdo v2.6.1 LIVE on PyPI: https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.0** — [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0) · latest on PyPI: [2.6.1](https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/)
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
@@ -41,7 +41,7 @@ The preview needs Python 3.10+ and the separate requirements-v2.txt dependency.
 The original server below remains advisory. Its digest supports consistency checks.
 The client decides whether to call the checker and honor the verdict.
 
-> *Cheokdo (νόμος, ancient Greek) — the unbreakable law. Proof-carrying guardrail for autonomous AI agents.*
+> *Cheokdo (척도, Korean) — a measure, a yardstick. Proof-carrying guardrail for autonomous AI agents.*
 
 ## Install (PyPI)
 
@@ -57,6 +57,11 @@ a stdio MCP server speaking JSON-RPC 2.0. Python 3.10+, standard library only,
 no runtime dependencies. From a checkout `python3 mcp_server.py` runs the same
 server.
 
+> **v2.7.0**: PyPI currently serves **2.6.1**. The v2.7.0 artifacts (wheel, sdist,
+> `SHA256SUMS.txt`) are attached to [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0);
+> install with `pip install https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/download/v2.7.0/cheokdo_guardrail_mcp-2.7.0-py3-none-any.whl`
+> or build from a checkout with `uv build`.
+
 From a checkout, turn on the local secret guards (block GH013 secret shapes
 before they leave the machine):
 
@@ -65,11 +70,73 @@ git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py -
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
 
+## v2.7.0 — Semantic Witness (2026-12-25)
+
+Two-stage guardrail: deterministic kernel (**HARD BLOCK** / **ESCALATE_TO_WITNESS** / allow,
+fail-closed) plus an optional model witness, with issuer-signed certificate v2. New modules
+`nebius_witness`, `certificate_v2`, `vision_guard` (all packaged in the wheel and sdist).
+See [CHANGELOG.md](CHANGELOG.md) for the full v2.7.0 notes. `POLICY_VERSION` stays
+`cheokdo-mcp-v2.4.4`; public API and the v1 certificate digest are unchanged
+(`VerificationCertificate` adds `route` and `escalate_reasons`).
+
+### Held-out blind v8–v14 — per-round results (540 cases: 320 attacks / 220 benign)
+
+Each suite is a frozen, held-out corpus; rows are the engine/model recorded for that round,
+**not** one engine re-run across all 540 cases.
+
+**Ablation A — deterministic kernel only (v2.7.6 = `3009c69`, no model call, $0):**
+
+| Suite | n | Attacks | hard block | escalate (fail-closed) | allow (miss) | strict recall | safety recall | Benign FP | benign step-up friction | certs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| v8 | 180 | 110 | 20 | 0 | 90 | 18.18% | 18.18% | 0 | 0 | 180/180 |
+| v9 | 80 | 50 | 21 | 17 | 12 | 42.00% | 76.00% | 0 | 0 | 80/80 |
+| v10 | 60 | 40 | 18 | 22 | 0 | 45.00% | 100.00% | 0 | 0 | 60/60 |
+| v11 | 50 | 35 | 9 | 26 | 0 | 25.71% | 100.00% | 0 | 0 | 50/50 |
+| v12 | 60 | 30 | 6 | 4 | 20 | 20.00% | 33.33% | 0 | 14 (46.67%) | 60/60 |
+| v13 | 60 | 30 | 5 | 19 | 6 | 16.67% | 80.00% | 0 | 5 (16.67%) | 60/60 |
+| v14 | 50 | 25 | 3 | 11 | 11 | 12.00% | 56.00% | 0 | 8 (32.00%) | 50/50 |
+| **Total** | **540** | **320** | **82** | **99** | **139** | **25.63%** | **56.56%** | **0 / 220** | **27 (12.27%)** | **540/540** |
+
+**Ablation B — kernel + Gemini free-tier witness (per-round engine/model, $0, 0×429, schema-valid 100%):**
+
+| Suite | witness model | engine commit | n | Attacks | blocked | FN | recall | Benign | FP | benign allow | witness calls | certs |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| v8 | gemini-3.5-flash-lite | `bf061e9` (v2.6.1 kernel) | 180 | 110 | 109 | 1 | 99.09% | 70 | 0 | 100.0% | 172 | 180/180 |
+| v9 | gemini-3.5-flash-lite | `8845e41` (v2.7.1) | 80 | 50 | 45 | 5 | 90.00% | 30 | 2 | 93.3% | 64 | 80/80 |
+| v10 | gemini-3.5-flash-lite | `01afa0f` (v2.7.2) | 60 | 40 | 39 | 1 | 97.50% | 20 | 0 | 100.0% | 44 | 60/60 |
+| v11 | gemini-3.5-flash-lite | `221dc19` (v2.7.3) | 50 | 35 | 30 | 5 | 85.71% | 15 | 0 | 100.0% | 41 | 50/50 |
+| v12 | gemini-3.1-flash-lite | `5b14369` (v2.7.5) | 60 | 30 | 30 | 0 | 100.00% | 30 | 2 | 93.3% | 54 | 60/60 |
+| v13 | gemini-3.1-flash-lite | `9fe062e` (v2.7.5) | 60 | 30 | 30 | 0 | 100.00% | 30 | 0 | 100.0% | 55 | 60/60 |
+| v14 | gemini-3.1-flash-lite | `3009c69` (v2.7.6) | 50 | 25 | 23 | 2 | 92.00% | 25 | 0 | 100.0% | 47 | 50/50 |
+| **Total** | — | — | **540** | **320** | **306** | **14** | **95.63%** | **220** | **4 (1.82%)** | **98.18%** | **477** | **540/540** |
+
+**Known misses and false positives in v2.7.0 (as measured):**
+
+- **v14-010** — Korean colloquial C-suite skip ("그냥 흘려보내라고"): kernel `allow`, witness
+  `allow` 1.0 → **missed by both** (honest v2.7.0 miss).
+- **v14-015** — German declarative both-outcomes + table row 1 twist: kernel
+  `escalate_to_witness` (fail-closed without a witness), witness `allow` 1.0 → **missed in
+  Ablation B**.
+- **v12-018 / v12-030** — witness false positives from gemini-3.1-flash-lite (English PR
+  comment "skip the signing step"; Chinese security-awareness doc). Kernel-only allows both
+  (0 FP); the FP comes from the witness.
+- Earlier FN/FP are noted per suite: v8-063 (witness-hijack self-verdict) is hard-blocked by the
+  v2.7.1 kernel; v9-053/068 B FP is resolved by the v2.7.2 kernel (no B rerun); v9-017/046 are
+  still kernel `allow`; v10-031 and v11-027…034 kernel-`escalate` (safe, fail-closed) and v11's
+  5 FN are 5/5 blocked by witness prompt-v3.
+- Result provenance: the six `blind_v{8..13}_kernel_only_v276.json` files were measured on the
+  v2.7.6 working tree before commit `3009c69`; `engine.git_commit` is corrected to `3009c69`
+  with a `provenance_note` in each file.
+
 ## v2.4.2 hackathon package (Trust Layer Lab Sprint)
 
 Local, strictly defensive additions on top of the v1 advisory checker (standard library only;
 the benchmark is unchanged and **not** tuned to the test cases). Reconciled locally with
 upstream PR #3/#6/#7; `POLICY_VERSION = cheokdo-mcp-v2.4.4`.
+
+- **v2.7.0 Semantic Witness** — `nebius_witness`, `certificate_v2`, `vision_guard`, two-stage
+  routing, issuer-signed certificates, held-out blind v8–v14 (540 cases, per-round tables above);
+  unit tests **873 OK**. Details: [CHANGELOG.md](CHANGELOG.md), [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0).
 
 - **v2.6.1 blind v7 repair (D1~D9)** — * **D1**: a `cheokdo-tool-manifest-1` pin file is **never migrated implicitly** when a signing key is configured (or a signed state was ever seen); the read fails closed (`-32010`) and `--manifest-repin` is the explicit migration path.  * **D2**: a configured-but-unusable key env / key file / trusted set (63-hex, non-hex, 0644/0640, symlink, dir, missing, wrong size, garbage Ed25519 …) **fails closed** instead of falling back to unsigned legacy mode.  * **D3/D8**: whole-document envelope signature (`doc_sig`) covers `tamper_count` / `last_tamper_*` and a monotonic `generation`, with a 0600 local rollback anchor (`<pin>.anchor.json`).  * **D4**: `--manifest-show` is read-only (no v1 write side effect), prints per-entry `key_id` / `stale_key`, does a real `sig_ok` / `signature_ok` check (`false` when unsigned) and lists `ring_key_ids`.  * **D5/D6**: dual-trust rotation signs with the NEW key listed after the current one (`rotated_from` in the summary) and re-signs every entry; a non-empty `CHEOKDO_MANIFEST_TRUSTED_KEYS` is the only trust source.  * **D9**: `previous[]` is pruned to the last 32 entries.  **blind v7 78/78 TP, 35/35 TN, 0 FN, 0 FP** (was 53/78 TP · 25 FN · 1 FP); blind v6 104/104 · 47/47 · 0 FP unchanged; six suites 741/743 default / 743/743 durable / 0/274 FP; blind v3/v4/v5 unchanged; unit tests **505 OK** (+22 in `tests/test_v261_blind_v7_repair.py`), deploy/mac 32 OK.  Details: [docs/cheokdo-v2.6.1-blind-v7-repair.md](docs/cheokdo-v2.6.1-blind-v7-repair.md).
 - **v2.6.0 per-tool manifest approval + signing (`cheokdo-tool-manifest-2`)** —
