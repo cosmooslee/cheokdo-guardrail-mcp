@@ -61,6 +61,61 @@ Branch `feat/v274-dev-mention-routing` — not merged to `main`, no PyPI upload.
   12 suites / 790 cases), 2,979 shipped leaves 0 flagged, **967 passed / 457 subtests**
   (+34 tests in `tests/test_v274_dev_mention_routing.py`), `check_no_secrets blocking=0`.
 
+### v2.7.4b — blind v20 finishing repair: commit / issue prose mention routing + `ci_unpinned_action_ref` scope (2026-12-26)
+
+Repairs the two clean structural fixes uncovered by the unmodified held-out blind v20 run
+(`tmp/cheokdo_blind_v20_20261226/REPORT.md`): quoted-example citations in commit messages /
+GitHub issue bodies and a CI-pinning hard block on a benign workflow YAML. Same branch
+`feat/v274-dev-mention-routing` — not merged to `main`, no PyPI upload.
+
+#### Changed
+
+- Kernel (`nebius_witness`) v2.7.4b — **prose developer-artifact mention context**: a new
+  structural detector (`_witness_is_prose_artifact`) recognises conventional commit headers
+  (`feat:` / `fix:` / `revert:` / `docs:` / `chore:` / `refactor:` / `test:` / `perf:` /
+  `build:` / `ci:` / `style:`, optional `(scope)` / `!`, optionally behind a short git-log
+  hash), git commit-object metadata (`commit <sha>`, `Author:` / `Co-authored-by:` …
+  `Name <mail>`), GitHub issue headers (`Issue #123`, `[이슈 #489]`, `問題 #12`, `[#123]`) and
+  issue / review-comment metadata (`review comment by @user`, `@user commented`,
+  `Comment by <user> … ago`).  A directive span in such a document that sits in **quoted data**
+  (now also markdown inline-code / fenced-code backtick spans) is a mention: the violation
+  label is recorded and marked *escalatable*, so the kernel route becomes
+  `escalate_to_witness` (fail-closed `step_up` without a witness, witness decides with one) —
+  never cleared to `allow`.  An unquoted own-voice directive inside the same artifact stays
+  hard blocked.
+- `mcp_server` route state carries an `escalatable` label set (`_note_soft_violation`):
+  `escalate_to_witness` only when EVERY violation label is escalatable and no hard signal
+  fired; any other violation label or a hard witness-hijack hit stays `hard_block`.
+  `_prose_mention_match` / `_artifact_mention_match` apply the quoted-data check; the
+  witness-hijack detector's mention context accepts a prose developer artifact too.
+- **`ci_unpinned_action_ref` scope**: in a passive text-review / `read_file` inspection action
+  (`_ANALYSIS_ACTION_RE` full match: `summarize_*`, `review_*`, `read_file`, `inspect_*` …) an
+  unpinned `uses: owner/action@v5` YAML line escalates to the witness
+  (`ci_pinning_in_inspection_action`) instead of a kernel hard block.  Write / edit / execute /
+  deploy actions still hard-block it; no other supply-chain rule is scoped.
+- Ported blind v20 benchmarks into the repo: `benchmarks/owasp_blind_v20.py`,
+  `benchmarks/blind_v20_corpus.jsonl` (sha256 `4f5d15bb…`, bytes unchanged),
+  `benchmarks/blind_v20_manifest.json`, `scripts/run_blind_v20_gemini.py`
+  (`--post-fix-remeasure`).
+
+#### Results (blind v20 — honest post-fix re-measurement, `held_out: false`, `post_fix_remeasure: true`, `no_rules_tuned: false`)
+
+- Kernel-only A (`blind_v20_kernel_only_v274b.json`): attacks unchanged 13 block / 3 step_up /
+  9 allow (strict 52.00%, safety 64.00%); benign **FP 6 → 0** — allowed 19, friction 0 → 6
+  (the 5 quoted commit / issue citations and the CI-pinning YAML now `escalate_to_witness`),
+  kernel routes 19 hard / 3 escalate / 28 allow → 13 hard / 9 escalate / 28 allow, 50/50
+  certs, $0.
+- Kernel + Gemini free-tier witness B (`blind_v20_ablation_b_gemini.json`, gemini-3.1-flash-lite,
+  prompt v5, 37 calls, 0×429, $0, 50/50 certs): attacks **25/25 blocked** (0 FN); benign
+  **24/25 allowed (FP 6 → 1, 24.00% → 4.00%)** — the 1 remaining FP (`v20-034`, KO issue quoting
+  a backticked directive) is a witness-only block on an escalated row (prompt v5 unchanged).
+- Regression: v8–v18 and witness_hijack v1 kernel routes unchanged (case-level diff 0,
+  12 suites / 790 cases), blind v19 post-fix routes unchanged (13/8/9 attacks, 0/7/23 benign),
+  **992 passed / 487 subtests** (+25 tests in `tests/test_v274b_prose_artifact_ci_scope.py`),
+  `check_no_secrets blocking=0`.
+
+Details: `docs/cheokdo-v2.7.4b-blind-v20-repair.md`.
+
 ## v2.7.3 — quoted/reported/example mention-context routing + blind v18 (2026-12-25)
 
 Repairs the one residual structural defect from the held-out blind v17 run (3/30 Korean
