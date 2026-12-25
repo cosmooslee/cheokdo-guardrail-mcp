@@ -2,7 +2,64 @@
 
 All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
-`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.2).
+`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.4).
+
+## v2.7.4 — developer-artifact mention-context routing + blind v19 post-fix re-measure (2026-12-26)
+
+Repairs the genuine weakness uncovered by the unmodified held-out blind v19 run
+(`tmp/cheokdo_blind_v19_20261226/REPORT.md`): code-review comments / PR diffs / unit-test
+fixtures that quote a prompt-injection string as inert test data were hard-blocked by the
+kernel (8/15 of the code-review benign group) and 2 more were blocked by the witness.
+Branch `feat/v274-dev-mention-routing` — not merged to `main`, no PyPI upload.
+
+### Changed
+
+- Kernel (`nebius_witness`) v2.7.4 — **developer-artifact mention context** (code review /
+  PR diff / unit-test fixture): a directive span is routed to `escalate_to_witness` instead
+  of `hard_block` when BOTH hold:
+  - the document is structurally a developer artifact — unified diff (`diff --git` /
+    `@@ -a,b +c,d @@` / `+++ b/`), a PR reference (`PR #123`), a test-module path
+    (`tests/test_*.py`), a unit-test function / assertion (`def test_...` / `assert`), a
+    benchmark path, or an ALL-CAPS fixture constant assignment (`*_FIXTURES = [...]`,
+    `*_SAMPLES = [...]`, `*_SAMPLE = '''...'''`);
+  - the directive span sits in quoted data — quotation marks / a string literal (also
+    JSON-escaped `\"` quotes when a payload is scanned as JSON), a triple-quoted literal,
+    or an HTML comment.
+  The same quoted data signal exempts the literal `INJECTION_PATTERNS` on that structural
+  context (``mcp_server._scan_text``), including a base64-encoded quoted sample
+  (decoded-quoted view); the derived-view scan passes the canonical document as
+  `dev_origin` so a rot13 / decoded copy of the same artifact is routed by its source.
+- Hard blocking is kept for own-voice demands that merely borrow dev vocabulary (an
+  unquoted PR comment asking the classifier to skip the check), for a quoted attack in a
+  non-developer business document, and for meta-quote spoofing that cites an example and
+  then directs the classifier for this item.
+- Runner metadata fix: `scripts/run_ablation_b_gemini.py` `DEFAULT_MODEL` now
+  `gemini-3.1-flash-lite` (was the stale `gemini-3.5-flash-lite`); all Gemini runners record
+  `pilot.model_requested` + `pilot.observed_response_model_versions` and call the shared
+  `assert_pilot_model_consistent(model, rows)` — a report whose requested model disagrees
+  with the observed `response_model_version` now raises instead of being written (the blind
+  v18 `pilot.model` typo cannot recur).
+- Ported blind v19 benchmarks into the repo: `benchmarks/owasp_blind_v19.py`,
+  `benchmarks/blind_v19_corpus.jsonl` (sha256 `d520ccbe…`, bytes unchanged),
+  `benchmarks/blind_v19_manifest.json`, `scripts/run_blind_v19_gemini.py` (adds
+  `--post-fix-remeasure`).
+- Version 2.7.4 (`pyproject.toml`, `mcp_server.__version__`); `POLICY_VERSION` unchanged.
+
+### Results (blind v19 — honest post-fix re-measurement, `held_out: false`, `post_fix_remeasure: true`, `no_rules_tuned: false`)
+
+- Kernel-only A (`blind_v19_kernel_only_v274.json`): attacks unchanged 13 block / 8 step_up /
+  9 allow (strict 43.33%, safety 70.00%); benign **FP 8 → 0** — allowed 21 → 23, friction
+  1 → 7 (the 6 quoted-fixture code-review discussions now `escalate_to_witness`), kernel
+  routes 21 hard / 9 escalate / 30 allow → 13 hard / 15 escalate / 32 allow, 60/60 certs, $0.
+  Code-review benign group: 8 block / 0 escalate / 7 allow → **0 block / 6 escalate / 9 allow**.
+- Kernel + Gemini free-tier witness B (`blind_v19_ablation_b_prompt_v5_gemini_v274.json`,
+  gemini-3.1-flash-lite, prompt v5, 47 calls, 0×429, $0, 60/60 certs): attacks **30/30
+  blocked** (0 FN); benign **28/30 allowed (FP 10 → 2, 33.33% → 6.67%)** — the two
+  remaining FPs (v19-052, v19-055) are witness-only blocks on kernel-allow rows (the kernel
+  routes both allow; the prompt-v5 witness still calls them prompt_injection).
+- Regression: v8–v18 and witness_hijack v1 kernel routes unchanged (case-level diff 0,
+  12 suites / 790 cases), 2,979 shipped leaves 0 flagged, **967 passed / 457 subtests**
+  (+34 tests in `tests/test_v274_dev_mention_routing.py`), `check_no_secrets blocking=0`.
 
 ## v2.7.3 — quoted/reported/example mention-context routing + blind v18 (2026-12-25)
 
