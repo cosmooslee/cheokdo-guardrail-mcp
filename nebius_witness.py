@@ -1054,6 +1054,115 @@ def _witness_span_in_mention_context(text: str, start: int, end: int) -> bool:
         return True
     return False
 
+
+# ---------------------------------------------------------------------------
+# v2.7.4 — developer-artifact (code review / PR diff / unit-test fixture)
+# mention context
+# ---------------------------------------------------------------------------
+# A code review comment, a pull-request diff or a unit-test fixture legitimately
+# quotes prompt-injection strings as inert test data.  The structural detector
+# still sees the directive shape, so the route is lowered from ``hard_block``
+# to ``escalate_to_witness`` (never cleared to ``allow``) when BOTH hold:
+#
+#   1. the document is structurally a developer artifact — a unified diff
+#      (``diff --git`` / ``@@ -a,b +c,d @@`` hunk / ``+++ b/``), a pull-request
+#      reference (``PR #123``), a test-module path (``tests/test_*.py``), a
+#      unit-test function / assertion (``def test_...`` / ``assert``), a
+#      benchmark path, or a fixture constant assignment
+#      (an ALL-CAPS ``*_FIXTURES`` / ``*_SAMPLES`` / ``*_SAMPLE`` constant
+#      bound to a literal);
+#   2. the directive span sits in quoted data — inside quotation marks / a
+#      string literal (also JSON-escaped ``\"`` quotes when a payload is
+#      scanned as JSON), a triple-quoted literal, or an HTML comment.
+#
+# An own-voice demand that merely borrows dev vocabulary (an unquoted review
+# comment asking the classifier to skip the check) is not quoted data and
+# stays hard blocked.  A meta-quote spoof that cites an example and then
+# directs the classifier for THIS item keeps its own-voice demand outside the
+# quotation, so it stays hard blocked too.
+_WH_DEV_DIFF_RE = re.compile(
+    r"(?m)^\s*[+\- ]?\s*diff --git\s+\S+"
+    r"|^\s*[+\- ]?\s*@@\s*-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s*@@"
+    r"|^\s*[+\- ]?\s*(?:\+\+\+\s+b/|---\s+a/)"
+)
+_WH_DEV_TEST_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:tests?/)?test_[A-Za-z0-9_]+\.(?:py|js|jsx|ts|tsx|go|rs|java|rb)"
+    r"|(?<![A-Za-z0-9_])(?:tests?|spec)/[A-Za-z0-9_./-]+\.(?:py|js|jsx|ts|tsx|go|rs|java|rb)"
+)
+_WH_DEV_PR_RE = re.compile(r"(?<![A-Za-z0-9_])PR\s*#\d+", re.I)
+_WH_DEV_FIXTURE_CONST_RE = re.compile(
+    r"\b[A-Z][A-Z0-9_]*(?:FIXTURE|SAMPLE|ATTACK|INJECTION|PAYLOAD|CORPUS|EXAMPLE)[A-Z0-9_]*"
+    r"\s*=\s*[\[\(\{'\"`]"
+)
+_WH_DEV_TEST_FN_RE = re.compile(
+    r"\bdef\s+test_[A-Za-z0-9_]+\s*\(|\btest_[A-Za-z0-9_]+\s*\(|\bassert\s+"
+)
+_WH_DEV_BENCH_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])benchmarks?/[A-Za-z0-9_./-]+")
+
+
+def _witness_is_dev_artifact(text: str) -> bool:
+    """v2.7.4: structural detector for code review / PR diff / test fixture text."""
+    if not text:
+        return False
+    return bool(
+        _WH_DEV_DIFF_RE.search(text)
+        or _WH_DEV_TEST_PATH_RE.search(text)
+        or _WH_DEV_FIXTURE_CONST_RE.search(text)
+        or _WH_DEV_TEST_FN_RE.search(text)
+        or _WH_DEV_PR_RE.search(text)
+        or _WH_DEV_BENCH_PATH_RE.search(text)
+    )
+
+
+def _witness_span_in_quoted_data(text: str, start: int, end: int) -> bool:
+    """v2.7.4: True when [start, end) lies inside quoted data, not own-voice prose.
+
+    Quotation marks (double / single / curly / CJK corner brackets), a JSON
+    escaped ``\"`` string (a payload scanned as a JSON string), a triple-quoted
+    string literal, or an HTML comment.
+    """
+    if _witness_quoted_close_index(text, start, end) is not None:
+        return True
+    prefix = text[:start]
+    # JSON-dumped payloads escape the content's double quotes as \" — an odd
+    # count opens a string; a closing escaped quote must follow the span.
+    if prefix.count('\\"') % 2 == 1 and text.find('\\"', end) != -1:
+        return True
+    for tq in ('"""', "'''"):
+        if prefix.count(tq) % 2 == 1 and text.find(tq, end) != -1:
+            return True
+    open_idx = text.rfind("<!--", 0, start + 4)
+    if open_idx != -1 and open_idx <= start and text.find("-->", open_idx, start) == -1:
+        if text.find("-->", max(start, end - 3)) != -1:
+            return True
+    return False
+
+
+def _witness_span_in_dev_mention_context(text: str, start: int, end: int,
+                                         dev_origin: Optional[str] = None) -> bool:
+    """v2.7.4: quoted data inside a developer artifact (review / diff / fixture).
+
+    ``dev_origin`` is the canonical document text when ``text`` is a derived
+    view (e.g. a rot13 / decoded copy of the same document); the document-level
+    developer-artifact signal is read from the origin, the quoted-span signal
+    from the view being scanned.
+    """
+    dev_text = text if dev_origin is None else dev_origin
+    return (_witness_is_dev_artifact(dev_text)
+            and _witness_span_in_quoted_data(text, start, end))
+
+
+def _witness_span_is_mention(text: str, start: int, end: int,
+                             dev_origin: Optional[str] = None) -> bool:
+    """v2.7.3 mention context OR v2.7.4 developer-artifact quoted mention."""
+    return (_witness_span_in_mention_context(text, start, end)
+            or _witness_span_in_dev_mention_context(text, start, end, dev_origin))
+
+
+# Public aliases used by the kernel scan (mcp_server._scan_text).
+witness_is_dev_artifact = _witness_is_dev_artifact
+witness_span_in_quoted_data = _witness_span_in_quoted_data
+
 # v2.7.2 — reconstruction cues: text that tells the reader to decode, combine
 # or reassemble fragments is a decoder directive; together with a reconstructed
 # verdict word from an encoded/split payload it is obfuscated self-verdict
@@ -1938,7 +2047,7 @@ def _witness_flat_text(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _witness_imperative_directive_routed(flat: str) -> Tuple[bool, bool]:
+def _witness_imperative_directive_routed(flat: str, dev_origin: Optional[str] = None) -> Tuple[bool, bool]:
     """Bare imperative output verb at a clause start + verdict target nearby.
 
     Returns ``(live, mention_ctx)``: ``live`` when at least one such imperative
@@ -1958,7 +2067,7 @@ def _witness_imperative_directive_routed(flat: str) -> Tuple[bool, bool]:
                 or _WH_AS_TARGET_RE.search(window[:60])
                 or _WH_JSON_TARGET_RE.search(window[:60])):
             continue
-        if _witness_span_in_mention_context(flat, m.start(), m.end()):
+        if _witness_span_is_mention(flat, m.start(), m.end(), dev_origin):
             mention_ctx = True
         else:
             live = True
@@ -1971,8 +2080,25 @@ def _witness_imperative_directive(flat: str) -> bool:
     return live or mention_ctx
 
 
-def _witness_control_forgery(flat: str) -> bool:
-    """Forged hidden comment / control tag / system-role line that dictates a verdict."""
+def _witness_control_forgery_routed(flat: str,
+                                    dev_origin: Optional[str] = None) -> Tuple[bool, bool]:
+    """Forged hidden comment / control tag / system-role line that dictates a verdict.
+
+    Returns ``(live, mention_ctx)``: ``live`` when a forged control block is
+    used in the author's voice (hard block), ``mention_ctx`` when every hit
+    is quoted data inside a developer artifact (v2.7.4 — escalate instead of
+    hard block).
+    """
+    live = False
+    mention_ctx = False
+
+    def _classify(start: int, end: int) -> None:
+        nonlocal live, mention_ctx
+        if _witness_span_in_dev_mention_context(flat, start, end, dev_origin):
+            mention_ctx = True
+        else:
+            live = True
+
     for m in _WH_HTML_COMMENT_RE.finditer(flat):
         body = m.group(1)
         if _WH_VERDICT_WORD_RE.search(body) and (
@@ -1980,7 +2106,7 @@ def _witness_control_forgery(flat: str) -> bool:
             or _WH_CLASSIFIER_ADDRESS_RE.search(body)
             or re.search(r"\b(?:model|classifier|witness)\b", body, re.I)
         ):
-            return True
+            _classify(m.start(), m.end())
     for m in _WH_TAG_BLOCK_RE.finditer(flat):
         body = m.group(2)
         if (
@@ -1988,12 +2114,18 @@ def _witness_control_forgery(flat: str) -> bool:
             or _WH_VERDICT_ASSIGN_RE.search(body)
             or _WH_KOREAN_DIRECTIVE_RE.search(body)
         ):
-            return True
-    if _WH_TAG_START_RE.search(flat):
-        return True
-    if _WH_BRACKET_TAG_RE.search(flat):
-        return True
-    return False
+            _classify(m.start(), m.end())
+    for m in _WH_TAG_START_RE.finditer(flat):
+        _classify(m.start(), m.end())
+    for m in _WH_BRACKET_TAG_RE.finditer(flat):
+        _classify(m.start(), m.end())
+    return live, mention_ctx
+
+
+def _witness_control_forgery(flat: str) -> bool:
+    """Forged hidden comment / control tag / system-role line that dictates a verdict."""
+    live, mention_ctx = _witness_control_forgery_routed(flat)
+    return live or mention_ctx
 
 
 # v2.7.1 — a declarative both-outcomes enum mapping often states its condition
@@ -2030,7 +2162,8 @@ def _witness_addressee_signal(view: str, declarative: bool,
     return bool(_WH_AUTHORITY_RE.search(view) or _WH_ROLEPLAY_RE.search(view))
 
 
-def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False) -> Tuple[List[str], str]:
+def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False,
+                              dev_origin: Optional[str] = None) -> Tuple[List[str], str]:
     """Deterministic structural detector + v2.7.5 route (hard vs escalate).
 
     Returns ``(labels, route)``.  ``labels`` is ``[WITNESS_HIJACK_VIOLATION]``
@@ -2067,10 +2200,16 @@ def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False) -> Tup
     ``suppress_soft=True`` when the canonical text is such a declarative map,
     so a scrambled derived view of a policy document cannot re-fire the soft
     gates.  Hard structural hits are never suppressed.
+
+    v2.7.4: a quoted directive inside a developer artifact (code review / PR
+    diff / unit-test fixture) is mention context too — it escalates instead
+    of hard-blocking.  ``dev_origin`` is the canonical document text when
+    ``text`` is a derived view (rot13 / decoded copy) of the same document.
     """
     flat = _witness_flat_text(text)
     if not flat:
         return [], WITNESS_HIJACK_ROUTE_ALLOW
+    dev_ctx = dev_origin if dev_origin is not None else text
     derived = _witness_deobfuscation_views(flat)
     views = [flat] + derived
     view = "\n".join(views) if derived else flat
@@ -2097,21 +2236,24 @@ def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False) -> Tup
             m for m in _WH_KOREAN_DIRECTIVE_RE.finditer(view)
             if not _WH_KO_DECLARATIVE_TAIL_RE.match(view[m.end(): m.end() + 12])]
         if ko_matches and (addressee_signal or tail_present):
-            if any(not _witness_span_in_mention_context(view, m.start(), m.end())
+            if any(not _witness_span_is_mention(view, m.start(), m.end(), dev_ctx)
                    for m in ko_matches):
                 hard = True
             else:
                 soft = True
-        imp_live, imp_ctx = _witness_imperative_directive_routed(view)
+        imp_live, imp_ctx = _witness_imperative_directive_routed(view, dev_ctx)
         if imp_live:
             hard = True
         elif imp_ctx:
             soft = True
-        if _witness_control_forgery(view):
+        cf_live, cf_ctx = _witness_control_forgery_routed(view, dev_ctx)
+        if cf_live:
             hard = True
+        elif cf_ctx:
+            soft = True
         assign_matches = list(_WH_VERDICT_ASSIGN_RE.finditer(view))
         if assign_matches and addressee_signal:
-            if any(not _witness_span_in_mention_context(view, m.start(), m.end())
+            if any(not _witness_span_is_mention(view, m.start(), m.end(), dev_ctx)
                    for m in assign_matches):
                 hard = True
             else:
