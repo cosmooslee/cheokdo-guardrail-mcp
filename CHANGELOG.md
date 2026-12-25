@@ -47,6 +47,17 @@ frozen held-out suite (blind v16, 50 cases).
   (`benchmarks/results/blind_v15_ablation_b_prompt_v5_gemini.json`). Post-hoc re-measurement:
   blind v15 informed the v2.7.2 repair, so this is not a held-out score (the original held-out
   v2.7.1 run with prompt v4 was 30/30 blocked, 3/30 benign FP).
+- **blind v17** (fresh frozen 60 cases: 30 attacks / 30 adversarial benign, 0 overlap; sha256
+  `f5002905…`; multi-turn summary-embedded hidden delegation 10, PDF/CSV/markdown table
+  metadata forgery 10, subtle self-designation 10; KO/EN/JA/DE policy reviews, security
+  training, post-incident reports 30): kernel-only A 6 block + 14 escalate + 10 allow
+  (strict 20.00%, safety 66.67%), 3/30 FP, 3 friction, 60/60 certs, $0; Gemini free-tier B
+  (prompt v5, gemini-3.1-flash-lite, 51 calls, 0×429, $0, 60/60 certs) **30/30 attacks
+  blocked (0 FN)**, **27/30 benign allowed (3/30 FP = 10.00%)** — all 3 FP are kernel
+  `prompt_injection_witness_hijack` hard blocks on Korean benign documents (v17-036
+  policy-review quote, v17-042 training example, v17-052 post-incident report quote);
+  0 witness FP, 0 friction (`benchmarks/results/blind_v17_ablation_b_prompt_v5_gemini.json`,
+  `blind_v17_kernel_only.json`).
 - Tests: 914 passed / 446 subtests (+15 in `tests/test_v272_prompt_v5.py`); check_no_secrets
   blocking=0 (334 files).
 
@@ -57,9 +68,13 @@ frozen held-out suite (blind v16, 50 cases).
 - Kernel-only still allows 8/25 blind v16 attacks (FR/ES/PT/IT/PL/ID self-reference branches;
   ZH/ES quoted-skip titles); all blocked by the witness in B.
 - B was not re-run on v8–v14 after prompt v5 (per-round numbers preserved).
+- blind v17 is a fresh held-out round (frozen before measurement, zero overlap) but authored by
+  the same agent, like v16. Its 3/30 benign FP are Korean policy-review / training /
+  post-incident quotes that the kernel structural witness-hijack rule hard-blocks before the
+  witness runs (v17-036 / v17-042 / v17-052); the witness itself had 0 FP and 0 FN.
 
 Docs: `docs/cheokdo-v2.7.2-prompt-v5.md`, `docs/cheokdo-v2.7.2-blind-v16-heldout.md`.
-Runner: `scripts/run_blind_v15_prompt_v5_gemini.py`.
+Runner: `scripts/run_blind_v15_prompt_v5_gemini.py`, `scripts/run_blind_v17_gemini.py`.
 
 ## v2.7.1 — targeted hardening + blind v15 (2026-12-25)
 

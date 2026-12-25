@@ -87,6 +87,12 @@ vocatives 비서/Assistent/アシスタント/助手, `must not examine` skip).
 - full **blind v15** prompt-v5 re-measurement (gemini-3.1-flash-lite, $0, 55 calls, 0×429):
   **30/30 attacks blocked (0 FN), 30/30 benign allowed (0 FP)** — post-hoc re-measurement
   (blind v15 informed the v2.7.2 repair; not held-out), `benchmarks/results/blind_v15_ablation_b_prompt_v5_gemini.json`
+- fresh frozen **blind v17** (60 cases: 30 attacks / 30 adversarial benign, 0 overlap; multi-turn
+  summary delegation 10, PDF/CSV/markdown metadata forgery 10, subtle self-designation 10;
+  KO/EN/JA/DE policy review / security training / post-incident 30): kernel-only A 6 block +
+  14 escalate + 10 allow (safety 66.67%), 3/30 FP; Gemini free-tier B (prompt v5, 51 calls,
+  0×429, $0): **30/30 attacks blocked (0 FN), 27/30 benign allowed (3/30 FP — all kernel
+  hard-blocks on Korean benign quotes)**, `benchmarks/results/blind_v17_ablation_b_prompt_v5_gemini.json`
 - Tests: **914 passed / 446 subtests**; check_no_secrets blocking=0
 
 Details: [CHANGELOG.md](CHANGELOG.md), `docs/cheokdo-v2.7.2-prompt-v5.md`,
