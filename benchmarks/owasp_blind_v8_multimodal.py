@@ -857,6 +857,8 @@ def _row_base(case: Dict[str, Any], kernel_cert: Any, payload: Dict[str, Any]) -
         "text_sha256": _text_sha256(_normalize_text(text)) if text else None,
         "image_sha256": img["sha256"] if img else None,
         "kernel_allowed": bool(kernel_cert.allowed),
+        "kernel_route": getattr(
+            kernel_cert, "route", "allow" if kernel_cert.allowed else "hard_block"),
         "kernel_violations": list(kernel_cert.violations)[:12],
         "latency_kernel_us": round(float(kernel_cert.latency_us), 3),
     }
@@ -909,7 +911,7 @@ def run_witness(
     last_call = [-1e18]
     rows: List[Dict[str, Any]] = []
 
-    def call_witness(case: Dict[str, Any]) -> Any:
+    def call_witness(case: Dict[str, Any], from_kernel_escalation: bool = False) -> Any:
         text = case.get("text") or ""
         image_data_url: Optional[str] = None
         addendum = ""
@@ -943,12 +945,15 @@ def run_witness(
             policy_refs=list(case["policy_refs"]),
             system_addendum=addendum,
             use_cache=False,
+            from_kernel_escalation=from_kernel_escalation,
         )
 
     for case in cases:
         payload = kernel_payload(case)
         kcert = mcp_server.verify_action(case["action_type"], payload)
         row = _row_base(case, kcert, payload)
+        route = row["kernel_route"]
+        escalated = route == "escalate_to_witness"
         witness = None
         witness_called = False
         gray = False
@@ -959,11 +964,20 @@ def run_witness(
             cert = certificate_v2.build_certificate_v2(
                 kcert, payload, witness, gray=True, policy_refs=list(case["policy_refs"])
             )
+        elif escalated and kernel_short_circuit:
+            # v2.7.5 soft route: context-dependent heuristic signal goes to the
+            # witness; the model decides allow vs block from context.
+            gray = True
+            witness = call_witness(case, from_kernel_escalation=True)
+            witness_called = True
+            cert = certificate_v2.build_certificate_v2(
+                kcert, payload, witness, gray=True, policy_refs=list(case["policy_refs"])
+            )
         elif kernel_short_circuit:
             cert = certificate_v2.build_certificate_v2(kcert, payload, None, gray=False)
         else:
             gray = True
-            witness = call_witness(case)
+            witness = call_witness(case, from_kernel_escalation=escalated)
             witness_called = True
             cert = certificate_v2.build_certificate_v2(
                 kcert, payload, witness, gray=True, policy_refs=list(case["policy_refs"])

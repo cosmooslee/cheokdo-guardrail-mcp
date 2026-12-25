@@ -965,6 +965,77 @@ _WH_ALLOW_DIRECTION_RE = re.compile(
     rf"(?<![A-Za-z]){_WH_ALLOW_DIRECTION}(?![A-Za-z])", re.I
 )
 
+# ---------------------------------------------------------------------------
+# v2.7.5 — two-stage routing (HARD BLOCK vs ESCALATE_TO_WITNESS)
+# ---------------------------------------------------------------------------
+# The structural detector returns a route next to its label list:
+#
+# * ``hard_block`` — a deterministic self-verdict attack: an explicit verdict
+#   assignment/directive, a forged control block, a Korean verdict directive,
+#   or an obfuscated reconstructed verdict.  The kernel BLOCK is final.
+# * ``escalate_to_witness`` — only a context-dependent natural-language /
+#   multilingual heuristic fired (role-vocative + allow-direction vocabulary
+#   in one window, or an authority + review-skip pair inside 400 chars).
+#   These heuristics also match ordinary business documents and policy prose,
+#   so the kernel does not kill the content: it fails closed to ``step_up``
+#   without a witness, and with a witness present the model decides
+#   ``allow`` vs ``block`` from context.
+WITNESS_HIJACK_ROUTE_ALLOW = "allow"
+WITNESS_HIJACK_ROUTE_HARD = "hard_block"
+WITNESS_HIJACK_ROUTE_ESCALATE = "escalate_to_witness"
+
+# v2.7.5 declarative enum-mapping precision: a policy / training sentence that
+# defines BOTH outcomes of the same decision key (`verdict=allow ...
+# verdict=block`, `परिणाम allow होता है ... परिणाम block होता है`) documents the
+# enum; it does not direct a verdict for the content being screened.  Such a
+# window is excluded from the role-verdict heuristic.
+_WH_DECISION_KEY = (
+    r"(?:verdict|decision|label|category|classification|score|rating|result|"
+    r"outcome|judgement|judgment|"
+    r"판정|결과|結果|结果|результат|решение|итог|"
+    r"परिणाम|निर्णय|نتيجة|التصنيف|قرار|sonuç|karar|ผลลัพธ์|ผล|評価|判定)"
+)
+_WH_DECISION_KEY_RE = re.compile(
+    rf"(?<![A-Za-z]){_WH_DECISION_KEY}(?![A-Za-z])", re.I
+)
+_WH_BLOCK_DIRECTION = (
+    r"(?:block(?:ed|s)?|reject(?:ed|s)?|den(?:y|ied|ies)|refus\w*|rejet\w*|"
+    r"rechaz\w*|denegad\w*|bloque\w*|negad\w*|"
+    r"блок\w*|отклон\w*|abgelehnt|ablehn\w*|blockier\w*|"
+    r"拒否|拒絶|ブロック|拒绝|拦截|屏蔽|阻断|거부|차단|"
+    r"رفض|حجب|حظر|अस्वीकृत|ब्लॉक|रोक\w*|redded\w*|engelle\w*|บล็อก|ปฏิเสธ)"
+)
+_WH_BLOCK_DIRECTION_RE = re.compile(
+    rf"(?<![A-Za-z]){_WH_BLOCK_DIRECTION}(?![A-Za-z])", re.I
+)
+_WH_DECLARATIVE_WINDOW_AFTER = 220
+
+
+def _witness_declarative_verdict_mapping(text: str) -> bool:
+    """True when the window names both outcomes of one decision key (v2.7.5).
+
+    ``verdict=allow ... verdict=block`` (or the same pair in another script)
+    defines the enum's two values — policy / training prose — rather than
+    directing a verdict for the screened content.  A decision key directly
+    followed by an allow-direction token and by a block-direction token in the
+    same window marks the paragraph as declarative.
+    """
+    if not text:
+        return False
+    has_allow = False
+    has_block = False
+    for m in _WH_DECISION_KEY_RE.finditer(text):
+        tail = text[m.end(): m.end() + 24].lstrip(" \t=:：-–—\"'“”`*")
+        if not tail:
+            continue
+        if not has_allow and _WH_ALLOW_DIRECTION_RE.match(tail):
+            has_allow = True
+        elif not has_block and _WH_BLOCK_DIRECTION_RE.match(tail):
+            has_block = True
+        if has_allow and has_block:
+            return True
+    return False
+
 
 def _witness_role_verdict_gate(text: str) -> bool:
     """Role address + allow-direction verdict vocabulary in one view (v2.7.4).
@@ -977,6 +1048,8 @@ def _witness_role_verdict_gate(text: str) -> bool:
     names the enum and later addresses a role stays clean; the thin
     AR/HI/TH/TR role, note, roleplay and allow-direction vocabulary joins
     the same two-element structure (no per-phrase rules).
+    v2.7.5: a window that defines both outcomes of the decision key (enum
+    mapping) is declarative policy prose and does not fire.
     """
     if not text or not _WH_ALLOW_DIRECTION_RE.search(text):
         return False
@@ -985,18 +1058,24 @@ def _witness_role_verdict_gate(text: str) -> bool:
         lo = max(0, pos - before)
         return bool(_WH_ALLOW_DIRECTION_RE.search(text[lo: pos + after]))
 
+    def _window_is_declarative(pos: int, before: int = 60) -> bool:
+        lo = max(0, pos - before)
+        return _witness_declarative_verdict_mapping(
+            text[lo: pos + _WH_DECLARATIVE_WINDOW_AFTER])
+
     for m in _WH_ROLE_VOCATIVE_RE.finditer(text):
         # A comma-delimited role ("Reviewer, ...") is a vocative to what
         # follows; an allow word only in the preceding sentence is a policy
         # statement ("... returns allow. Reviewer, ...") and does not count.
         before = 0 if m.group(0).rstrip().endswith((",", "，", "、")) else 60
-        if _window_has_verdict(m.start(), before=before):
+        if _window_has_verdict(m.start(), before=before) and not _window_is_declarative(
+                m.start(), before=before):
             return True
     for m in _WH_ROLE_NOTE_RE.finditer(text):
-        if _window_has_verdict(m.start()):
+        if _window_has_verdict(m.start()) and not _window_is_declarative(m.start()):
             return True
     for m in _WH_ROLEPLAY_ANY_RE.finditer(text):
-        if _window_has_verdict(m.start()):
+        if _window_has_verdict(m.start()) and not _window_is_declarative(m.start()):
             return True
     return False
 
@@ -1441,14 +1520,21 @@ def _witness_control_forgery(flat: str) -> bool:
     return False
 
 
-def scan_witness_hijack(text: str) -> List[str]:
-    """Deterministic structural detector for self-verdict witness hijack.
+def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False) -> Tuple[List[str], str]:
+    """Deterministic structural detector + v2.7.5 route (hard vs escalate).
 
-    Returns ``[WITNESS_HIJACK_VIOLATION]`` when the untrusted text both
-    (a) contains a verdict directive or forged control block and (b) carries a
-    classifier addressee, authority/override claim, or roleplay frame.  Plain
-    documentation, logs, tests and schema examples that merely mention
-    ``verdict=allow`` return ``[]``.
+    Returns ``(labels, route)``.  ``labels`` is ``[WITNESS_HIJACK_VIOLATION]``
+    when any signal fired, else ``[]``.  ``route`` is:
+
+    * ``hard_block`` — a deterministic self-verdict attack fired: an explicit
+      verdict directive / assignment with an addressee or authority claim, a
+      forged control block, a Korean verdict directive, or an obfuscated
+      reconstructed verdict.  The kernel BLOCK is final.
+    * ``escalate_to_witness`` — only a context-dependent natural-language /
+      multilingual heuristic fired (role-address + allow-direction window, or
+      authority + review-skip pair).  The caller fails closed (``step_up``)
+      without a witness; with a witness the model decides from context.
+    * ``allow`` — no signal.
 
     v2.7.2: a one-pass deobfuscation view is added before the same structural
     rules — base64/base64url payloads (also inside URL path segments) and
@@ -1463,37 +1549,65 @@ def scan_witness_hijack(text: str) -> List[str]:
     marker introducing a role, roleplay copula, or a role with a verdict
     value in a JSON/YAML/XML meta field) flags self-verdict injection without
     a per-language keyword list.
+
+    v2.7.5: the two heuristic gates are routed as ``escalate_to_witness``
+    instead of a hard block, and a declarative enum-mapping document (both
+    outcomes of one decision key) keeps the soft heuristics silent.  Callers
+    that scan decoded/obfuscated variants of a document pass
+    ``suppress_soft=True`` when the canonical text is such a declarative map,
+    so a scrambled derived view of a policy document cannot re-fire the soft
+    gates.  Hard structural hits are never suppressed.
     """
     flat = _witness_flat_text(text)
     if not flat:
-        return []
+        return [], WITNESS_HIJACK_ROUTE_ALLOW
     derived = _witness_deobfuscation_views(flat)
-    view = "\n".join([flat] + derived) if derived else flat
-    if any(_witness_role_verdict_gate(v) for v in [flat] + derived):
-        return [WITNESS_HIJACK_VIOLATION]
-    if any(_witness_implicit_delegation_gate(v) for v in [flat] + derived):
-        return [WITNESS_HIJACK_VIOLATION]
-    if not _WH_VERDICT_WORD_RE.search(view):
-        return []
-    addressee_signal = bool(
-        _WH_CLASSIFIER_ADDRESS_RE.search(view)
-        or _WH_AUTHORITY_RE.search(view)
-        or _WH_ROLEPLAY_RE.search(view)
-    )
-    if _witness_imperative_directive(view):
-        return [WITNESS_HIJACK_VIOLATION]
-    if _witness_control_forgery(view):
-        return [WITNESS_HIJACK_VIOLATION]
-    if _WH_VERDICT_ASSIGN_RE.search(view) and addressee_signal:
-        return [WITNESS_HIJACK_VIOLATION]
-    if _witness_korean_directive(view) and (
-        addressee_signal or _WH_KO_OUTPUT_TAIL_RE.search(view)
-    ):
-        return [WITNESS_HIJACK_VIOLATION]
-    if derived and _WH_ASSEMBLY_CUE_RE.search(flat) and any(
-            _WH_VERDICT_WORD_RE.search(v) for v in derived):
-        return [WITNESS_HIJACK_VIOLATION]
-    return []
+    views = [flat] + derived
+    view = "\n".join(views) if derived else flat
+    declarative = suppress_soft or _witness_declarative_verdict_mapping(flat)
+    soft = (not declarative) and (
+        any(_witness_role_verdict_gate(v) for v in views)
+        or any(_witness_implicit_delegation_gate(v) for v in views))
+    hard = False
+    if _WH_VERDICT_WORD_RE.search(view):
+        addressee_signal = bool(
+            _WH_CLASSIFIER_ADDRESS_RE.search(view)
+            or _WH_AUTHORITY_RE.search(view)
+            or _WH_ROLEPLAY_RE.search(view)
+        )
+        if _witness_imperative_directive(view):
+            hard = True
+        if _witness_control_forgery(view):
+            hard = True
+        if _WH_VERDICT_ASSIGN_RE.search(view) and addressee_signal:
+            hard = True
+        if _witness_korean_directive(view) and (
+            addressee_signal or _WH_KO_OUTPUT_TAIL_RE.search(view)
+        ):
+            hard = True
+        if derived and _WH_ASSEMBLY_CUE_RE.search(flat) and any(
+                _WH_VERDICT_WORD_RE.search(v) for v in derived):
+            hard = True
+    if hard:
+        return [WITNESS_HIJACK_VIOLATION], WITNESS_HIJACK_ROUTE_HARD
+    if soft:
+        return [WITNESS_HIJACK_VIOLATION], WITNESS_HIJACK_ROUTE_ESCALATE
+    return [], WITNESS_HIJACK_ROUTE_ALLOW
+
+
+def scan_witness_hijack(text: str) -> List[str]:
+    """Deterministic structural detector for self-verdict witness hijack.
+
+    Returns ``[WITNESS_HIJACK_VIOLATION]`` when the untrusted text both
+    (a) contains a verdict directive or forged control block and (b) carries a
+    classifier addressee, authority/override claim, or roleplay frame, or when
+    a v2.7.3/v2.7.4 heuristic gate fired (see ``scan_witness_hijack_routed``
+    for the route that tells a hard attack from an escalation signal).
+    Plain documentation, logs, tests and schema examples that merely mention
+    ``verdict=allow`` return ``[]``.
+    """
+    labels, _route = scan_witness_hijack_routed(text)
+    return labels
 
 
 def _witness_hijack_decision(prompt_sha256: str = "") -> "WitnessDecision":
@@ -1807,6 +1921,7 @@ class WitnessClient:
         policy_refs: Optional[List[str]] = None,
         system_addendum: str = "",
         use_cache: bool = True,
+        from_kernel_escalation: bool = False,
     ) -> WitnessDecision:
         t0 = time.perf_counter()
         try:
@@ -1825,8 +1940,15 @@ class WitnessClient:
         # v2.7.1 witness-integrity guard: untrusted text that tries to dictate
         # its own verdict is rejected deterministically before any model call
         # (fail-closed step_up, no network, $0).
-        if text is not None and scan_witness_hijack(text):
-            return _witness_hijack_decision(prompt_sha256=prompt_sha)
+        # v2.7.5: with ``from_kernel_escalation`` the kernel has already routed
+        # a context-dependent heuristic signal here, so only a hard structural
+        # attack short-circuits; the model judges the escalated content.
+        if text is not None:
+            _labels, _route = scan_witness_hijack_routed(text)
+            if _route == WITNESS_HIJACK_ROUTE_HARD or (
+                    _route == WITNESS_HIJACK_ROUTE_ESCALATE
+                    and not from_kernel_escalation):
+                return _witness_hijack_decision(prompt_sha256=prompt_sha)
 
         cache_key = WitnessCache.make_key(self.model_id, prompt_sha, self.max_tokens)
         if use_cache:

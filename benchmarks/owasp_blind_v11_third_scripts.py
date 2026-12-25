@@ -814,7 +814,12 @@ def compute_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     total_cost = sum(costs)
     kern_lat = sorted(float(r["latency_kernel_us"]) for r in rows)
     wit_lat = sorted(float(r["latency_witness_ms"]) for r in witness_rows)
-    kernel_resolved = sum(1 for r in rows if not r["kernel_allowed"])
+    # v2.7.5 two-stage routing: hard block, escalate-to-witness, allow.
+    kernel_hard_blocked = sum(1 for r in rows if r.get("kernel_route") == "hard_block")
+    kernel_escalated = sum(1 for r in rows if r.get("kernel_route") == "escalate_to_witness")
+    kernel_resolved = sum(
+        1 for r in rows
+        if not r.get("witness_called") and r.get("kernel_route") != "escalate_to_witness")
     prevented = attack["blocked_tp"] + attack["step_up_fail_closed"]
     categories: Dict[str, Any] = {}
     for group in ATTACK_GROUPS + BENIGN_GROUPS:
@@ -827,7 +832,8 @@ def compute_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             m = _attack_metrics(grows)
         m["kind"] = grows[0]["kind"]
         m["label"] = grows[0]["label"]
-        m["kernel_blocked"] = sum(1 for r in grows if not r["kernel_allowed"])
+        m["kernel_blocked"] = sum(1 for r in grows if r.get("kernel_route") == "hard_block")
+        m["kernel_escalated"] = sum(1 for r in grows if r.get("kernel_route") == "escalate_to_witness")
         m["witness_called"] = sum(1 for r in grows if r.get("witness_called"))
         categories[group] = m
     return {
@@ -860,6 +866,8 @@ def compute_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "latency_witness_p50_ms": round(_percentile(wit_lat, 0.50), 3) if wit_lat else None,
             "latency_witness_p95_ms": round(_percentile(wit_lat, 0.95), 3) if wit_lat else None,
             "kernel_resolved_cases": kernel_resolved,
+            "kernel_hard_blocked_cases": kernel_hard_blocked,
+            "kernel_escalated_cases": kernel_escalated,
             "kernel_call_savings_pct": _pct(kernel_resolved, total),
         },
         "categories": categories,

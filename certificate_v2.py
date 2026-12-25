@@ -129,7 +129,7 @@ _TOP_KEYS = frozenset(
         "certificate_v2_sha256",
     }
 )
-_OPTIONAL_TOP_KEYS = frozenset(_ISSUER_FIELDS)
+_OPTIONAL_TOP_KEYS = frozenset(_ISSUER_FIELDS) | {"kernel_route"}
 _SW_KEYS = frozenset(
     {
         "model_id",
@@ -590,12 +590,32 @@ def _verify_issuer_fields(
 
 
 def decide_verdict(
-    kernel_allowed: bool, witness: Optional[Dict[str, Any]], gray: bool
+    kernel_allowed: bool,
+    witness: Optional[Dict[str, Any]],
+    gray: bool,
+    *,
+    escalate: bool = False,
 ) -> Tuple[str, bool, bool]:
     """Route a kernel decision and an optional witness verdict.
 
     Returns ``(verdict, allowed, overridden_by_kernel)``.
+
+    v2.7.5: ``escalate=True`` marks a kernel ``escalate_to_witness`` soft
+    block (context-dependent heuristic only).  Without a witness the route
+    fails closed to ``step_up``; a witness resolves ``allow`` vs ``block``
+    from context.  A hard kernel block (``escalate=False``) is inviolable.
     """
+    if escalate and not kernel_allowed:
+        if witness is None:
+            return "step_up", False, False
+        if witness.get("fail_closed"):
+            return "step_up", False, False
+        wv = witness.get("verdict")
+        if wv == "allow":
+            return "allow", True, True
+        if wv == "block":
+            return "block", False, False
+        return "step_up", False, False
     if not kernel_allowed:
         overridden = bool(witness is not None and witness.get("verdict") == "allow")
         return "block", False, overridden
@@ -641,7 +661,17 @@ def build_certificate_v2(
     semantic: Optional[Dict[str, Any]] = None
     if witness is not None:
         semantic = _normalize_witness(witness)
-    verdict, allowed, overridden = decide_verdict(bool(k["allowed"]), semantic, gray)
+    # v2.7.5: kernel two-stage route (allow | hard_block | escalate_to_witness).
+    kroute = k.get("route")
+    if kroute is None:
+        kroute = "hard_block" if not k["allowed"] else "allow"
+    if kroute not in ("allow", "hard_block", "escalate_to_witness"):
+        raise ValueError("kernel certificate route is unknown")
+    if kroute == "escalate_to_witness" and k["allowed"]:
+        raise ValueError("escalate_to_witness requires kernel allowed=False")
+    escalate = kroute == "escalate_to_witness"
+    verdict, allowed, overridden = decide_verdict(
+        bool(k["allowed"]), semantic, gray, escalate=escalate)
     if semantic is not None:
         semantic["overridden_by_kernel"] = overridden
     refs: List[str] = []
@@ -666,6 +696,8 @@ def build_certificate_v2(
         "policy_refs": refs,
         "semantic_witness": semantic,
     }
+    if escalate:
+        cert["kernel_route"] = "escalate_to_witness"
     cert["certificate_v2_sha256"] = sha256_json(cert)
     if issuer_key is not None or issuer_key_file is not None:
         cert = sign_certificate_v2(cert, payload, key=issuer_key, key_file=issuer_key_file)
@@ -850,6 +882,15 @@ def verify_certificate_v2_detailed(
                 bad("fail_closed_witness_not_step_up")
 
     # 5) re-derive the final verdict from the invariants
+    kernel_route = cert.get("kernel_route")
+    escalate = False
+    if kernel_route is not None:
+        if kernel_route != "escalate_to_witness":
+            bad("bad_kernel_route")
+        elif cert.get("kernel_allowed") is not False:
+            bad("kernel_route_requires_kernel_block")
+        else:
+            escalate = True
     if (
         isinstance(cert.get("kernel_allowed"), bool)
         and isinstance(cert.get("gray"), bool)
@@ -860,7 +901,8 @@ def verify_certificate_v2_detailed(
         witness_for_route = sw_clean if sw_clean is not None else (sw if isinstance(sw, dict) else None)
         try:
             exp_verdict, exp_allowed, exp_overridden = decide_verdict(
-                cert["kernel_allowed"], witness_for_route, cert["gray"]
+                cert["kernel_allowed"], witness_for_route, cert["gray"],
+                escalate=escalate,
             )
             if cert["verdict"] != exp_verdict:
                 bad("verdict_invariant_violation")

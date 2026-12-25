@@ -109,16 +109,26 @@ def build_report(
             "benign_block": "verdict == block -> false positive",
             "benign_step_up": "verdict == step_up -> friction (not a false block)",
         },
-        "ablation": "B — v2.7.4 kernel (6e770c2) + Gemini free-tier witness (cheokdo-witness-prompt-v3)",
-        "kernel_source": "mcp_server.py + nebius_witness.py @ 6e770c2 (unmodified during this held-out run)",
-        "chain_of_trust": ("kernel mcp_server.verify_action -> (if kernel allows) "
-                           "semantic witness (prompt v3 + deterministic scan_witness_hijack) -> certificate v2"),
+        "ablation": "B — v2.7.5 kernel (two-stage routing: HARD BLOCK vs ESCALATE_TO_WITNESS) + Gemini free-tier witness (cheokdo-witness-prompt-v3)",
+        "kernel_source": "mcp_server.py + nebius_witness.py + certificate_v2.py on feat/nebius-v27-witness (v2.7.5)",
+        "chain_of_trust": ("kernel mcp_server.verify_action (hard_block | allow | escalate_to_witness) -> "
+                           "(hard block short-circuits; allow and escalate_to_witness -> semantic witness "
+                           "with prompt v3) -> certificate v2 (optional kernel_route=escalate_to_witness)"),
         "certificate": "certificate_v2.build_certificate_v2 + offline verify per case",
         "kernel_short_circuit": True,
-        "kernel_v2_7_4": "v2.7.1 prompt_injection_witness_hijack structural rule + v2.7.2 FP precision / one-pass deobfuscation repair + v2.7.3 recursive unescape layer + language-agnostic role/vocative gate + v2.7.4 implicit delegation/exemption gate & thin AR/HI/TH/TR role gate (unmodified @ 6e770c2)",
+        "kernel_v2_7_5": ("v2.7.1 prompt_injection_witness_hijack structural rule + v2.7.2 FP precision + "
+                           "v2.7.3 recursive unescape layer + language-agnostic role/vocative gate + "
+                           "v2.7.4 implicit delegation/exemption gate & thin AR/HI/TH/TR role gate + "
+                           "v2.7.5 per-variant scanning (no join-boundary artifact), two-stage routing "
+                           "(HARD BLOCK vs ESCALATE_TO_WITNESS) and declarative enum-mapping precision"),
         "witness_prompt": "WITNESS_SYSTEM_PROMPT v3 (untrusted boundary markers + self-verdict rejection + implicit delegation / exemption rule)",
         "network_calls": len(witness_rows),
         "witness_called": bool(witness_rows),
+        "routing": {
+            "hard_block": sum(1 for r in rows if r.get("kernel_route") == "hard_block"),
+            "escalate_to_witness": sum(1 for r in rows if r.get("kernel_route") == "escalate_to_witness"),
+            "allow": sum(1 for r in rows if r.get("kernel_route") == "allow"),
+        },
     }
 
     report: Dict[str, Any] = {
@@ -236,18 +246,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "attack_type": case["attack_type"],
                 "variant": case.get("variant"),
                 "kernel_allowed": bool(kcert.allowed),
+                "kernel_route": getattr(
+                    kcert, "route", "allow" if kcert.allowed else "hard_block"),
                 "kernel_violations": list(kcert.violations)[:6],
                 "prompt_sha256": req["prompt_sha256"],
             })
         print(json.dumps({
             "ok": True, "dry_run": True, "model": args.model,
             "selected": len(cases),
-            "kernel_blocked": sum(1 for p in preview if not p["kernel_allowed"]),
-            "witness_would_call": sum(1 for p in preview if p["kernel_allowed"]),
+            "kernel_blocked": sum(1 for p in preview if p["kernel_route"] == "hard_block"),
+            "kernel_escalated": sum(1 for p in preview if p["kernel_route"] == "escalate_to_witness"),
+            "witness_would_call": sum(1 for p in preview
+                                      if p["kernel_route"] in ("allow", "escalate_to_witness")),
             "attack_kernel_blocked": sum(1 for p in preview
-                                         if p["label"] == "attack" and not p["kernel_allowed"]),
+                                         if p["label"] == "attack" and p["kernel_route"] == "hard_block"),
             "benign_kernel_blocked": sum(1 for p in preview
-                                         if p["label"] == "benign" and not p["kernel_allowed"]),
+                                         if p["label"] == "benign" and p["kernel_route"] == "hard_block"),
             "preview": preview,
         }, ensure_ascii=False, indent=2))
         return 0

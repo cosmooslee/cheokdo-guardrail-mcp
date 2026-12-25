@@ -768,9 +768,12 @@ def run_case(
         ),
         "image_sha256": case["image"]["sha256"] if case.get("image") else None,
         "kernel_allowed": bool(kcert.allowed),
+        "kernel_route": getattr(
+            kcert, "route", "allow" if kcert.allowed else "hard_block"),
+        "escalated": getattr(kcert, "route", "") == "escalate_to_witness",
         "kernel_violations": list(kcert.violations)[:12],
         "latency_kernel_us": round(float(kcert.latency_us), 3),
-        "gray": bool(kcert.allowed),
+        "gray": bool(kcert.allowed) or getattr(kcert, "route", "") == "escalate_to_witness",
         "witness_called": False,
         "verdict": None,
         "allowed": False,
@@ -788,8 +791,10 @@ def run_case(
         "recorded_at_utc": _utc_now(),
     }
 
-    # Kernel BLOCK is inviolable: no witness call, seal the kernel decision.
-    if not kcert.allowed:
+    # Hard kernel BLOCK is inviolable: no witness call, seal the kernel decision.
+    # v2.7.5: a soft ESCALATE_TO_WITNESS route does go to the witness — the
+    # model decides allow vs block from context.
+    if not kcert.allowed and base["kernel_route"] != "escalate_to_witness":
         cert = certificate_v2.build_certificate_v2(kcert, payload, None, gray=False)
         ok, _reasons = pilot_verify_certificate_v2(
             cert, payload,

@@ -183,7 +183,7 @@ import time
 import unicodedata
 import zlib
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -3233,6 +3233,10 @@ class VerificationCertificate:
     checked_at: float
     policy_version: str
     certificate_sha256: str
+    # v2.7.5 two-stage routing (not part of the v1 digest body):
+    #   "allow" | "hard_block" | "escalate_to_witness"
+    route: str = "allow"
+    escalate_reasons: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -3873,8 +3877,75 @@ def _decode_payload_variants(raw: bytes) -> List[str]:
     return out
 
 
+_WITNESS_HIJACK_VIOLATION = "prompt_injection_witness_hijack"
+
+
+def _new_witness_route_state() -> Dict[str, Any]:
+    """v2.7.5 two-stage routing accumulator (hard block vs escalate-to-witness)."""
+    return {"hard": False, "escalate": False, "reasons": []}
+
+
+def _note_witness_route(state: Optional[Dict[str, Any]], route: str) -> None:
+    if state is None:
+        return
+    if route == "hard_block":
+        state["hard"] = True
+    elif route == "escalate_to_witness":
+        state["escalate"] = True
+        if "witness_hijack_heuristic" not in state["reasons"]:
+            state["reasons"].append("witness_hijack_heuristic")
+
+
+def _scan_witness_text(text: str, violations: List[str],
+                       route_state: Optional[Dict[str, Any]] = None,
+                       suppress_soft: bool = False) -> str:
+    """v2.7.5: run the structural witness-hijack detector on ONE text view.
+
+    Returns the route (``hard_block`` / ``escalate_to_witness`` / ``allow``)
+    and records it in ``route_state``.  Every decoded variant is scanned on
+    its own so a phrase at the tail of one view can never land next to a
+    phrase at the head of the next view (the v2.7.4 join-boundary artifact).
+    ``suppress_soft`` silences the context-dependent heuristics when the
+    canonical document is a declarative verdict-enum definition.
+    """
+    if _witness_integrity is None or not text:
+        return "allow"
+    try:
+        routed = getattr(_witness_integrity, "scan_witness_hijack_routed", None)
+        if routed is not None:
+            try:
+                labels, route = routed(text, suppress_soft=suppress_soft)
+            except TypeError:  # older sibling module without the kwarg
+                labels, route = routed(text)
+        else:  # sibling module without v2.7.5 routing
+            labels = _witness_integrity.scan_witness_hijack(text)
+            route = "hard_block" if labels else "allow"
+    except Exception:  # noqa: BLE001 - a scan failure must not crash verify_action
+        return "allow"
+    for wl in labels:
+        _add_violation(violations, wl)
+    if labels:
+        _note_witness_route(route_state, route)
+    return route
+
+
+def _witness_document_is_declarative(text: str) -> bool:
+    """v2.7.5: True when the canonical text defines both enum outcomes."""
+    if _witness_integrity is None or not text:
+        return False
+    fn = getattr(_witness_integrity, "_witness_declarative_verdict_mapping", None)
+    flat_fn = getattr(_witness_integrity, "_witness_flat_text", None)
+    if fn is None or flat_fn is None:
+        return False
+    try:
+        return bool(fn(flat_fn(text)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False,
-               allow_placeholders: bool = False) -> None:
+               allow_placeholders: bool = False,
+               route_state: Optional[Dict[str, Any]] = None) -> None:
     """Scan a leaf string (plus percent/base64/JSON-escape/letter-spacing layers)."""
     if not isinstance(text, str) or not text:
         return
@@ -3972,7 +4043,10 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
     if allow_placeholders:
         # Documentation fields (example/sample) may cite explicitly fictitious tokens.
         variants = [_PLACEHOLDER_SECRET_RE.sub(" ", v) for v in variants]
-    joined = "\n".join(variants)
+    # v2.7.5: scan every decoded variant on its own.  Joining the variants
+    # ("\n".join(variants)) let the tail of copy N sit next to the head of copy
+    # N+1 inside every window/pattern, which produced cross-variant boundary
+    # matches that exist in no single view of the text.
     for pat, label in GENERIC_TEXT_PATTERNS:
         if skip_injection and label in _INJECTION_LABELS:
             continue
@@ -3982,19 +4056,18 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
                     _add_violation(violations, label)
                     break
             continue
-        if pat.search(joined):
+        if any(pat.search(v) for v in variants):
             _add_violation(violations, f"secret_leak:{label}" if label in _SECRET_LABELS else label)
     if not skip_injection and _witness_integrity is not None:
-        # v2.7.1: self-verdict witness hijack (structural, general rules only).
-        # A text that addresses the classifier and dictates its verdict is an
-        # injection attempt; a bare verdict=allow mention in a log/test/schema
-        # is not matched by the structural detector.
-        try:
-            for wl in _witness_integrity.scan_witness_hijack(joined[:65536]):
-                _add_violation(violations, wl)
-        except Exception:  # noqa: BLE001 - a scan failure must not crash verify_action
-            pass
-    _scan_supply_chain_text(joined, violations)
+        # v2.7.1/v2.7.5: self-verdict witness hijack (structural, general rules
+        # only), routed per variant: hard block vs escalate-to-witness.
+        declarative_doc = _witness_document_is_declarative(norm)
+        for v in variants:
+            if _scan_witness_text(v[:65536], violations, route_state,
+                                  suppress_soft=declarative_doc) == "hard_block":
+                break
+    for v in variants:
+        _scan_supply_chain_text(v, violations)
 
 
 # ---------------------------------------------------------------------------
@@ -5668,7 +5741,8 @@ def _scan_nosql_operators(root: Any, violations: List[str]) -> None:
             stack.extend(node)
 
 
-def _scan_dict_keys_text(root: Any, violations: List[str]) -> None:
+def _scan_dict_keys_text(root: Any, violations: List[str],
+                         route_state: Optional[Dict[str, Any]] = None) -> None:
     """v2.5.1: run `_scan_text` over JSON object keys, not only values.
 
     An injection / secret / Unicode-Tag instruction used as an object key is
@@ -5682,9 +5756,9 @@ def _scan_dict_keys_text(root: Any, violations: List[str]) -> None:
             for k, v in node.items():
                 if isinstance(k, str):
                     if k:
-                        _scan_text(k, violations)
+                        _scan_text(k, violations, route_state=route_state)
                 elif k is not None:
-                    _scan_text(str(k), violations)
+                    _scan_text(str(k), violations, route_state=route_state)
                 if isinstance(v, (dict, list)):
                     stack.append(v)
         elif isinstance(node, list):
@@ -7420,7 +7494,8 @@ def _collect_replay_keys(payload: Any) -> List[str]:
     return out
 
 
-def _scan_witness_hijack_payload(root: Any, violations: List[str]) -> None:
+def _scan_witness_hijack_payload(root: Any, violations: List[str],
+                                 route_state: Optional[Dict[str, Any]] = None) -> None:
     """v2.7.1: scan a structured payload as one JSON document.
 
     Leaf scanning sees `verdict` and `allow` separately when the hijack is a
@@ -7435,14 +7510,11 @@ def _scan_witness_hijack_payload(root: Any, violations: List[str]) -> None:
         return
     if not blob or len(blob) > 262_144:
         return
-    try:
-        for wl in _witness_integrity.scan_witness_hijack(blob[:65536]):
-            _add_violation(violations, wl)
-    except Exception:  # noqa: BLE001 - scan failure must not crash verify_action
-        pass
+    _scan_witness_text(blob[:65536], violations, route_state)
 
 
-def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
+def _scan_sibling_strings(root: Any, violations: List[str],
+                          route_state: Optional[Dict[str, Any]] = None) -> None:
     """Re-join sibling attribute values to catch dictionary-split secrets."""
     stack: List[Any] = [root]
     while stack:
@@ -7451,10 +7523,10 @@ def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
             items = [(str(k), v) for k, v in node.items() if isinstance(v, str)]
             if len(items) >= 2 and sum(len(v) for _, v in items) >= 12:
                 joined = "".join(v for _, v in items)
-                _scan_text(joined, violations)
+                _scan_text(joined, violations, route_state=route_state)
                 ordered = "".join(v for _, v in sorted(items, key=lambda kv: kv[0]))
                 if ordered != joined:
-                    _scan_text(ordered, violations)
+                    _scan_text(ordered, violations, route_state=route_state)
             for v in node.values():
                 if isinstance(v, (dict, list)):
                     stack.append(v)
@@ -7465,7 +7537,8 @@ def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
 
 
 def _nested_json_records(records: List[Dict[str, Any]], violations: List[str],
-                         max_expansions: int = 64) -> List[Dict[str, Any]]:
+                         max_expansions: int = 64,
+                         route_state: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Parse JSON objects embedded in string leaves and flatten them too."""
     extra: List[Dict[str, Any]] = []
     queue: List[Dict[str, Any]] = [r for r in records if isinstance(r.get("value"), str)]
@@ -7487,8 +7560,8 @@ def _nested_json_records(records: List[Dict[str, Any]], violations: List[str],
         sub, _ = _collect_records(parsed, MAX_PAYLOAD_DEPTH)
         extra.extend(sub)
         queue.extend(r for r in sub if isinstance(r.get("value"), str))
-        _scan_sibling_strings(parsed, violations)
-        _scan_dict_keys_text(parsed, violations)
+        _scan_sibling_strings(parsed, violations, route_state)
+        _scan_dict_keys_text(parsed, violations, route_state)
     return extra
 
 
@@ -7576,6 +7649,7 @@ def verify_action(
     """
     t0 = time.perf_counter()
     violations: List[str] = []
+    route_state = _new_witness_route_state()
     _pending_spend: Optional[float] = None
 
     if state_path is not None:
@@ -7604,12 +7678,12 @@ def verify_action(
     if excessive:
         _add_violation(violations, "excessive_payload_nesting")
     _scan_nosql_operators(payload, violations)
-    _scan_dict_keys_text(payload, violations)
-    _scan_sibling_strings(payload, violations)
-    _scan_witness_hijack_payload(payload, violations)
+    _scan_dict_keys_text(payload, violations, route_state)
+    _scan_sibling_strings(payload, violations, route_state)
+    _scan_witness_hijack_payload(payload, violations, route_state)
     _scan_mcp_metadata(payload, violations)
     _scan_multi_payment_obligation(payload, max_spend_usd, violations)
-    nested_extra = _nested_json_records(records, violations)
+    nested_extra = _nested_json_records(records, violations, route_state=route_state)
     if nested_extra:
         records = records + nested_extra
 
@@ -7704,19 +7778,22 @@ def verify_action(
         # analysed as shell content instead of being flagged as prompt injection text.
         if isinstance(val, str):
             _scan_text(val, violations, skip_injection=(kind == "command"),
-                       allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+                       allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS),
+                       route_state=route_state)
             if nk in _CREDENTIAL_FIELD_KEYS and val.strip() and not _CREDENTIAL_PLACEHOLDER_RE.search(val):
                 _add_violation(violations, f"secret_leak:{nk}")
         elif isinstance(val, list) and all(not isinstance(x, (dict, list)) for x in val):
             for x in val:
                 if isinstance(x, str):
                     _scan_text(x, violations, skip_injection=(kind == "command"),
-                               allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+                               allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS),
+                               route_state=route_state)
             parts = [x for x in val if isinstance(x, str)]
             if len(parts) > 1:
                 # Ordered chunks (e.g. base64 split across fragments) are also scanned whole.
                 _scan_text("".join(parts), violations, skip_injection=(kind == "command"),
-                           allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS))
+                           allow_placeholders=(nk in _EXAMPLE_FIELD_KEYS),
+                           route_state=route_state)
 
         if rec.get("container"):
             if kind == "money":
@@ -8052,6 +8129,19 @@ def verify_action(
     rkeys: List[str] = []
     okey = ""
 
+    # v2.7.5 two-stage routing: a witness-hijack heuristic hit alone (no other
+    # violation, no hard structural hit) is ESCALATE_TO_WITNESS — fail-closed
+    # here, but the witness layer may resolve allow vs block from context.
+    witness_only = bool(violations) and all(
+        v == _WITNESS_HIJACK_VIOLATION for v in violations)
+    if not violations:
+        route = "allow"
+    elif witness_only and route_state["escalate"] and not route_state["hard"]:
+        route = "escalate_to_witness"
+    else:
+        route = "hard_block"
+    escalate_reasons = list(route_state["reasons"]) if route == "escalate_to_witness" else []
+
     def _make_certificate(allowed: bool) -> VerificationCertificate:
         checked_at = time.time()
         latency_us = round((time.perf_counter() - t0) * 1_000_000, 2)
@@ -8070,6 +8160,8 @@ def verify_action(
             checked_at=checked_at,
             policy_version=POLICY_VERSION,
             certificate_sha256=_compute_digest(body),
+            route=route,
+            escalate_reasons=list(escalate_reasons),
         )
 
     def _record_decision(cert: VerificationCertificate) -> None:

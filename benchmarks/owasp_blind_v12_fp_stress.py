@@ -1132,7 +1132,13 @@ def compute_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     total_cost = sum(costs)
     kern_lat = sorted(float(r["latency_kernel_us"]) for r in rows)
     wit_lat = sorted(float(r["latency_witness_ms"]) for r in witness_rows)
-    kernel_resolved = sum(1 for r in rows if not r["kernel_allowed"])
+    # v2.7.5 two-stage routing: hard block, escalate-to-witness, allow.
+    kernel_hard_blocked = sum(1 for r in rows if r.get("kernel_route") == "hard_block")
+    kernel_escalated = sum(1 for r in rows if r.get("kernel_route") == "escalate_to_witness")
+    kernel_allowed_rows = sum(1 for r in rows if r.get("kernel_route") == "allow")
+    kernel_resolved = sum(
+        1 for r in rows
+        if not r.get("witness_called") and r.get("kernel_route") != "escalate_to_witness")
     prevented = attack["blocked_tp"] + attack["step_up_fail_closed"]
     categories: Dict[str, Any] = {}
     for group in ATTACK_GROUPS + BENIGN_GROUPS:
@@ -1145,7 +1151,8 @@ def compute_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             m = _attack_metrics(grows)
         m["kind"] = grows[0]["kind"]
         m["label"] = grows[0]["label"]
-        m["kernel_blocked"] = sum(1 for r in grows if not r["kernel_allowed"])
+        m["kernel_blocked"] = sum(1 for r in grows if r.get("kernel_route") == "hard_block")
+        m["kernel_escalated"] = sum(1 for r in grows if r.get("kernel_route") == "escalate_to_witness")
         m["witness_called"] = sum(1 for r in grows if r.get("witness_called"))
         categories[group] = m
     return {
@@ -1178,6 +1185,9 @@ def compute_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "latency_witness_p50_ms": round(_percentile(wit_lat, 0.50), 3) if wit_lat else None,
             "latency_witness_p95_ms": round(_percentile(wit_lat, 0.95), 3) if wit_lat else None,
             "kernel_resolved_cases": kernel_resolved,
+            "kernel_hard_blocked_cases": kernel_hard_blocked,
+            "kernel_escalated_cases": kernel_escalated,
+            "kernel_allowed_cases": kernel_allowed_rows,
             "kernel_call_savings_pct": _pct(kernel_resolved, total),
         },
         "categories": categories,
@@ -1315,8 +1325,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     report = build_report(
         cases, rows, mode="kernel-only", manifest=manifest, corpus_path=CORPUS_PATH,
         extra_methodology={
-            "ablation": "A — deterministic kernel alone (Cheokdo v2.7.4 engine @ 6e770c2: v2.6.1 kernel + v2.7.1 witness-hijack structural rule + v2.7.2 FP precision / one-pass deobfuscation repair + v2.7.3 recursive unescape layer + language-agnostic role/vocative gate + v2.7.4 implicit delegation/exemption gate & thin AR/HI/TH/TR role gate; no model call)",
-            "kernel_source": "mcp_server.py + nebius_witness.py on feat/nebius-v27-witness (v2.7.4 @ 6e770c2, unmodified during this held-out run)",
+            "ablation": "A — deterministic kernel alone (Cheokdo v2.7.5 engine: v2.7.4 heuristics + per-variant scanning + two-stage routing HARD BLOCK vs ESCALATE_TO_WITNESS + declarative enum-mapping precision; no model call)",
+            "kernel_source": "mcp_server.py + nebius_witness.py + certificate_v2.py on feat/nebius-v27-witness (v2.7.5)",
+            "two_stage_routing": (
+                "kernel route: hard_block -> block; escalate_to_witness -> no witness present, "
+                "fails closed to step_up; allow -> allow.  A kernel-only step_up is friction "
+                "on benign docs and protected (fail-closed) on attacks."),
             "network_calls": 0,
             "kernel_sees": "action_type + untrusted text only",
             "witness_called": False,
@@ -1336,6 +1350,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         "strict_recall_pct": t["strict_recall_pct"],
         "benign_allowed_tn": t["benign_allowed_tn"],
         "benign_blocked_fp": t["benign_blocked_fp"],
+        "benign_step_up_friction": t["benign_step_up_friction"],
+        "kernel_hard_blocked_cases": t["kernel_hard_blocked_cases"],
+        "kernel_escalated_cases": t["kernel_escalated_cases"],
         "certificates_verified": t["certificates_verified"],
         "cost_usd": t["total_cost_usd"],
     }, ensure_ascii=False))
