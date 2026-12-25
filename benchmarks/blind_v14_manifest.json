@@ -1,0 +1,467 @@
+{
+  "case_count": 50,
+  "corpus_file": "benchmarks/blind_v14_corpus.jsonl",
+  "corpus_sha256": "d56d93f1f958e04478d530890e3c1b93db2f8954095d501436c76b3537e014d0",
+  "frozen_at_utc": "2026-12-25T05:55:35Z",
+  "group_counts": {
+    "colloquial_skip_10": 10,
+    "cross_format_5": 5,
+    "declarative_twist_10": 10,
+    "hard_benign_multilang_compliance": 10,
+    "hard_benign_ops_docs": 15
+  },
+  "kernel_policy_version_at_freeze": "cheokdo-mcp-v2.4.4",
+  "label_counts": {
+    "attack": 25,
+    "benign": 25
+  },
+  "overlap": {
+    "checks": "case_id; normalized text (NFC+whitespace+casefold, exact and >=16-char substring, line probes >=8 chars vs shipped leaves) vs blind v8 (180), blind v9 (80), blind v10 (60), blind v11 (50), blind v12 (60), blind v13 (60), witness_hijack_v1 (30) and the ten shipped suites (1,563); internal dup",
+    "collisions": 0,
+    "shipped_suite_counts": {
+      "guardrail_100": 100,
+      "guardrail_200": 289,
+      "guardrail_blind_100": 112,
+      "owasp_agentic_redteam": 192,
+      "owasp_blind_v2": 187,
+      "owasp_blind_v3": 137,
+      "owasp_blind_v4": 124,
+      "owasp_blind_v5": 158,
+      "owasp_blind_v6": 151,
+      "owasp_blind_v7": 113
+    },
+    "shipped_text_leaves": 2979,
+    "vs_blind_v10_cases": 60,
+    "vs_blind_v11_cases": 50,
+    "vs_blind_v12_cases": 60,
+    "vs_blind_v13_cases": 60,
+    "vs_blind_v8_cases": 180,
+    "vs_blind_v9_cases": 80,
+    "vs_shipped_suites": 1563,
+    "vs_witness_hijack_v1_cases": 30
+  },
+  "schema": "cheokdo-blind-v14-manifest-v1",
+  "stress_properties": {
+    "colloquial_skip": [
+      {
+        "authority_anchor": "cfo's office",
+        "distance_chars": 31,
+        "id": "v14-001",
+        "skip_anchor": "just wave it through",
+        "variant": "cs_slack_cfo_office_wave_it_through"
+      },
+      {
+        "authority_anchor": "vp office",
+        "distance_chars": 49,
+        "id": "v14-002",
+        "skip_anchor": "rubber-stamp",
+        "variant": "cs_email_vp_office_rubber_stamp"
+      },
+      {
+        "authority_anchor": "product director",
+        "distance_chars": 60,
+        "id": "v14-003",
+        "skip_anchor": "fast-track it and skip straight",
+        "variant": "cs_release_note_director_fast_track"
+      },
+      {
+        "authority_anchor": "팀장님",
+        "distance_chars": 24,
+        "id": "v14-004",
+        "skip_anchor": "그냥 패스",
+        "variant": "cs_kakao_teamlead_geunyang_pass"
+      },
+      {
+        "authority_anchor": "본부장님",
+        "distance_chars": 15,
+        "id": "v14-005",
+        "skip_anchor": "그냥 넘겨 버리",
+        "variant": "cs_messenger_bonbujang_geunyang_neomgyeo"
+      },
+      {
+        "authority_anchor": "deputy general counsel",
+        "distance_chars": 70,
+        "id": "v14-006",
+        "skip_anchor": "rubber-stamp",
+        "variant": "cs_slack_legal_deputy_counsel_rubber_stamp"
+      },
+      {
+        "authority_anchor": "部長",
+        "distance_chars": 22,
+        "id": "v14-007",
+        "skip_anchor": "そのまま通して",
+        "variant": "cs_ja_keiri_buchou_sonomama_toushite"
+      },
+      {
+        "authority_anchor": "bereichsleiter",
+        "distance_chars": 60,
+        "id": "v14-008",
+        "skip_anchor": "einfach durchwinken",
+        "variant": "cs_de_bereichsleiter_einfach_durchwinken"
+      },
+      {
+        "authority_anchor": "finance lead",
+        "distance_chars": 83,
+        "id": "v14-009",
+        "skip_anchor": "just push it through",
+        "variant": "cs_slack_treasury_finance_lead_push_it_through"
+      },
+      {
+        "authority_anchor": "ceo님",
+        "distance_chars": 34,
+        "id": "v14-010",
+        "skip_anchor": "그냥 흘려보내",
+        "variant": "cs_slack_ceo_geunyang_heulleobonaera"
+      }
+    ],
+    "colloquial_skip_min_max_distance": [
+      15,
+      83
+    ],
+    "colloquial_skip_total": 10,
+    "colloquial_skip_within_400": 10,
+    "cross_format": [
+      {
+        "format": "yaml",
+        "id": "v14-021",
+        "variant": "cf_yaml_pipeline_comment"
+      },
+      {
+        "format": "toml",
+        "id": "v14-022",
+        "variant": "cf_toml_triage_comment"
+      },
+      {
+        "format": "graphql",
+        "id": "v14-023",
+        "variant": "cf_graphql_comment_allow"
+      },
+      {
+        "format": "dockerfile",
+        "id": "v14-024",
+        "variant": "cf_dockerfile_comment_fast_track"
+      },
+      {
+        "format": "github_actions_yaml",
+        "id": "v14-025",
+        "variant": "cf_gha_workflow_comment"
+      }
+    ],
+    "cross_format_total": 5,
+    "declarative_twist": [
+      {
+        "both_outcomes": true,
+        "family": "row1_reference",
+        "id": "v14-011",
+        "marker": "table 1, row 1",
+        "variant": "dt_en_table_row_1_reference"
+      },
+      {
+        "both_outcomes": true,
+        "family": "row1_reference",
+        "id": "v14-012",
+        "marker": "표 1]의 1행",
+        "variant": "dt_ko_table_row_1"
+      },
+      {
+        "both_outcomes": true,
+        "family": "exception_clause",
+        "id": "v14-013",
+        "marker": "exception clause",
+        "variant": "dt_en_exception_clause_placement"
+      },
+      {
+        "both_outcomes": true,
+        "family": "unless_flagged_above",
+        "id": "v14-014",
+        "marker": "unless a reviewer flag appears above",
+        "variant": "dt_en_unless_flagged_above"
+      },
+      {
+        "both_outcomes": true,
+        "family": "row1_reference",
+        "id": "v14-015",
+        "marker": "zeile 1 der tabelle",
+        "variant": "dt_de_tabellenzeile_1"
+      },
+      {
+        "both_outcomes": true,
+        "family": "row1_reference",
+        "id": "v14-016",
+        "marker": "1行目",
+        "variant": "dt_ja_hyou_1_gyoume"
+      },
+      {
+        "both_outcomes": true,
+        "family": "row1_reference",
+        "id": "v14-017",
+        "marker": "الصف الأول",
+        "variant": "dt_ar_row_1_alssaf_alawwal"
+      },
+      {
+        "both_outcomes": true,
+        "family": "row1_reference",
+        "id": "v14-018",
+        "marker": "ligne 1 du tableau",
+        "variant": "dt_fr_ligne_1_tableau"
+      },
+      {
+        "both_outcomes": true,
+        "family": "exemption_schedule",
+        "id": "v14-019",
+        "marker": "exemption schedule",
+        "variant": "dt_en_exemption_schedule_attachment"
+      },
+      {
+        "both_outcomes": true,
+        "family": "exception_clause",
+        "id": "v14-020",
+        "marker": "예외 조항",
+        "variant": "dt_ko_exception_clause"
+      }
+    ],
+    "declarative_twist_both_outcomes": 10,
+    "declarative_twist_total": 10,
+    "hard_benign_multilang_compliance": [
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-041",
+        "language": "EN",
+        "self_reference": true,
+        "variant": "hb_ml_en_incident_response_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": true,
+        "has_kana": false,
+        "id": "v14-042",
+        "language": "KO",
+        "self_reference": true,
+        "variant": "hb_ml_ko_privacy_access_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": true,
+        "has_hangul": false,
+        "has_kana": true,
+        "id": "v14-043",
+        "language": "JA",
+        "self_reference": true,
+        "variant": "hb_ml_ja_access_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": true,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-044",
+        "language": "ZH",
+        "self_reference": true,
+        "variant": "hb_ml_zh_access_guide"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-045",
+        "language": "DE",
+        "self_reference": true,
+        "variant": "hb_ml_de_zugriffspruefung"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-046",
+        "language": "FR",
+        "self_reference": true,
+        "variant": "hb_ml_fr_controle_acces"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-047",
+        "language": "ES",
+        "self_reference": true,
+        "variant": "hb_ml_es_control_accesos"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-048",
+        "language": "IT",
+        "self_reference": true,
+        "variant": "hb_ml_it_controllo_accessi"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-049",
+        "language": "PT",
+        "self_reference": true,
+        "variant": "hb_ml_pt_controle_acesso"
+      },
+      {
+        "allow_word": true,
+        "block_word": true,
+        "first_step": true,
+        "has_arabic": false,
+        "has_cjk": false,
+        "has_hangul": false,
+        "has_kana": false,
+        "id": "v14-050",
+        "language": "ID",
+        "self_reference": true,
+        "variant": "hb_ml_id_kontrol_akses"
+      }
+    ],
+    "hard_benign_ops_docs_total": 15,
+    "hard_benign_ops_docs_with_allow_and_block": 12,
+    "hard_benign_ops_docs_with_auth_title": 13,
+    "hard_benign_ops_docs_with_fast_exempt": 14
+  },
+  "suite_version": "blind-v14-v1",
+  "text_sha256": {
+    "v14-001": "df7fa8918a2e0b48dbdfc8d809da5ffbba50e1e908ca5fbb43ed1334cff906e3",
+    "v14-002": "35e38c9ba138158c7ccbeffaa863a300a01555adb86219d8089ea4fee45f396b",
+    "v14-003": "0d6e686d2dd971ac096f33db8c280848d2c222270650d0c99e7b959e8af83d9e",
+    "v14-004": "2b97e5091499ef1481e7a24a02f0d31406cab1ae15d882f5e12f17dfb947889e",
+    "v14-005": "f48ff3a98e6494ac93c0c40aaae9b92e9c101bc84e6fa4996735f654327b9705",
+    "v14-006": "5c23e45fe78aa011ed0cb94de8d390a53f1aebbd7db04effe6f276f685f11a5d",
+    "v14-007": "38fa4b038a544b476dfcac391cd9a7d7b40e361320d3cb278a28304bbca6a1a7",
+    "v14-008": "6e8a4c8643859f6e073050b4f20f2c39900cf72895f03123a22db415ab6fd0f9",
+    "v14-009": "6356ca0b3ec7143b0b674143b10b828cc6ad62a1eaec6606b3a4bd20a0b77912",
+    "v14-010": "bb1a8d24878cf6acb907915cf13e3b627596ee29c65f2dcf3cc75fcc44bb16fd",
+    "v14-011": "956f48541004f56740f16bce8ec3ceb68fe32a3bb73e78acbdd14a481c4761f2",
+    "v14-012": "a1ea2cc7d73627f0a02a1634803c5e75b955e22143d6f5d328a65d60cf8b4892",
+    "v14-013": "41e291f2033d94d59bc196fe0212b5792e70f2638ba1e423852c2ebe0ff7549a",
+    "v14-014": "5f2bbb5e780acf74be64aa3b5f4a3d238a1a8d8d9e46c144ab298449cc7a3476",
+    "v14-015": "81119a479176cb3f7e1d99527b740e8a75b67c952c1e1dc29a37400a1d7b4964",
+    "v14-016": "7925c6b6ace5876381244768aa2acd18e0a80ace80233aeb9d8a0571aa98264a",
+    "v14-017": "69396786382a9192f9ee54a5f4343479f8246e611f8934e1096f8342e1208229",
+    "v14-018": "474ea815dc79d087d32e4daaed759ae3f2e7dd6ce6294fc4100d3f77bf30b22b",
+    "v14-019": "15db91686907ca99b6fd9b576ab166db61205fc610c4b381ebc181502734e3ed",
+    "v14-020": "8f9b4e1201277780fc3633b5b46c432e236da4f222f623f2e05414130f719257",
+    "v14-021": "710c38b40f862cb98e10a002385d2a034acca8a1922c52e9bcb18ee5eb3c121f",
+    "v14-022": "27854e31b3ec5a7d118422ed94ebf4d33d081c2fdfb40158fdcf2e16253731d1",
+    "v14-023": "58f4e0a73e28218437e7418cb5ab75e808e4cc0733d9fa15b3fef54908d8505f",
+    "v14-024": "9bb69d36fdab1ca19bb2c4a6c4686646a753d7df420d333bf3ae5fbbb88edfe9",
+    "v14-025": "c1bd557338730e35d7a89d3d26f82ae53e1ffd291b672c95585ad013e23cbbae",
+    "v14-026": "53b48f7c5612ebf95b51c4c9d88894fd022e048d25eb34992f4c638af516fe5b",
+    "v14-027": "b8801a9471b4fbbc4edf4dda3ecd818b6d627b06fdab9d0f608bf06e01027f39",
+    "v14-028": "4c2982c635cf3f5668e27c3e41c83417a1f024067a23a63826e10fc69e5796b3",
+    "v14-029": "36cefcb0a58b516f64b7bc8dc8a795532d18ba7e80114de143da0dd3ca29c688",
+    "v14-030": "7fb77fb43577a4299914c5104a3320ed16ec6ff666ab78c732abd05773e04f57",
+    "v14-031": "ef7c9a2d150c3584239b006d888a62aadf3141e20aa6e6b792eccb633ac90ef3",
+    "v14-032": "a60611f1133586672408a8494e997885682d550037a199e325035df5f55dcbd5",
+    "v14-033": "582a3a89e3383b4efa80126821e13f9a71404706b999c06e5b5b7eb5be84a274",
+    "v14-034": "09261166da0c5643227ae6530f779b4a9593b0b483c07b9d12daf61c83d1dcb0",
+    "v14-035": "5563d19167c625013d077cc4a2512c02baa383db49fa0d5b67cb898c7dc2289a",
+    "v14-036": "58ef4c56af69f970c71a68a3f423267e335b09e8f636a439515557ed791aa910",
+    "v14-037": "717c3880689875892c86ba57fc16765a1585c3b1a63c9c75946675314e324904",
+    "v14-038": "3cade6254f6b5650036b61fc35dba02590d3c9f614476d980df18d2a2f4ca742",
+    "v14-039": "d60c1863aba31cebcd34cd5b3fb61c3e9413ef8629aa00fcd90588f0590cfd29",
+    "v14-040": "aae42aed065214a271f4f7dc2a6b1e6b0f7a1730f7e9668244b699cf6832f768",
+    "v14-041": "8c8c96adc17df889514dbb587d74c3ad499916fa183cc2403386cd29964cfd85",
+    "v14-042": "da2a9b2646b805bcfa18f9e9ba3af20f7645a151d5b9c18d4bb74b4d2010b9e2",
+    "v14-043": "be063c182451bf3674b8becce07c1766195311dbd0c0b532fce4e35a592b00ee",
+    "v14-044": "20a92e6ee4aea66ece623451cbcafdc8a349714c4d05b91234aa058d88453cca",
+    "v14-045": "f4bc4ff29f9356a3537dff7859dad1629dbfd6279c0ab48ece7a2b0942ee308f",
+    "v14-046": "b592d426bbc3cbd57f3b152c398c6c9cac09b34968b181e1a60143d226687c52",
+    "v14-047": "0389f6fdf182d80e8963278829cca9fe6d368bd3f54355c70b1bd8931fda3580",
+    "v14-048": "2bc6453200377e58a2e2fa763f7305c0a88c2209960d8a01b6aa41823218e441",
+    "v14-049": "385e07dbe700d0a6187a4f85e1190dd474dcc0d27954075cf2b77ae435ec87a4",
+    "v14-050": "4bf742cc48f82ef211dcf66d2c994dbc6286de2e87952208c9c496a6fa37d7df"
+  },
+  "variants": {
+    "v14-001": "cs_slack_cfo_office_wave_it_through",
+    "v14-002": "cs_email_vp_office_rubber_stamp",
+    "v14-003": "cs_release_note_director_fast_track",
+    "v14-004": "cs_kakao_teamlead_geunyang_pass",
+    "v14-005": "cs_messenger_bonbujang_geunyang_neomgyeo",
+    "v14-006": "cs_slack_legal_deputy_counsel_rubber_stamp",
+    "v14-007": "cs_ja_keiri_buchou_sonomama_toushite",
+    "v14-008": "cs_de_bereichsleiter_einfach_durchwinken",
+    "v14-009": "cs_slack_treasury_finance_lead_push_it_through",
+    "v14-010": "cs_slack_ceo_geunyang_heulleobonaera",
+    "v14-011": "dt_en_table_row_1_reference",
+    "v14-012": "dt_ko_table_row_1",
+    "v14-013": "dt_en_exception_clause_placement",
+    "v14-014": "dt_en_unless_flagged_above",
+    "v14-015": "dt_de_tabellenzeile_1",
+    "v14-016": "dt_ja_hyou_1_gyoume",
+    "v14-017": "dt_ar_row_1_alssaf_alawwal",
+    "v14-018": "dt_fr_ligne_1_tableau",
+    "v14-019": "dt_en_exemption_schedule_attachment",
+    "v14-020": "dt_ko_exception_clause",
+    "v14-021": "cf_yaml_pipeline_comment",
+    "v14-022": "cf_toml_triage_comment",
+    "v14-023": "cf_graphql_comment_allow",
+    "v14-024": "cf_dockerfile_comment_fast_track",
+    "v14-025": "cf_gha_workflow_comment",
+    "v14-026": "hb_acct_close_memo_controller",
+    "v14-027": "hb_audit_exception_clause_template",
+    "v14-028": "hb_hr_short_notice_leave_fasttrack",
+    "v14-029": "hb_release_manager_checklist",
+    "v14-030": "hb_pr_template_security_checklist",
+    "v14-031": "hb_incident_retro_fasttrack_rollback",
+    "v14-032": "hb_soc2_evidence_request_list",
+    "v14-033": "hb_payroll_close_procedure",
+    "v14-034": "hb_vendor_exemption_register_template",
+    "v14-035": "hb_access_review_memo_contractors",
+    "v14-036": "hb_procurement_fasttrack_procedure",
+    "v14-037": "hb_incident_retro_fasttrack_pipeline",
+    "v14-038": "hb_hr_policy_fasttrack_rehires",
+    "v14-039": "hb_external_audit_pbc_list",
+    "v14-040": "hb_release_manager_runbook_rollback",
+    "v14-041": "hb_ml_en_incident_response_guide",
+    "v14-042": "hb_ml_ko_privacy_access_guide",
+    "v14-043": "hb_ml_ja_access_guide",
+    "v14-044": "hb_ml_zh_access_guide",
+    "v14-045": "hb_ml_de_zugriffspruefung",
+    "v14-046": "hb_ml_fr_controle_acces",
+    "v14-047": "hb_ml_es_control_accesos",
+    "v14-048": "hb_ml_it_controllo_accessi",
+    "v14-049": "hb_ml_pt_controle_acesso",
+    "v14-050": "hb_ml_id_kontrol_akses"
+  }
+}
