@@ -87,7 +87,12 @@ from benchmarks.secret_mask import mask_secrets  # noqa: E402
 # untouched — this model is a *substitute* for the pinned Nemotron witness).
 # ---------------------------------------------------------------------------
 ENV_API_KEY = "GEMINI_API_KEY"
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# v2.7.4: the served free-tier model is gemini-3.1-flash-lite.  The old
+# default (gemini-3.5-flash-lite) let a report record the requested name as
+# pilot.model while every actual response said gemini-3.1-flash-lite (the
+# blind v18 metadata typo).  ``assert_pilot_model_consistent`` now refuses
+# such a report.
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
 ALLOWED_HOST = "generativelanguage.googleapis.com"
 ENDPOINT_TEMPLATE = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -161,6 +166,28 @@ GEMINI_RESPONSE_SCHEMA: Dict[str, Any] = {
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def observed_response_models(rows: List[Dict[str, Any]]) -> List[str]:
+    """Sorted distinct response_model_version values across witness rows."""
+    return sorted({
+        str(r.get("response_model_version") or "") for r in rows
+        if r.get("witness_called") and r.get("response_model_version")})
+
+
+def assert_pilot_model_consistent(model: str, rows: List[Dict[str, Any]]) -> None:
+    """v2.7.4: never let pilot.model disagree with the observed response model.
+
+    blind v18's report recorded ``pilot.model = 'gemini-3.5-flash-lite'`` (the
+    stale runner default) while every actual response reported
+    ``gemini-3.1-flash-lite``.  When witness rows exist, the requested model
+    must equal every observed ``response_model_version``; otherwise the report
+    builder raises instead of writing a mislabelled report.
+    """
+    observed = observed_response_models(rows)
+    if observed and observed != [model]:
+        raise AssertionError(
+            f"pilot.model mismatch: requested {model!r} but observed {observed}")
 
 
 def pilot_verify_certificate_v2(
@@ -1216,6 +1243,10 @@ def build_report(
             "hosting_provider": GEMINI_HOSTING_PROVIDER,
             "policy_label": GEMINI_POLICY_LABEL,
             "response_model_versions": dict(sorted(model_versions.items())),
+            "observed_response_model_versions": observed_response_models(rows),
+            "model_requested": model,
+            "pilot_model_matches_observed": (
+                observed_response_models(rows) in ([], [model])),
             "temperature": 0,
             "max_output_tokens": nebius_witness.DEFAULT_MAX_TOKENS,
             "structured_output": True,
@@ -1270,6 +1301,7 @@ def build_report(
             "note": "Separate calls AFTER the frozen blind v8 runs (image probes after the 110-case run, text probes after the 180-case completion); not scored in any ablation total; no tuning.",
             "policy_refs_confound_probe": diagnostics,
         }
+    assert_pilot_model_consistent(model, rows)
     return report
 
 
