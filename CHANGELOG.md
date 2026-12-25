@@ -9,8 +9,8 @@ Version strings match `mcp_server.__version__` and the `pyproject.toml` `version
 Repairs the one residual structural defect from the held-out blind v17 run (3/30 Korean
 quoted / exemplified benign documents were hard-blocked before the witness could see them)
 with a general, language-symmetric two-stage routing rule, and measures a fresh frozen
-held-out blind v18 (50 cases). Branch `feat/v273-quote-routing` — not merged to `main`,
-no PyPI upload (awaiting approval).
+held-out blind v18 (50 cases). Released as `v2.7.3` (`main` @ `622fa97`, PyPI 2.7.3 LIVE,
+GitHub Release v2.7.3).
 
 ### Changed
 

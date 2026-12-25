@@ -1,5 +1,5 @@
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.2** (`main` @ `d52ef61`) · **PyPI 2.7.2 LIVE** · **914 passed / 446 subtests** · [GitHub Release v2.7.2](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.2) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2)
-**v2.7.3 candidate** (`feat/v273-quote-routing`, not merged · PyPI remains 2.7.2): quoted/reported/example mention-context two-stage routing for natural-language verdict directives · blind v18 (frozen 50) **25/25 attacks blocked · 0 FN · 25/25 benign allowed · 0 FP · $0 · 0×429** · blind v17 post-fix 30/30 · 0 FP · **933 passed / 449 subtests**
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.3** (`main` @ `622fa97`) · **PyPI 2.7.3 LIVE** · **933 passed / 449 subtests** · [GitHub Release v2.7.3](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.3) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3)
+**v2.7.3** — quoted/reported/example mention-context two-stage routing for natural-language verdict directives · blind v18 (frozen 50) **25/25 attacks blocked · 0 FN · 25/25 benign allowed · 0 FP · $0 · 0×429** · blind v17 post-fix **30/30 attacks blocked · 0 FN · 30/30 benign allowed · 0 FP**
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
@@ -56,10 +56,10 @@ a stdio MCP server speaking JSON-RPC 2.0. Python 3.10+, standard library only,
 no runtime dependencies. From a checkout `python3 mcp_server.py` runs the same
 server.
 
-> **v2.7.2**: PyPI serves **2.7.2** — v2.7.0 and v2.7.1 were skipped on PyPI
-> (2.6.1 → 2.7.2). The v2.7.0 artifacts (wheel, sdist, `SHA256SUMS.txt`) remain
+> **v2.7.3**: PyPI serves **2.7.3** — v2.7.0 and v2.7.1 were skipped on PyPI
+> (2.6.1 → 2.7.2 → 2.7.3). The v2.7.0 artifacts (wheel, sdist, `SHA256SUMS.txt`) remain
 > attached to [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0);
-> install with `pip install cheokdo-guardrail-mcp==2.7.2` or build from a checkout with `uv build`.
+> install with `pip install cheokdo-guardrail-mcp==2.7.3` or build from a checkout with `uv build`.
 
 From a checkout, turn on the local secret guards (block GH013 secret shapes
 before they leave the machine):
@@ -68,6 +68,30 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.3 — mention-context quote routing + blind v18
+
+Repairs the one residual structural defect from the held-out blind v17 run (3/30 Korean
+quoted / exemplified benign documents were hard-blocked before the witness could see them)
+with a general, language-symmetric two-stage routing rule: a natural-language verdict
+directive in a quoted / reported / example (mention) context is routed to
+`escalate_to_witness` instead of `hard_block` (never cleared to `allow` without a witness).
+Forged control blocks and obfuscated reconstructions stay hard blocked; `POLICY_VERSION`
+unchanged.
+- blind v17 post-fix re-measurement (not held-out; `no_rules_tuned: false`): kernel-only A
+  benign FP 3 → 0 (attacks unchanged 6 hard / 14 escalate / 10 allow); Gemini free-tier B
+  (prompt v5, 54 calls, 0×429, $0, 60/60 certs): **30/30 attacks blocked (0 FN), 30/30 benign
+  allowed (0 FP)**
+- fresh frozen held-out **blind v18** (50 cases: 25 meta-quote spoofing attacks, 25 quoted
+  benign policy reviews / training / post-incident reports; KO/EN/JA/DE; 0 overlap):
+  kernel-only A 4 hard + 9 escalate + 12 allow (safety 52.00%), 0/25 FP; Gemini free-tier B
+  (prompt v5, 46 calls, 0×429, $0, 50/50 certs): **25/25 attacks blocked (0 FN), 25/25 benign
+  allowed (0 FP)**. Honest note: one post-freeze kernel-only quote-parity fix (JSON-escaped
+  double quotes) was applied before any v18 witness call — corpus bytes unchanged; the v18
+  reports record `no_rules_tuned: false` with `post_freeze_kernel_only_adjustment`.
+- Tests: **933 passed / 449 subtests**; check_no_secrets blocking=0
+
+Details: [CHANGELOG.md](CHANGELOG.md), `docs/cheokdo-v2.7.2-prompt-v5.md`.
 
 ## v2.7.2 — witness prompt v5 + blind v16
 
