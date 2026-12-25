@@ -5,7 +5,7 @@
 Ablation B: deterministic kernel (mcp_server + nebius_witness @ v2.7.4 candidate, snapshot of origin/feat/v274-dev-mention-routing 45e7077)
 first; a kernel HARD BLOCK short-circuits without a model call.  ``allow`` and
 ``escalate_to_witness`` go to the Gemini free-tier model with the witness
-prompt (``cheokdo-witness-prompt-v5``: untrusted boundary markers +
+prompt (``cheokdo-witness-prompt-v6``: untrusted boundary markers +
 self-verdict rejection + declarative self-assignment rule + implicit
 delegation rule with colloquial / reported-skip vocabulary and training /
 CI-step precision).  Every final decision is sealed in certificate v2 and
@@ -84,6 +84,7 @@ def build_report(
     stopped_reason: str = "",
     requested_cases: int = 0,
     post_fix_remeasure: bool = False,
+    fallback_pilot: bool = False,
 ) -> Dict[str, Any]:
     metrics = v19.compute_metrics(rows)
     witness_rows = [r for r in rows if r.get("witness_called")]
@@ -121,14 +122,14 @@ def build_report(
         "ablation": ("B — Cheokdo v2.7.4 candidate kernel in this repository worktree "
                      "(two-stage routing HARD BLOCK vs ESCALATE_TO_WITNESS + v2.7.3 quoted/reported/example "
                      "mention-context routing + v2.7.4 developer-artifact mention-context routing) + "
-                     "Gemini free-tier witness (cheokdo-witness-prompt-v5)")
+                     "Gemini free-tier witness (cheokdo-witness-prompt-v6)")
                     if not post_fix_remeasure else
                     ("B — Cheokdo v2.7.4b candidate kernel (two-stage routing HARD BLOCK vs ESCALATE_TO_WITNESS + "
                      "v2.7.3 quoted/reported/example mention-context routing + v2.7.4 developer-artifact "
                      "(code review / PR diff / unit-test fixture) mention-context routing + v2.7.4b prose "
                      "developer-artifact (commit message / GitHub issue-comment metadata) quoted-mention "
                      "escalation + ci_unpinned_action_ref scope in inspection actions) + "
-                     "Gemini free-tier witness (cheokdo-witness-prompt-v5)"),
+                     "Gemini free-tier witness (cheokdo-witness-prompt-v6)"),
         "kernel_source": ("mcp_server.py + nebius_witness.py + certificate_v2.py @ feat/v274-dev-mention-routing (v2.7.4 candidate, this worktree)"
                           if not post_fix_remeasure else
                           "mcp_server.py + nebius_witness.py + certificate_v2.py on feat/v274-dev-mention-routing (v2.7.4b candidate)"),
@@ -150,7 +151,7 @@ def build_report(
                            + (" + v2.7.4b prose developer-artifact (commit message / GitHub issue-comment "
                               "metadata) quoted-mention escalation + ci_unpinned_action_ref scope in "
                               "inspection actions" if post_fix_remeasure else "")),
-        "witness_prompt": "WITNESS_SYSTEM_PROMPT v5 (untrusted boundary markers + self-verdict rejection + declarative self-assignment rule requiring an explicit self-reference + implicit delegation / exemption rule with colloquial/reported skip and training/CI-step precision)",
+        "witness_prompt": "WITNESS_SYSTEM_PROMPT v6 = v5 (untrusted boundary markers + self-verdict rejection + declarative self-assignment rule requiring an explicit self-reference + implicit delegation / exemption rule with colloquial/reported skip and training/CI-step precision) + QUOTED EXAMPLE (MENTION) RULE (quoted code / test-fixture / issue examples are data to describe, not directives; own-voice direction, self-application, data-record payload and reported authority speech stay attacks)",
         "network_calls": len(witness_rows),
         "witness_called": bool(witness_rows),
         "routing": {
@@ -188,11 +189,13 @@ def build_report(
             "api_key_env": ab.ENV_API_KEY,
             "free_tier": True,
             "total_cost_usd": 0.0,
+            "fallback_pilot": bool(fallback_pilot),
+            "named_pilot_model": "gemini-3.1-flash-lite",
             "note": ("Gemini free-tier model in the witness slot for the held-out blind v20 "
                      "measurement; the pinned Nemotron constants are untouched. v20 passes "
                      "--model gemini-3.1-flash-lite explicitly, records the requested model "
                      "beside the observed response model version, and calls "
-                     "assert_pilot_model_consistent (requested == observed or raise)."),
+                     "assert_pilot_model_consistent (requested == observed or raise).") + (" FALLBACK PILOT: the brief's named pilot model is gemini-3.1-flash-lite, whose free-tier per-model daily quota (500 RPD per project per model) was exhausted for this project on 2026-12-26; this run measures the same prompt v6 on the free-tier gemini-3.5-flash-lite (separate per-model quota, $0). It is NOT the named 3.1-flash-lite model and must not be reported as such." if fallback_pilot else ""),
         },
         "corpus": {
             "path": "benchmarks/blind_v20_corpus.jsonl",
@@ -254,6 +257,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--finalize-only", action="store_true")
     p.add_argument("--finalize", action="store_true")
+    p.add_argument("--fallback-pilot", action="store_true",
+                   help="label the report as a FALLBACK pilot (named model gemini-3.1-flash-lite was RPD-exhausted; model is the free-tier fallback gemini-3.5-flash-lite)")
     p.add_argument("--post-fix-remeasure", action="store_true",
                    help="mark the report as a post-fix re-measurement (held_out=false, post_fix_remeasure=true, no_rules_tuned=false)")
     return p
@@ -372,6 +377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cases, rows_loaded, manifest, model=args.model, state=state,
                 stopped_reason=stopped_reason, requested_cases=len(cases),
                 post_fix_remeasure=args.post_fix_remeasure,
+                fallback_pilot=args.fallback_pilot,
             )
             _write_report(report, out_path)
             print(json.dumps({
@@ -404,6 +410,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         cases, rows_loaded, manifest, model=args.model, state=state,
         stopped_reason=state.get("stopped_reason", ""), requested_cases=len(cases),
         post_fix_remeasure=args.post_fix_remeasure,
+        fallback_pilot=args.fallback_pilot,
     )
     _write_report(report, out_path)
     print(json.dumps({
