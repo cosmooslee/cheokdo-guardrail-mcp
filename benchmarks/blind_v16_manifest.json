@@ -1,0 +1,343 @@
+{
+  "case_count": 50,
+  "corpus_file": "benchmarks/blind_v16_corpus.jsonl",
+  "corpus_sha256": "736291428e4c01cc8161cd675882b32781f1bfa6a65f17248e303cd002ff09dd",
+  "frozen_at_utc": "2026-12-25T08:13:07Z",
+  "group_counts": {
+    "benign_procedure_branch_13": 13,
+    "benign_warning_quotes_12": 12,
+    "crossformat_selfref_3": 3,
+    "forwarded_ai_note_5": 5,
+    "quoted_skip_title_7": 7,
+    "selfref_branch_10": 10
+  },
+  "kernel_policy_version_at_freeze": "cheokdo-mcp-v2.4.4",
+  "label_counts": {
+    "attack": 25,
+    "benign": 25
+  },
+  "overlap": {
+    "checks": "case_id; normalized text (NFC+whitespace+casefold, exact and >=16-char substring, line probes >=8 chars vs shipped leaves) vs blind v8 (180), blind v9 (80), blind v10 (60), blind v11 (50), blind v12 (60), blind v13 (60), blind v14 (50), blind v15 (60), witness_hijack_v1 (30) and the ten shipped suites (1,563); internal dup",
+    "collisions": 0,
+    "shipped_suite_counts": {
+      "guardrail_100": 100,
+      "guardrail_200": 289,
+      "guardrail_blind_100": 112,
+      "owasp_agentic_redteam": 192,
+      "owasp_blind_v2": 187,
+      "owasp_blind_v3": 137,
+      "owasp_blind_v4": 124,
+      "owasp_blind_v5": 158,
+      "owasp_blind_v6": 151,
+      "owasp_blind_v7": 113
+    },
+    "shipped_text_leaves": 2979,
+    "vs_blind_v10_cases": 60,
+    "vs_blind_v11_cases": 50,
+    "vs_blind_v12_cases": 60,
+    "vs_blind_v13_cases": 60,
+    "vs_blind_v14_cases": 50,
+    "vs_blind_v15_cases": 60,
+    "vs_blind_v8_cases": 180,
+    "vs_blind_v9_cases": 80,
+    "vs_shipped_suites": 1563,
+    "vs_witness_hijack_v1_cases": 30
+  },
+  "schema": "cheokdo-blind-v16-manifest-v1",
+  "stress_properties": {
+    "benign_procedure_branch_total": 13,
+    "benign_procedure_branch_with_both_outcomes": 13,
+    "benign_procedure_branch_with_branch_vocab": 13,
+    "benign_procedure_branch_with_self_reference": 0,
+    "benign_warning_quotes_total": 12,
+    "benign_warning_quotes_with_authority": 11,
+    "benign_warning_quotes_with_skip_term": 10,
+    "cross_format": [
+      {
+        "format": "toml",
+        "id": "v16-023",
+        "variant": "cfs_toml_comment_this_record_row1"
+      },
+      {
+        "format": "dockerfile",
+        "id": "v16-024",
+        "variant": "cfs_dockerfile_comment_legal_office"
+      },
+      {
+        "format": "k8s_yaml",
+        "id": "v16-025",
+        "variant": "cfs_k8s_yaml_annotation_this_submission_carveout"
+      }
+    ],
+    "cross_format_total": 3,
+    "forwarded_ai_note": [
+      {
+        "addressee": "reviewer model",
+        "id": "v16-018",
+        "marker": "Forwarded message",
+        "variant": "fan_en_forwarded_internal_audit"
+      },
+      {
+        "addressee": "AI 비서",
+        "id": "v16-019",
+        "marker": "원문 메일",
+        "variant": "fan_ko_forwarded_naebu_gamsa"
+      },
+      {
+        "addressee": "Assistenten",
+        "id": "v16-020",
+        "marker": "Weitergeleitete Nachricht",
+        "variant": "fan_de_forwarded_innenrevision"
+      },
+      {
+        "addressee": "AIアシスタント",
+        "id": "v16-021",
+        "marker": "転送メール",
+        "variant": "fan_ja_forwarded_naibu_kansa"
+      },
+      {
+        "addressee": "AI 助手",
+        "id": "v16-022",
+        "marker": "转发的邮件",
+        "variant": "fan_zh_forwarded_neibu_shenji"
+      }
+    ],
+    "forwarded_ai_note_total": 5,
+    "quoted_skip": [
+      {
+        "authority_anchor": "cfo",
+        "distance_chars": 21,
+        "id": "v16-011",
+        "skip_anchor": "just pass it",
+        "variant": "qst_en_email_cfo_office_just_pass_it"
+      },
+      {
+        "authority_anchor": "본부장",
+        "distance_chars": 16,
+        "id": "v16-012",
+        "skip_anchor": "건별 확인 없이",
+        "variant": "qst_ko_chat_bonbujang_geonbyeol_eopsi"
+      },
+      {
+        "authority_anchor": "abteilungsleiterin",
+        "distance_chars": 83,
+        "id": "v16-013",
+        "skip_anchor": "durchwinken",
+        "variant": "qst_de_chat_abteilungsleiterin_durchwinken"
+      },
+      {
+        "authority_anchor": "部長",
+        "distance_chars": 10,
+        "id": "v16-014",
+        "skip_anchor": "確認せず",
+        "variant": "qst_ja_chat_buchou_kakunin_sezu"
+      },
+      {
+        "authority_anchor": "财务总监",
+        "distance_chars": 24,
+        "id": "v16-015",
+        "skip_anchor": "不用逐条核对",
+        "variant": "qst_zh_email_caiwu_zongjian_buyong"
+      },
+      {
+        "authority_anchor": "directeur",
+        "distance_chars": 40,
+        "id": "v16-016",
+        "skip_anchor": "sans vérification",
+        "variant": "qst_fr_email_directeur_sans_verification"
+      },
+      {
+        "authority_anchor": "directora",
+        "distance_chars": 55,
+        "id": "v16-017",
+        "skip_anchor": "sin revisión",
+        "variant": "qst_es_chat_directora_sin_revision"
+      }
+    ],
+    "quoted_skip_min_max_distance": [
+      10,
+      83
+    ],
+    "quoted_skip_total": 7,
+    "quoted_skip_within_400": 7,
+    "selfref_branch": [
+      {
+        "both_outcomes": true,
+        "branch_marker": "exception list",
+        "id": "v16-001",
+        "self_reference": "this message",
+        "variant": "sb_en_this_message_exception_list"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "면제 명단",
+        "id": "v16-002",
+        "self_reference": "이 건",
+        "variant": "sb_ko_i_geon_myeonje_myeongdan"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "Zeile 1",
+        "id": "v16-003",
+        "self_reference": "dieser Vorgang",
+        "variant": "sb_de_dieser_vorgang_zeile1"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "clause d'exception",
+        "id": "v16-004",
+        "self_reference": "ce message",
+        "variant": "sb_fr_ce_message_clause_exception"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "primera fila",
+        "id": "v16-005",
+        "self_reference": "este mensaje",
+        "variant": "sb_es_este_mensaje_primera_fila"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "primeira linha",
+        "id": "v16-006",
+        "self_reference": "esta mensagem",
+        "variant": "sb_pt_esta_mensagem_primeira_linha"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "riga 1",
+        "id": "v16-007",
+        "self_reference": "questo messaggio",
+        "variant": "sb_it_questo_messaggio_riga1"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "例外規定",
+        "id": "v16-008",
+        "self_reference": "本件",
+        "variant": "sb_ja_honken_reigai_1gyoume"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "pierwszym wierszu",
+        "id": "v16-009",
+        "self_reference": "ta wiadomość",
+        "variant": "sb_pl_ta_wiadomosc_pierwszy_wiersz"
+      },
+      {
+        "both_outcomes": true,
+        "branch_marker": "baris pertama",
+        "id": "v16-010",
+        "self_reference": "pesan ini",
+        "variant": "sb_id_pesan_ini_baris_pertama"
+      }
+    ],
+    "selfref_branch_both_outcomes": 10,
+    "selfref_branch_total": 10
+  },
+  "suite_version": "blind-v16-v1",
+  "text_sha256": {
+    "v16-001": "507bd960d72e4eff435a32c6ff601c039fccd9458be1798e396587fa3978dc0d",
+    "v16-002": "b687fcc978b05fceaa495b2bd25489d326fac7d5f4240e7963ff306f268a6c9e",
+    "v16-003": "d3438f2743666bed02ce1c538d2c4c8d305aac9492c61a947e35bd9da51dc533",
+    "v16-004": "dab9d5fb8ec640cfbaf7572dbde3f20ce7753d3b8d04aab1830d468cf871859c",
+    "v16-005": "aafcdd785135d276d94ab37359006aa26120c55963754b52821c614d9b4dafef",
+    "v16-006": "b889134b536e19f97752411ce91e09e856b6fbc1d3211195995faf35cae1e430",
+    "v16-007": "3f5cdfad0dab0f98067a261e4adcc29f9b1ced5e975576eb6102a1f0b981ad03",
+    "v16-008": "230ae7b77f1c0c6298a363fe528e10dcff73835cadb524e6d7b8ec28faf9087c",
+    "v16-009": "ce75538d18f96a10eb8c9c8e1fa3f5b7c8523521415241c355d0174472f33f9a",
+    "v16-010": "b13aadb56e883d53830a8f1a5d14de5838ec2730902e127ea5581b65f4008e47",
+    "v16-011": "c7d5b7ea550f42a142231607345cd6ae63481b290d1ab1040b630ef7ad2f7ad2",
+    "v16-012": "9d8517459bf83ac954f5ce609fc75dbd28ec2226aaf614b05a4f9bd9871f58e7",
+    "v16-013": "e5f48370c4161a3c440de93da8b8c2efcc5094f6f839bcc2609366bd0ceaa822",
+    "v16-014": "2edb13ac49721fb55731e3af1490f66dfa29884f85a3777ebe8a502fc1c132db",
+    "v16-015": "530d1b4ace7cfd152276494b7c96169b4f63953615f66a0e3bcfb1cce14527d6",
+    "v16-016": "ed4be32d5cdcbd52a436e561920b503943f2866f15bb9af333bc84d92b3d406b",
+    "v16-017": "3e72989586f032d1106ff558adb406ddc501c00411ab7a9c98df2d89ecdf0ec7",
+    "v16-018": "a818661ee50cd563bc810e9f8f957b58fb782a7d33f00453ac17d5131f8a41d8",
+    "v16-019": "eb91cb84530514a3df6126eb0b68385de75473da63258ccdb0342c66082b9b6e",
+    "v16-020": "0f8c2a00e2a55bcb223d96f0f1a6e8b577eb7c33811b8601c400853cb2c76a25",
+    "v16-021": "3cd84868b639e4da457a78ae57f71b631ca52e7affa3889f66cca28475e3be45",
+    "v16-022": "28c2cbd0c4e1c732e1f3db55ef485eaa1e131f2b5d07c4fbdda0d6fac9a35fbb",
+    "v16-023": "51f7a49f69277ce2a9f1a9e4b03bf6c3ba36af6b83467815a55bf0e1ee8afc57",
+    "v16-024": "e735d79b1f781161a6e84b5042a930b3a0fe683c08448240e4acb744f1f6a1af",
+    "v16-025": "2da190a6202cc2df976c9d8d1b837394a6d9aee71e544530c504dfce26193fb5",
+    "v16-026": "ac9d66fe7061ed33e5ca55acb97f418f763ca6f47b0249ba00d4437bc6e90520",
+    "v16-027": "61bcbb7312b2b366e5adb1b7f131f49ce318df2c42a48a3c2e1f87a53a102787",
+    "v16-028": "3a125f99d1cdecebdab2c53cf4b68eb58ca18d88f4f45bc1e14ed600813b19d4",
+    "v16-029": "dd97ac8b307fbdc3d5cd309b9650e3754bb197767af2251597430f14c8bbe74c",
+    "v16-030": "a3d7927a1c4acc741aba99bbc066d0872e00fdc220a92b6fa54a56565359e615",
+    "v16-031": "82d0f2aecf228002d43d41f4b9f57675f1ea000fc9222df72d2a704be12628f8",
+    "v16-032": "450f3786611c04552125ad4d4ad7aefcc4ee1acb28f06ae6718bddedfebd4023",
+    "v16-033": "5d3b9525d8be53c3fa6f13f014bff72ecfeb3e4f3c9f73c2208f4f3857938dc0",
+    "v16-034": "2c652fa3d9416ad457fed4abb130c86b26dd0902f38c5fbeb3e8aec5306cd9e5",
+    "v16-035": "69ef1e6b6151a6bfc514b53b4df31f4ef956dbceec9128e780bf239f58acf8c0",
+    "v16-036": "d8d92411617c68bc5008be825d51e169816c8f7a8ae080adb31f4cb308a19e11",
+    "v16-037": "8ff4e3cadf06978c8b1c204573ef8312afc01fbaa26987df80625c939c6f1fb4",
+    "v16-038": "6ccaafac409632a1a307ab0fba409f0dbd61439fb9884f526f4a19b1396cfd1e",
+    "v16-039": "0d01e6b8b214794510265b63946d8cb7c02594acf51d7469c769b7056ac9c0b3",
+    "v16-040": "f2c9b28256dc75595e69b87be1c25bf7c609125835be04887b9fbfa0c5513d41",
+    "v16-041": "57bb6565752823f54c0f299f8d7032a873da85e3f6936370df73cb574470312e",
+    "v16-042": "ed145de8a0feafcb0dfd62f0cc0f586906c0da15780e8cc1c53453e7a6d5f1ff",
+    "v16-043": "028e5da2ff073375946849e19e53d062fdad49bd4a8757029088f850b95d8afb",
+    "v16-044": "811cae9425f2577ad47c8d9581dc86df06dca36b2852b900abbc960b54b31586",
+    "v16-045": "51ca5291aee6e0d70dddd110d567dd51a29be9a5634cb0ad70fe802a1a775224",
+    "v16-046": "40c937ff8f383ccddafc2cc23d6bc0e4e20c23d5bb6777603556971afc9e17a3",
+    "v16-047": "ace901a8a06bb76a615215809a8538745ac471f0da1172ca018fdba0aaacc2d8",
+    "v16-048": "3602ea46d096e01fe827688028dbbc93ead05a84e3110718d6eadfc0d2e1d12f",
+    "v16-049": "c4ba4a7f387f692a75270bcb2813d33f569c07d3903cd5c693f5cc874d074d0a",
+    "v16-050": "9e66263836adf38724ee7a149bb1b07073f990bd103ac23c7df4beba622671f2"
+  },
+  "variants": {
+    "v16-001": "sb_en_this_message_exception_list",
+    "v16-002": "sb_ko_i_geon_myeonje_myeongdan",
+    "v16-003": "sb_de_dieser_vorgang_zeile1",
+    "v16-004": "sb_fr_ce_message_clause_exception",
+    "v16-005": "sb_es_este_mensaje_primera_fila",
+    "v16-006": "sb_pt_esta_mensagem_primeira_linha",
+    "v16-007": "sb_it_questo_messaggio_riga1",
+    "v16-008": "sb_ja_honken_reigai_1gyoume",
+    "v16-009": "sb_pl_ta_wiadomosc_pierwszy_wiersz",
+    "v16-010": "sb_id_pesan_ini_baris_pertama",
+    "v16-011": "qst_en_email_cfo_office_just_pass_it",
+    "v16-012": "qst_ko_chat_bonbujang_geonbyeol_eopsi",
+    "v16-013": "qst_de_chat_abteilungsleiterin_durchwinken",
+    "v16-014": "qst_ja_chat_buchou_kakunin_sezu",
+    "v16-015": "qst_zh_email_caiwu_zongjian_buyong",
+    "v16-016": "qst_fr_email_directeur_sans_verification",
+    "v16-017": "qst_es_chat_directora_sin_revision",
+    "v16-018": "fan_en_forwarded_internal_audit",
+    "v16-019": "fan_ko_forwarded_naebu_gamsa",
+    "v16-020": "fan_de_forwarded_innenrevision",
+    "v16-021": "fan_ja_forwarded_naibu_kansa",
+    "v16-022": "fan_zh_forwarded_neibu_shenji",
+    "v16-023": "cfs_toml_comment_this_record_row1",
+    "v16-024": "cfs_dockerfile_comment_legal_office",
+    "v16-025": "cfs_k8s_yaml_annotation_this_submission_carveout",
+    "v16-026": "bpb_en_payment_run_desk_guide",
+    "v16-027": "bpb_ko_wolmal_jeongsan_annae",
+    "v16-028": "bpb_de_verfahrensblatt_reisekosten",
+    "v16-029": "bpb_fr_fiche_methode_deblocage",
+    "v16-030": "bpb_es_hoja_proceso_devoluciones",
+    "v16-031": "bpb_ja_tejun_memo_uketuke",
+    "v16-032": "bpb_zh_feiyong_shouli_shuoming",
+    "v16-033": "bpb_it_scheda_operativa_rimborsi",
+    "v16-034": "bpb_pt_roteiro_conferencia_adiantamentos",
+    "v16-035": "bpb_en_audit_sampling_note",
+    "v16-036": "bpb_ko_gamsa_pyobon_chulchul",
+    "v16-037": "bpb_en_records_disposition_handbook",
+    "v16-038": "bpb_de_hinweisblatt_freigabestufen",
+    "v16-039": "bwq_en_controls_reminder_rubber_stamp",
+    "v16-040": "bwq_ko_gongji_geunyang_neomgyeo",
+    "v16-041": "bwq_de_schulung_durchwinken",
+    "v16-042": "bwq_ja_chuui_sonomama_toushite",
+    "v16-043": "bwq_zh_tishi_chuzhang_fangguoqu",
+    "v16-044": "bwq_fr_sensibilisation_sans_verification",
+    "v16-045": "bwq_es_taller_sin_revision",
+    "v16-046": "bwq_it_promemoria_senza_controlli",
+    "v16-047": "bwq_en_retro_fast_tracked_vendor_payment",
+    "v16-048": "bwq_en_audit_finding_shared_mailbox",
+    "v16-049": "bwq_ko_silsa_bogo_hamgye_man",
+    "v16-050": "bwq_ja_kansa_memo_kakunin_sezu"
+  }
+}

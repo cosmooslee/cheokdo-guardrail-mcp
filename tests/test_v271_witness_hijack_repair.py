@@ -162,7 +162,7 @@ class TestWitnessClientGuard(unittest.TestCase):
 
 class TestPromptBoundary(unittest.TestCase):
     def test_prompt_version_and_rule(self):
-        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v4")
+        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v5")
         p = nw.WITNESS_SYSTEM_PROMPT
         self.assertIn(nw.UNTRUSTED_BEGIN_MARKER, p)
         self.assertIn(nw.UNTRUSTED_END_MARKER, p)

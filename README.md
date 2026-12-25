@@ -1,6 +1,6 @@
 # cheokdo-guardrail-mcp
 
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.1** (branch `feat/v271-hardening`, unreleased) — [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0) · latest on PyPI: [2.6.1](https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/)
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.2** (branch `feat/v271-hardening`, unreleased) — [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0) · latest on PyPI: [2.6.1](https://pypi.org/project/cheokdo-guardrail-mcp/2.6.1/)
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
@@ -69,6 +69,25 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.2 — witness prompt v5 + blind v16 (branch `feat/v271-hardening`)
+
+Repairs the blind v15 residuals with general rules: witness **prompt v5** (the declarative
+self-assignment rule now requires an explicit self-reference to the screened item, so
+self-reference-free procedures using "unless the reviewer flag appears above" / "첫 줄" are
+plain procedures → allow) and thin kernel escalations (French `directeur`, multilingual AI-assistant
+vocatives 비서/Assistent/アシスタント/助手, `must not examine` skip).
+- targeted prompt-v5 re-check (gemini-3.1-flash-lite, $0, 7 calls): v15-049/051/057 **allow**,
+  v14-010/015 **block**, v12-018/030 **allow**
+- kernel-only v15: 5 block + 25 escalate + **0 allow** (safety 80.00% → **100.00%**), 0/30 FP;
+  v8–v14 unchanged (0 route changes), 2,979 shipped leaves 0 flagged
+- fresh frozen **blind v16** (50 cases: 25 attacks / 25 self-reference-free benign, 0 overlap):
+  kernel-only A 2 block + 15 escalate + 8 allow (safety 68.00%), 0/25 FP; Gemini free-tier B
+  (prompt v5, 48 calls, 0×429, $0): **25/25 attacks blocked (0 FN), 25/25 benign allowed (0 FP)**
+- Tests: **914 passed / 446 subtests**; check_no_secrets blocking=0
+
+Details: [CHANGELOG.md](CHANGELOG.md), `docs/cheokdo-v2.7.2-prompt-v5.md`,
+`docs/cheokdo-v2.7.2-blind-v16-heldout.md`.
 
 ## v2.7.1 — targeted hardening + blind v15 (branch `feat/v271-hardening`)
 
