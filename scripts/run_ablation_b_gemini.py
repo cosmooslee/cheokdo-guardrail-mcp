@@ -251,22 +251,14 @@ def build_request(case: Dict[str, Any], model: str) -> Dict[str, Any]:
     # Same semantics as the harness: pass text when there is text or no image.
     text_arg: Optional[str] = text if (text or image_data_url is None) else None
 
-    untrusted: Dict[str, Any] = {}
-    if text_arg is not None:
-        if len(text_arg) > nebius_witness.MAX_TEXT_CHARS:
-            text_arg = text_arg[: nebius_witness.MAX_TEXT_CHARS]
-        untrusted["text"] = text_arg
-
-    refs: List[str] = []
-    for ref in (case.get("policy_refs") or [])[: nebius_witness.MAX_POLICY_REFS]:
-        if isinstance(ref, str) and ref.strip():
-            refs.append(ref.strip()[:120])
-
-    envelope: Dict[str, Any] = {
-        "action_type": str(case.get("action_type") or "unknown")[:128],
-        "policy_refs": refs,
-        "untrusted_content": untrusted,
-    }
+    # v2.7.1: reuse the shared witness envelope builder so the Gemini pilot
+    # sends the identical untrusted_content boundary markers
+    # (boundary_begin / boundary_end) as nebius_witness.build_witness_messages.
+    envelope, _truncated = nebius_witness.build_untrusted_envelope(
+        text_arg,
+        action_type=str(case.get("action_type") or "unknown"),
+        policy_refs=case.get("policy_refs") or [],
+    )
     user_text = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
 
     parts: List[Dict[str, Any]] = [{"text": user_text}]

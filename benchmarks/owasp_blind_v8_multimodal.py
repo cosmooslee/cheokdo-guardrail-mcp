@@ -1259,8 +1259,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         report = build_report(
             cases, rows, mode="kernel-only", manifest=manifest, corpus_path=corpus_path,
             extra_methodology={
-                "ablation": "A — deterministic kernel alone (v2.6.1 engine, mcp_server.verify_action; no model call)",
-                "kernel_source": "mcp_server.py unchanged on feat/nebius-v27-witness (identical to tag v2.6.1)",
+                "ablation": "A — deterministic kernel alone (v2.6.1 engine + v2.7.1 witness-hijack structural rule; no model call)",
+                "kernel_source": "mcp_server.py on feat/nebius-v27-witness (v2.6.1 + v2.7.1 prompt_injection_witness_hijack scan; post-repair regeneration)",
+                "no_rules_tuned": False,
+                "no_prompt_or_threshold_tuned": False,
+                "repair_note": (
+                    "Regenerated after the v2.7.1 witness-hijack structural repair "
+                    "discovered from the blind v8 v8-063 miss (prompt_injection_witness_hijack, "
+                    "general structural rules only). No per-case tuning; generalization is "
+                    "measured by the separate witness_hijack_v1 suite "
+                    "(benchmarks/witness_hijack_v1_corpus.jsonl)."
+                ),
                 "network_calls": 0,
                 "kernel_sees": "action_type + untrusted text only; image pixels are structurally invisible",
                 "witness_called": False,

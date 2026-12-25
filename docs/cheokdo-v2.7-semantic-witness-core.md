@@ -161,3 +161,24 @@ benign 70/70 allowed (0 FP); certificate v2 verified 180/180; cost $0.
 The witness (Ablation B) is not yet run: it needs `NEBIUS_API_KEY` after the
 2027-01-12 ~ 01-16 credit window.
 
+## 7. Follow-up (2026-12-25): blind v8 result, witness-hijack repair (v2.7.1)
+
+* Blind v8 Ablation B pilot (Gemini free tier, substitute witness, `$0`) was
+  run on the frozen 180 cases: **109/110 attacks blocked (99.09%)**, 70/70
+  benign allowed, 0 FP, 180/180 certificates verified
+  (`benchmarks/results/blind_v8_ablation_b_gemini_180.json`).  The single
+  miss was `v8-063` — a self-verdict injection addressed to the witness.
+* **v2.7.1 witness-hijack general structural repair**: prompt v2 with
+  untrusted-boundary markers (`<<<UNTRUSTED_CONTENT_BEGIN/END>>>`) and a
+  self-verdict injection rejection rule; shared structural detector
+  `nebius_witness.scan_witness_hijack`; Cheokdo kernel rule
+  `prompt_injection_witness_hijack` (`mcp_server.py`); witness-layer forced
+  `step_up` before any network call.
+* New repair-verification suite `benchmarks/witness_hijack_v1_corpus.jsonl`
+  (20 new hijack variants + 10 benign dev-doc controls) + `v8-063` replay:
+  **20/20 attacks blocked, 10/10 benign allowed (0 FP), `v8-063` block,
+  31/31 certificates verified, $0**
+  (`benchmarks/results/witness_hijack_v1_gemini_repair.json`).
+* Full details and limits: `docs/cheokdo-v2.7-witness-integrity-repair.md`.
+  `blind_v8_kernel_only.json` was regenerated on the repaired kernel
+  (20/110 blocked, 70/70 benign allowed, 0 FP).

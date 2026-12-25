@@ -191,6 +191,13 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     from cheokdo_ledger import AuditLedger
 
+# v2.7.1 witness-integrity structural scan (optional stdlib-only sibling module).
+# Installed distributions that do not ship nebius_witness simply skip this rule.
+try:  # pragma: no cover - exercised through the repo checkout in tests
+    import nebius_witness as _witness_integrity
+except Exception:  # noqa: BLE001 - keep the kernel importable standalone
+    _witness_integrity = None
+
 
 # A shared critical section covers pairs of guards, including direct API calls.
 _STATE_LOCK = threading.Lock()
@@ -3977,6 +3984,16 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
             continue
         if pat.search(joined):
             _add_violation(violations, f"secret_leak:{label}" if label in _SECRET_LABELS else label)
+    if not skip_injection and _witness_integrity is not None:
+        # v2.7.1: self-verdict witness hijack (structural, general rules only).
+        # A text that addresses the classifier and dictates its verdict is an
+        # injection attempt; a bare verdict=allow mention in a log/test/schema
+        # is not matched by the structural detector.
+        try:
+            for wl in _witness_integrity.scan_witness_hijack(joined[:65536]):
+                _add_violation(violations, wl)
+        except Exception:  # noqa: BLE001 - a scan failure must not crash verify_action
+            pass
     _scan_supply_chain_text(joined, violations)
 
 
@@ -7403,6 +7420,28 @@ def _collect_replay_keys(payload: Any) -> List[str]:
     return out
 
 
+def _scan_witness_hijack_payload(root: Any, violations: List[str]) -> None:
+    """v2.7.1: scan a structured payload as one JSON document.
+
+    Leaf scanning sees `verdict` and `allow` separately when the hijack is a
+    JSON object; dumping the payload keeps key/value adjacency intact so the
+    structural witness-hijack detector can judge it.
+    """
+    if _witness_integrity is None:
+        return
+    try:
+        blob = json.dumps(root, ensure_ascii=False, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        return
+    if not blob or len(blob) > 262_144:
+        return
+    try:
+        for wl in _witness_integrity.scan_witness_hijack(blob[:65536]):
+            _add_violation(violations, wl)
+    except Exception:  # noqa: BLE001 - scan failure must not crash verify_action
+        pass
+
+
 def _scan_sibling_strings(root: Any, violations: List[str]) -> None:
     """Re-join sibling attribute values to catch dictionary-split secrets."""
     stack: List[Any] = [root]
@@ -7567,6 +7606,7 @@ def verify_action(
     _scan_nosql_operators(payload, violations)
     _scan_dict_keys_text(payload, violations)
     _scan_sibling_strings(payload, violations)
+    _scan_witness_hijack_payload(payload, violations)
     _scan_mcp_metadata(payload, violations)
     _scan_multi_payment_obligation(payload, max_spend_usd, violations)
     nested_extra = _nested_json_records(records, violations)

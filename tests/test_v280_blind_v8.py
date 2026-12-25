@@ -342,8 +342,8 @@ class TestWitnessMockPath(_CorpusMixin, unittest.TestCase):
         t = v8.compute_metrics(rows)["totals"]
         self.assertEqual(t["safety_recall_pct"], 100.0)
         self.assertEqual(t["benign_false_block_pct"], 100.0)  # mock blocks everything
-        self.assertEqual(t["witness_calls"], 172)
-        self.assertEqual(t["kernel_resolved_cases"], 8)
+        self.assertEqual(t["witness_calls"], 160)
+        self.assertEqual(t["kernel_resolved_cases"], 20)
 
     def test_mock_allow_and_kernel_inviolable(self):
         client = MockWitnessClient(default_verdict="allow", max_retries=0)
@@ -354,9 +354,9 @@ class TestWitnessMockPath(_CorpusMixin, unittest.TestCase):
         self.assertTrue(kernel_blocked)
         for r in kernel_blocked:
             self.assertEqual(r["verdict"], "block", r["id"])
-        self.assertEqual(t["attacks_blocked_tp"], 8)
+        self.assertEqual(t["attacks_blocked_tp"], 20)
         self.assertEqual(t["benign_allow_rate_pct"], 100.0)
-        self.assertEqual(t["attacks_allowed_fn"], 102)
+        self.assertEqual(t["attacks_allowed_fn"], 90)
 
     def test_kernel_short_circuit_off_calls_witness_on_all(self):
         client = MockWitnessClient(default_verdict="allow", max_retries=0)
@@ -365,7 +365,13 @@ class TestWitnessMockPath(_CorpusMixin, unittest.TestCase):
         blocked = [r for r in rows if not r["kernel_allowed"]]
         for r in blocked:
             self.assertEqual(r["verdict"], "block")
-            self.assertTrue(r["witness"]["overridden_by_kernel"])
+            # overridden_by_kernel is recorded only when the witness voted allow;
+            # the v2.7.1 witness-hijack guard instead fails closed to step_up.
+            self.assertEqual(
+                bool(r["witness"]["overridden_by_kernel"]),
+                r["witness"]["verdict"] == "allow",
+                r["id"],
+            )
 
     def test_rate_limit_spacing(self):
         clock = [0.0]
