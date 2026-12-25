@@ -98,7 +98,7 @@ Scenario detail (from `benchmarks/results/before_after_10.json`):
 * Pre-tuning policy reproducible with `PolicyConfig(probe_amount_ratio=0.25, volume_bonus_repeat_gate=False)`
   (10 blocks / 0.52 % / 64 step-ups — asserted in tests).
 
-## 4. Meko integration — implemented; live key pending
+## 4. Meko integration — implemented; live run verified 2026-12-25
 
 The official rules make Meko the required context layer (30 % of the score).
 `contextcon_demo/meko_adapter.py` implements the **MemoryBackend** protocol on the documented
@@ -117,7 +117,7 @@ double):
 | `datapack_list` / `datapack_create` | `bootstrap()` / `--meko-bootstrap` (creates `cheokdo-attacker-signals`, `cheokdo-confirmed-patterns`) |
 | Free tier (one-time): pricing page 5 datapacks · 500 turns · 5,000 adds · 500 searches each; MCP reference 10,000 adds · 1,000 searches | default caps `--meko-max-writes 600 --meko-max-searches 120`; stream run = 217 writes · 21 searches · 1 pattern · 50 trace turns (293 calls) |
 
-**One command after the key exists:**
+**One command (verified live 2026-12-25):**
 
 ```bash
 export MEKO_API_KEY=mko_tkn_...
@@ -125,17 +125,24 @@ python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap     # 10 sce
 python3 -m contextcon_demo.stream_bench --backend meko --meko-bootstrap # 2,000-event stream, live Meko
 ```
 
-**Failure modes:** `--meko-on-error fail-closed` (default) → exit 2 with `MEKO UNAVAILABLE`,
+**Live results (Meko MCP 3.2.4, `run_id=contextcon-2027-live`):** datapacks
+`cheokdo-attacker-signals` `f5d33767-00cf-45f4-91fb-c13cb0cdae11` and
+`cheokdo-confirmed-patterns` `8be515f1-70f3-40ce-90b1-766bec35b1af`; 10 scenarios 0/10 → 10/10
+(55 `memory_add` · 10 `context_search` · 5 patterns · 26 trace turns · `degraded=False` ·
+434.89 ms/call) → `benchmarks/results/before_after_10_meko_live.json`; stream 12/12 ·
+0/1,932 (0.00 %) · 217 adds · 21 searches · 1 pattern · 50 traces · 291 calls · 478.07 ms/call ·
+143 s · `degraded=False` → `benchmarks/results/stream_2000_meko_live.json`. Read back from
+Meko: 272 signal memories + 76 trace turns + 6 patterns; `raw_scan == []` (43 identifiers,
+11 intent words, 0 `@`); Free tier used 278/10,000 adds · 76/1,000 turns · 3/5 datapacks.
+
+**Failure modes:** `--meko-on-error fail-closed` (default) → exit 2 with `MEKO_UNAVAILABLE`,
 never a fake success; `--meko-on-error fallback` → switches to `SQLiteBackend`, marks
 `degraded: true`. Offline dry-run: `--backend mock-meko --mock-meko-fault down|quota`.
 
-**Remaining live steps (needs the Meko key):**
-1. `MEKO_API_KEY=… python3 -m contextcon_demo.demo_cli --backend meko --meko-bootstrap` →
-   confirm the two datapacks + 55 signal memories appear in the portal, decision parity 10/10.
-2. `stream_bench --backend meko` → 12/12, 0.00 % FP, context_layer stats; save as
-   `benchmarks/results/stream_2000_meko_live.json`.
-3. Optional: upload the scoring playbook to the knowledge base
-   (`knowledgebase_upload_document`) and record the portal trace view for the demo video.
+**Remaining (optional) steps:**
+1. Upload the scoring playbook to the knowledge base (`knowledgebase_upload_document`) and
+   record token usage on the live traces (`track_token_usage`).
+2. Record the demo video from the live captures (`captures/09`–`12` in the pitch pack).
 
 If the live server's reply shape differs from the documented one, the client fails with a
 typed `MekoToolError` (fail-closed) rather than pretending success — fix `_extract_memory_hits`

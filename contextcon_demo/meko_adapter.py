@@ -45,9 +45,14 @@ Meko facts this adapter is built on (Meko docs, checked 2026-12-25)
 * Open-source Meko runs locally (``http://127.0.0.1:7777/mcp``, token from
   ``meko token``, not ``mko_tkn_``); point ``MEKO_MCP_URL`` there to use it.
 
-Nothing in this module was exercised against a live Meko Cloud account in the
-repository (no key is stored here): the wire contract is verified offline
-against the documented shapes via :class:`MockMekoBackend`.
+Live Meko Cloud run (2026-12-25, Meko MCP 3.2.4): this adapter was exercised end-to-end
+against ``https://mcp.mekodata.ai/mcp`` with the key injected from the environment only
+(never stored in the repo). ``--meko-bootstrap`` created the datapacks
+``cheokdo-attacker-signals`` and ``cheokdo-confirmed-patterns``; the 10-scenario run and
+the 2,000-event stream both returned PASS with ``degraded=False`` (results in
+``benchmarks/results/before_after_10_meko_live.json`` and ``stream_2000_meko_live.json``).
+The wire contract is also verified offline against the documented shapes via
+:class:`MockMekoBackend`.
 """
 from __future__ import annotations
 

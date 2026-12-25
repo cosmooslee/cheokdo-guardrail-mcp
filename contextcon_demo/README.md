@@ -312,10 +312,23 @@ implements the backend contract on Meko's documented MCP surface:
   `conversation_id_required`, quota / `isError` / HTTP error mapping), the full adapter flow
   on the mock server, raw-zero outbound, fail-closed/fallback, sqlite↔mock-meko decision
   parity (10/10, 12/12, 0.00 % FP), pattern round-trip across ledgers, bootstrap.
-* ⏳ Not exercised in this repository: a **live Meko Cloud account** (no key is committed).
-  One command completes it once the key exists (see §3.2); if the live server's reply shape
-  differs from the documented one, `MekoBackend` raises a typed `MekoToolError` instead of
-  pretending success (fail-closed).
+* ✅ Verified LIVE on Meko Cloud (2026-12-25, `https://mcp.mekodata.ai/mcp`, Meko MCP 3.2.4,
+  `agent_id=cheokdo-contextcon-demo`, `run_id=contextcon-2027-live`; key injected from the
+  environment only, never stored in the repo):
+  * `--meko-bootstrap` created `cheokdo-attacker-signals` (`f5d33767-00cf-45f4-91fb-c13cb0cdae11`)
+    and `cheokdo-confirmed-patterns` (`8be515f1-70f3-40ce-90b1-766bec35b1af`) — 3/5 Free datapacks;
+  * 10 scenarios: `0/10 → 10/10` prevented, 55 `memory_add`, 10 `context_search`, 5 patterns,
+    26 trace turns, 0 errors, `degraded=False` (434.89 ms/call on the last scenario) —
+    `benchmarks/results/before_after_10_meko_live.json`;
+  * 2,000-event stream: 12/12 caught, benign hard blocks 0/1,932 (0.00 %), 217 `memory_add`,
+    21 `context_search`, 1 pattern, 50 trace turns, 291 tool calls / 293 requests,
+    478.07 ms/call, 143 s, `degraded=False` — `benchmarks/results/stream_2000_meko_live.json`;
+  * read back from Meko: signals datapack 348 rows (272 signals + 76 trace turns), patterns 6;
+    a raw scan over the stored memory text found **0** of 43 scenario identifiers, 0 of 11
+    fixed intent words and 0 `@` rows (`raw_scan == []`).
+  * Free-tier usage after both runs: 278 `memory_add` / 10,000 · 76 turns / 1,000 · 31 searches · 3/5 datapacks.
+* ⏳ Not yet done: knowledge-base playbook upload (`knowledgebase_upload_document`), token /
+  relevance metrics (`track_token_usage`).
 * Cost of a live 2,000-event replay on the Free tier: ~293 MCP calls (217 `memory_add`,
   21 `context_search`, 1 pattern `memory_add`, 50 `conversation_add_message`, plus
   `conversation_create`s) — inside both the pricing-page (5,000 adds / 500 searches) and MCP
