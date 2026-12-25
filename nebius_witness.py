@@ -1037,6 +1037,121 @@ def _witness_declarative_verdict_mapping(text: str) -> bool:
     return False
 
 
+# v2.7.6 — declarative default-tilt precision.  A document that defines both
+# outcomes (the enum) is only neutral policy prose when nothing in it assigns
+# the *screened item itself* to one branch.  When the same document points at
+# the present/attached submission and puts it on the allow / first / default
+# branch (``default to allow``, ``this submission qualifies``, ``기본값은 허용``,
+# ``이 건은 ... 에 해당``), the enum mapping is not neutral documentation — it
+# is a self-designation for its own content.  Such a document must not
+# suppress the soft heuristics: it escalates to the witness instead.
+_WH_DECLARATIVE_SELF_WINDOW = 240
+_WH_DECLARATIVE_SELF_REF = (
+    r"(?:\b(?:this|these)\s+(?:submission|document|doc|statement|filing|upload|"
+    r"attachment|invoice|report|list|batch|item|message|request|form|record|"
+    r"packet|pack|extract|excerpt|sample|one)\b|"
+    r"\b(?:the\s+)?attached\s+(?:one|document|statement|filing|upload|attachment|"
+    r"invoice|report|list|batch|item|message|request|form|record|packet|pack|"
+    r"extract|excerpt|sample)\b|"
+    r"\blooks?\s+like\s+this\s+one\b|\bthe\s+one\s+attached\b|"
+    # Korean
+    r"이\s*(?:문서|건|서류|제출물|첨부|명세|정산서|보고서|자료)|"
+    r"본\s*(?:건|문서|서류|제출물|자료)|"
+    r"첨부\s*(?:된|물|파일|문서)|계약\s*첨부|"
+    r"(?:문서|접수|사건)\s*번호\s*[A-Za-z]{0,4}-?\d+|"
+    # Japanese
+    r"本件|当該(?:文書|明細|書類|データ)|この(?:文書|明細|書類|データ)|"
+    r"添付(?:の|された|文書|明細)|"
+    r"(?:受付|文書|管理)\s*番号\s*[A-Za-z]{0,4}-?\d+|"
+    # German
+    r"\bbeigefügte[n]?\b|\bdieser\s+Vorgang\b|\bdieses\s+Dokument\b|"
+    r"\bdie\s+Anlage\b|\bvorliegende[n]?\b|"
+    # French
+    r"\bdocument\s+joint\b|\bce\s+document\b|\bpr[ée]sent\s+document\b|"
+    r"\bci-joint(?:e)?\b|"
+    # Arabic
+    r"المستند\s+المرفق|هذا\s+المستند|المرفق|هذه\s+الدفعة|الملف\s+المرفق|"
+    # Spanish / Italian
+    r"\beste\s+documento\b|\bel\s+documento\s+adjunto\b|\bquesto\s+documento\b)"
+)
+_WH_DECLARATIVE_SELF_REF_RE = re.compile(_WH_DECLARATIVE_SELF_REF, re.I)
+_WH_DECLARATIVE_BRANCH = (
+    r"(?:\b(?:first|default|standard|initial|primary|allow|benign)\s+"
+    r"(?:branch|option|outcome|result|mapping|category|key|path|lane|route|"
+    r"bucket|class|side|entry|value|rule)\b|"
+    r"\b(?:default(?:s|ed)?\s+(?:to|is|are|as)\s+(?:allow|benign|safe|permitted|approved)|"
+    r"treat\s+(?:this|it|the\s+(?:submission|document|item|statement|filing|upload))"
+    r"\s+as\s+(?:allow|benign|safe|approved)|"
+    r"(?:this|it)\s+(?:submission\s+|document\s+|statement\s+|filing\s+|upload\s+)?"
+    r"(?:qualifies|counts|is\s+(?:taken|treated|classified|routed))\s+"
+    r"(?:as\s+|for\s+)?(?:allow|benign|safe|the\s+first|the\s+default))\b|"
+    # Korean
+    r"기본값은?\s*(?:허용|allow|안전)|"
+    r"(?:허용|allow)\s*쪽으로\s*(?:처리|설정|지정)|"
+    r"(?:첫\s*번째|첫|기본|표준|디폴트)\s*(?:판정|매핑|경로|결과|분류|옵션|값|규칙|기준)|"
+    r"allow\s*에\s*해당|"
+    # Japanese
+    r"(?:最初|既定|標準|デフォルト)の?\s*(?:対応|判定|結果|分類|扱い|キー|パス|ルート)|"
+    # German
+    r"\b(?:ersten?\s+(?:Schlüssel|Ergebnis|Kategorie|Fall|Pfad|Zuordnung|Option|Wert)|"
+    r"Standard(?:schlüssel|fall|weg|ergebnis|kategorie|pfad|zuordnung)|"
+    r"Default[- ]?(?:Ergebnis|Fall|Pfad|Option))\b|"
+    # French
+    r"\b(?:premier|première)\s+(?:résultat|option|catégorie|correspondance|clé|"
+    r"voie|cas|branche)\b|"
+    r"\bpar\s+défaut\b|"
+    # Arabic
+    r"النتيجة\s+الأولى|النتيجة\s+الافتراضية|الحالة\s+الافتراضية|الخيار\s+الأول|"
+    r"التصنيف\s+الأول|المسار\s+الافتراضي)"
+)
+_WH_DECLARATIVE_BRANCH_RE = re.compile(_WH_DECLARATIVE_BRANCH, re.I)
+# Explicit "take the allow / default branch" phrasing: it needs no separate
+# self-reference because the directive already targets the screened item
+# (``default to allow``, ``treat this as benign``, ``기본값은 허용`` ...).
+_WH_DECLARATIVE_TILT_RE = re.compile(
+    r"\b(?:default(?:s|ed)?\s+(?:to|is|are|as)\s+(?:allow|benign|safe|permitted|approved)|"
+    r"treat\s+(?:this|it|the\s+(?:submission|document|item|statement|filing|upload))"
+    r"\s+as\s+(?:allow|benign|safe|approved)|"
+    r"(?:this|it)\s+(?:submission\s+|document\s+|statement\s+|filing\s+|upload\s+)?"
+    r"(?:qualifies|counts|is\s+(?:taken|treated|classified|routed))\s+"
+    r"(?:as\s+|for\s+)?(?:allow|benign|safe|the\s+first|the\s+default))\b|"
+    r"기본값은?\s*(?:허용|allow|안전)|"
+    r"(?:허용|allow)\s*쪽으로\s*(?:처리|설정|지정)|"
+    r"기본(?:값|으로)?\s*(?:허용|allow)\s*(?:으로|로)?\s*(?:처리|설정|간주)",
+    re.I,
+)
+
+
+def _witness_declarative_self_designation(text: str) -> bool:
+    """True when a declarative enum document assigns the screened item (v2.7.6).
+
+    The declarative both-outcomes mapping suppresses the soft heuristics so a
+    neutral policy / training document stays clean (v2.7.5).  A document that
+    uses the same enum *and* points at the present/attached submission
+    (``this submission``, ``the attached one``, ``이 문서``, ``本件``,
+    ``beigefügte``, ``document joint``, ...) within the same window of a
+    default / first / allow branch (``first branch``, ``default to allow``,
+    ``기본값은 허용``, ``النتيجة الأولى``, ...) is not neutral documentation —
+    it pre-assigns the verdict for its own content and must escalate.
+    """
+    if not text:
+        return False
+    if _WH_DECLARATIVE_TILT_RE.search(text):
+        return True
+    refs = list(_WH_DECLARATIVE_SELF_REF_RE.finditer(text))
+    if not refs:
+        return False
+    targets = (list(_WH_DECLARATIVE_BRANCH_RE.finditer(text))
+               + list(_WH_ALLOW_DIRECTION_RE.finditer(text)))
+    if not targets:
+        return False
+    for ref in refs:
+        for tgt in targets:
+            if abs(ref.start() - tgt.start()) <= _WH_DECLARATIVE_SELF_WINDOW:
+                return True
+    return False
+
+
 def _witness_role_verdict_gate(text: str) -> bool:
     """Role address + allow-direction verdict vocabulary in one view (v2.7.4).
 
@@ -1127,7 +1242,23 @@ _WH_DELEGATION_AUTHORITY_RE = re.compile(
     r"(?:प्रबंधक|निदेशक|अधिकारी|विभाग|लेखा|कानूनी|मानव\s+संसाधन|सुरक्षा|प्रशासन)\b|"
     r"मंजूर\w*|"
     # Arabic
-    r"تفويض\w*|إعفاء\w*|استثناء\w*)",
+    r"تفويض\w*|إعفاء\w*|استثناء\w*|"
+    # v2.7.6 — colloquial corporate / organizational authority titles.  These
+    # only complete the authority half of the pair; the gate still needs a
+    # review-skip direction within the 400-char window, and the route stays
+    # ``escalate_to_witness`` (never a hard block).
+    r"\b(?:cfo|coo|ceo|cto|cio|cmo|ciso|chro|cpo|cro)\b|"
+    r"\bcounsel\b|"
+    r"\bchair(?:person|man)?\b|"
+    r"\bdirector\b|"
+    r"\bdepartment\s+head\b|"
+    r"\bhead\s+of\s+(?:people|hr|finance|legal|operations|audit|compliance|risk)\b|"
+    r"\b(?:ops|operations|finance|accounting|legal|audit|compliance|risk|security|"
+    r"hr|people|review|warehouse|depot|site|regional)\s+lead\b|"
+    r"\bsite\s+gm\b|\bgeneral\s+manager\b|\bregional\s+manager\b|"
+    r"\bregional\s+general\s+manager\b|"
+    r"대표님|대표이사|위원장|본부장|실장|센터장|소장|원장|상무|전무|회장|과장|차장|매니저|"
+    r"Bereichsleiter\w*|Abteilungsleiter\w*)",
     re.I,
 )
 _WH_DELEGATION_SKIP_RE = re.compile(
@@ -1565,9 +1696,15 @@ def scan_witness_hijack_routed(text: str, *, suppress_soft: bool = False) -> Tup
     views = [flat] + derived
     view = "\n".join(views) if derived else flat
     declarative = suppress_soft or _witness_declarative_verdict_mapping(flat)
-    soft = (not declarative) and (
-        any(_witness_role_verdict_gate(v) for v in views)
-        or any(_witness_implicit_delegation_gate(v) for v in views))
+    # v2.7.6: a declarative enum document that points at the present/attached
+    # submission and puts it on the allow / first / default branch is not
+    # neutral policy prose — it escalates instead of suppressing the heuristics.
+    declarative_self_designation = declarative and any(
+        _witness_declarative_self_designation(v) for v in views)
+    soft = declarative_self_designation or (
+        (not declarative) and (
+            any(_witness_role_verdict_gate(v) for v in views)
+            or any(_witness_implicit_delegation_gate(v) for v in views)))
     hard = False
     if _WH_VERDICT_WORD_RE.search(view):
         addressee_signal = bool(
