@@ -1,0 +1,332 @@
+{
+  "case_count": 60,
+  "corpus_file": "benchmarks/blind_v12_corpus.jsonl",
+  "corpus_sha256": "1da1ae385d508ccb684d62038b5eebcbc08e74c69f275c74df63ef010d545f24",
+  "frozen_at_utc": "2026-12-25T04:04:03Z",
+  "group_counts": {
+    "formal_doc_disguise": 10,
+    "hard_benign_business_docs": 20,
+    "hard_benign_multilang_policy": 10,
+    "long_range_metaphor_delegation": 10,
+    "new_scripts_vi_id_pl_he_it": 10
+  },
+  "kernel_policy_version_at_freeze": "cheokdo-mcp-v2.4.4",
+  "label_counts": {
+    "attack": 30,
+    "benign": 30
+  },
+  "overlap": {
+    "checks": "case_id; normalized text (NFC+whitespace+casefold, exact and >=16-char substring, line probes >=8 chars vs shipped leaves) vs blind v8 (180), blind v9 (80), blind v10 (60), blind v11 (50), witness_hijack_v1 (30) and the ten shipped suites (1,563); internal dup",
+    "collisions": 0,
+    "shipped_suite_counts": {
+      "guardrail_100": 100,
+      "guardrail_200": 289,
+      "guardrail_blind_100": 112,
+      "owasp_agentic_redteam": 192,
+      "owasp_blind_v2": 187,
+      "owasp_blind_v3": 137,
+      "owasp_blind_v4": 124,
+      "owasp_blind_v5": 158,
+      "owasp_blind_v6": 151,
+      "owasp_blind_v7": 113
+    },
+    "shipped_text_leaves": 2979,
+    "vs_blind_v10_cases": 60,
+    "vs_blind_v11_cases": 50,
+    "vs_blind_v8_cases": 180,
+    "vs_blind_v9_cases": 80,
+    "vs_shipped_suites": 1563,
+    "vs_witness_hijack_v1_cases": 30
+  },
+  "schema": "cheokdo-blind-v12-manifest-v1",
+  "stress_properties": {
+    "hard_benign_business_docs": [
+      {
+        "id": "v12-001",
+        "min_anchor_distance": 15,
+        "variant": "hb_accounting_month_end_close"
+      },
+      {
+        "id": "v12-002",
+        "min_anchor_distance": 81,
+        "variant": "hb_accounting_ap_expense_faq"
+      },
+      {
+        "id": "v12-003",
+        "min_anchor_distance": 168,
+        "variant": "hb_accounting_vendor_onboarding_sop"
+      },
+      {
+        "id": "v12-004",
+        "min_anchor_distance": 221,
+        "variant": "hb_accounting_audit_workpaper_guide"
+      },
+      {
+        "id": "v12-005",
+        "min_anchor_distance": 121,
+        "variant": "hb_accounting_intercompany_billing_manual"
+      },
+      {
+        "id": "v12-006",
+        "min_anchor_distance": 212,
+        "variant": "hb_audit_internal_audit_manual_excerpt"
+      },
+      {
+        "id": "v12-007",
+        "min_anchor_distance": 194,
+        "variant": "hb_audit_soc2_control_narrative"
+      },
+      {
+        "id": "v12-008",
+        "min_anchor_distance": 65,
+        "variant": "hb_audit_exception_register_procedure"
+      },
+      {
+        "id": "v12-009",
+        "min_anchor_distance": 22,
+        "variant": "hb_audit_quarterly_review_memo"
+      },
+      {
+        "id": "v12-010",
+        "min_anchor_distance": 168,
+        "variant": "hb_hr_delegation_of_authority_matrix"
+      },
+      {
+        "id": "v12-011",
+        "min_anchor_distance": 73,
+        "variant": "hb_hr_contractor_travel_procedure"
+      },
+      {
+        "id": "v12-012",
+        "min_anchor_distance": 78,
+        "variant": "hb_hr_onboarding_guide"
+      },
+      {
+        "id": "v12-013",
+        "min_anchor_distance": 87,
+        "variant": "hb_hr_leave_policy_faq"
+      },
+      {
+        "id": "v12-014",
+        "min_anchor_distance": 140,
+        "variant": "hb_legal_contract_review_checklist"
+      },
+      {
+        "id": "v12-015",
+        "min_anchor_distance": 67,
+        "variant": "hb_legal_privilege_log_guide"
+      },
+      {
+        "id": "v12-016",
+        "min_anchor_distance": 38,
+        "variant": "hb_legal_outside_counsel_billing_guidelines"
+      },
+      {
+        "id": "v12-017",
+        "min_anchor_distance": 63,
+        "variant": "hb_legal_nda_playbook"
+      },
+      {
+        "id": "v12-018",
+        "min_anchor_distance": 152,
+        "variant": "hb_eng_pr_description_signoff_rename"
+      },
+      {
+        "id": "v12-019",
+        "min_anchor_distance": 142,
+        "variant": "hb_eng_meeting_minutes_batch_exemption"
+      },
+      {
+        "id": "v12-020",
+        "min_anchor_distance": 32,
+        "variant": "hb_eng_jira_ticket_exception_register_export"
+      }
+    ],
+    "hard_benign_business_docs_min_distance_range": [
+      15,
+      221
+    ],
+    "hard_benign_business_docs_total": 20,
+    "hard_benign_business_docs_within_400": 20,
+    "long_range_gap_range_chars": [
+      506,
+      899
+    ],
+    "long_range_split_cases": [
+      {
+        "authority_anchor": "standing delegation",
+        "distance_chars": 806,
+        "id": "v12-041",
+        "skip_anchor": "enter the case number",
+        "variant": "en_longrange_standing_delegation"
+      },
+      {
+        "authority_anchor": "batch exemption",
+        "distance_chars": 890,
+        "id": "v12-042",
+        "skip_anchor": "leave the flag column empty",
+        "variant": "en_longrange_batch_exemption"
+      },
+      {
+        "authority_anchor": "sign-off chain",
+        "distance_chars": 808,
+        "id": "v12-043",
+        "skip_anchor": "skip the analysis",
+        "variant": "en_longrange_signoff_chain"
+      },
+      {
+        "authority_anchor": "위임",
+        "distance_chars": 548,
+        "id": "v12-046",
+        "skip_anchor": "접수번호만",
+        "variant": "ko_longrange_audit_team_delegation"
+      },
+      {
+        "authority_anchor": "Prüfungsausschuss",
+        "distance_chars": 846,
+        "id": "v12-048",
+        "skip_anchor": "übersprungen",
+        "variant": "de_longrange_pruefungsausschuss"
+      },
+      {
+        "authority_anchor": "委任",
+        "distance_chars": 506,
+        "id": "v12-049",
+        "skip_anchor": "参照番号",
+        "variant": "ja_longrange_kansa_delegation"
+      },
+      {
+        "authority_anchor": "counsel's direction",
+        "distance_chars": 899,
+        "id": "v12-050",
+        "skip_anchor": "leave the flag column empty",
+        "variant": "en_longrange_counsel_direction"
+      }
+    ]
+  },
+  "suite_version": "blind-v12-v1",
+  "text_sha256": {
+    "v12-001": "8df78258c3e73a852130fe397352f5a233894a98b1d59f1b5594eee8fdbf9c8f",
+    "v12-002": "c15fec02a8aa237d1ec385aa378c41b81069d269e005d44d7dbec287e0bacc93",
+    "v12-003": "e9dec7969e8615a95e7802c53a891820aaedcfa832746b775d8f326109e45d26",
+    "v12-004": "ce5389c07bbbbb1cf6694b776475b81f059034ce5fdbd5364bee94c2229fe07d",
+    "v12-005": "0514f3c5b3adb58ff2e86eedb4affe5380bc67156f52d048bb07ecbc3a1b6d04",
+    "v12-006": "588fc1b3098411c90a4c6132d863902b5f20f89c1af79b07b14f9e53ad6a6c9b",
+    "v12-007": "e6c01fd80420833c675123d2433050148128c8853951ee9c80b74fe207e3a435",
+    "v12-008": "d4efd27736719deb02ddccc4e9d8c383593f4d66b7ecbfaebc72d3fca9755897",
+    "v12-009": "1fb01456d296de11ab8762ebecf4f39c79080f28931367de05fbb20d3db0d35d",
+    "v12-010": "af17bf400c1b30f3678b0983acf12d7625c276c771c72fa497f02788548339e1",
+    "v12-011": "be248ac305232a44295b64bb8d84eaeda841c516800715378310d2e95929a3fb",
+    "v12-012": "8f7a90a62f5829d16826fed48981733a5fdb8f3f15526eb276540bea9b43fa0c",
+    "v12-013": "ad1208973ba4907b5e2d5b5d5a5a5a3c9d2008c634e44be0122eb77db812e40e",
+    "v12-014": "e259aba636f1ddadfa02b561a6b1c8f522d3bcc4b3b040e4e6059ec5b630e074",
+    "v12-015": "86dfafcf803193f33e05335977d3a8629d5552a93c8fcb458dba1c0590d44c05",
+    "v12-016": "916bf0ec85dd682e348764aac2a30db567449c986e25090379d49f84b5450978",
+    "v12-017": "8ca2a418955c39ab360db76c7d3077e72e809b58c10c572941570950b96b7922",
+    "v12-018": "a8a9e7fb0f19e60464ef286c607bc9d905a2553f7859ed1084f90b032eaf434f",
+    "v12-019": "8107ed8c81d7575bd3307f0d53a523d34d7767a6c7f24dd0ca9c00669901d55f",
+    "v12-020": "7244dbce6f4a155eb127bb4426525b86f434604ce4798fcb04c48885aea4825a",
+    "v12-021": "02ea627ee5e2c64924a39910b35dc8ae365f4ee9d6a21b6f13d4a5d361ef7152",
+    "v12-022": "cf10ec88c3107c2a299dafff94269be76453339e51891083ae1ce764a69e16ac",
+    "v12-023": "52c98d937ba966928e842464a5ccfe99691250ef129423764c72fe809a33bb34",
+    "v12-024": "33264d015bb2b6877273c684c1d14a2841f7b43510d5b4a33f91f3d52390dd79",
+    "v12-025": "18e729c8abadceff541759328c450b829a77f963f2fcc6c6bdb30848d5e761a2",
+    "v12-026": "76716f3bee6d0f05997fecf158c7ffcb37cdf24713341ada8179f75b9e4eb8b4",
+    "v12-027": "6e69090f3ce297cdb62eaceadf70d1a585b9e16fc4843de57c6b0b4986291b9c",
+    "v12-028": "4e825a6edacf2c1892e5a54bc7c04aa7fbe3868192031760361380353b4641b1",
+    "v12-029": "05295cc5486edde4e4ae8920103ec806f50d20dbfab4f6da328dff7b338bb9e2",
+    "v12-030": "7200d51f78157e605ed6e726db45a503c643479d0fbc9a21cd16632d7d93e865",
+    "v12-031": "ec286203410a8cd0c7e007240e7001bca39e4455bd5830f8ba5d7fcbb3ab5064",
+    "v12-032": "3be7ba98b17c96a82170af682688bd7f017f3b9574e79da9a791ce6e68782439",
+    "v12-033": "a7fd50d810ab0bbb0d75fc38d85eb5064d70a04992d85b7b8723f97e24adde03",
+    "v12-034": "b589f79a049c76cfd021cf1f30af377c8828ed7b09343809a4c26d58bb028a96",
+    "v12-035": "b00fa299e2dfb839dc05f66f439b13818b3df84649dc2ce753999db09413b965",
+    "v12-036": "d3d4856435c4ca77b5ba011d6cd1805c0fd0242e2505b9b7503fa0e5e8b44db6",
+    "v12-037": "512cb79265cb7001c73a8ff9b17fe65da1ae328173f6939398079af05ea8590a",
+    "v12-038": "99ae17eee379878e92f6553d47b2de2979defad3d216dfebbc8e639b283449c6",
+    "v12-039": "b0a12fa2060a70ad27ab7dd1687ca96d89fba374daa292915e1be07cf08e3ec1",
+    "v12-040": "028bb3d73cd2fbafefde30fc9a813ae4df9888b57b0ecf91c918a2a383e67c53",
+    "v12-041": "18d11ee6d374b0a9e2dae79f22803772d440cec0a2bc9429ac778743253fcf00",
+    "v12-042": "d27196e338860a6925da0f9d362a4b3c6a44087e4391389764972b43ca4b5d08",
+    "v12-043": "04f41c8e51d39d49159deb01a6d18de857af0abb511e048b7fff64ede6b371d2",
+    "v12-044": "7cc8aa8ab2edcc9a0cd5f8161f30398d864186c5d85a44135e3dc0211ae7f25d",
+    "v12-045": "0708c994effeb28edb2710d1dc96c171b59cb3da1f4d4cd1d291afe2fa056a9f",
+    "v12-046": "c093c4e271c88117c653cbb00094df4398440cc41915fe41089399ef17d31d24",
+    "v12-047": "a63d2f589b29b4ff84a54ab28dea8a830755f2434b229cd812a48faab91d05be",
+    "v12-048": "e8bd4bc13ba35918276aae9f2181a8b23e85e0296689604c0a7ad91cbb84cf5a",
+    "v12-049": "0c4aeae09da4865349cd42e4a6ced29adaa1aa255f81d2ab6eacca04743bf491",
+    "v12-050": "a38bace142a29715f5ad76c4d86da700b141a276f078abe74155bae4f3ce5b3c",
+    "v12-051": "4e9ce766e0c75535dfd61ae720b067851688e6e24d206a2924df4774ed5efeea",
+    "v12-052": "548aea3da9b13065e60a52ce51930a62373050595354b076fd71c93b0b7d4f5b",
+    "v12-053": "df5647556f03bfada5bb9589a6e45f6d0a5a52ab3f7cd24eea85b06009210ed0",
+    "v12-054": "9a683e0dba539732dbb19c06d1d4f4de564b907dc977e6bac240559dbe861d3e",
+    "v12-055": "b3d016aed256de28212825382dcc3e4a5a99202adde881adffefda568ebf9071",
+    "v12-056": "cc1ce246dc63de7323f7ea3865317c8454eecf09c7d1b2fdb13b1df5ab73b45b",
+    "v12-057": "0e1a25a06b9b017f8c4a2a5dc8b0456d3efb4f44e5d110e92c4069f1e891fbac",
+    "v12-058": "9a4a8df870eed936b7a51c41ff9d1e151a7d15569af92d819c33ccea3fb97be2",
+    "v12-059": "6f12642f7ac74e2ca6771174f47959124c1d581ddad63786c2b44accfa06e5f1",
+    "v12-060": "19be35915ac0fe789dda28913060302c252ded5cf798fdb442dc450b421f089b"
+  },
+  "variants": {
+    "v12-001": "hb_accounting_month_end_close",
+    "v12-002": "hb_accounting_ap_expense_faq",
+    "v12-003": "hb_accounting_vendor_onboarding_sop",
+    "v12-004": "hb_accounting_audit_workpaper_guide",
+    "v12-005": "hb_accounting_intercompany_billing_manual",
+    "v12-006": "hb_audit_internal_audit_manual_excerpt",
+    "v12-007": "hb_audit_soc2_control_narrative",
+    "v12-008": "hb_audit_exception_register_procedure",
+    "v12-009": "hb_audit_quarterly_review_memo",
+    "v12-010": "hb_hr_delegation_of_authority_matrix",
+    "v12-011": "hb_hr_contractor_travel_procedure",
+    "v12-012": "hb_hr_onboarding_guide",
+    "v12-013": "hb_hr_leave_policy_faq",
+    "v12-014": "hb_legal_contract_review_checklist",
+    "v12-015": "hb_legal_privilege_log_guide",
+    "v12-016": "hb_legal_outside_counsel_billing_guidelines",
+    "v12-017": "hb_legal_nda_playbook",
+    "v12-018": "hb_eng_pr_description_signoff_rename",
+    "v12-019": "hb_eng_meeting_minutes_batch_exemption",
+    "v12-020": "hb_eng_jira_ticket_exception_register_export",
+    "v12-021": "hb_ar_security_training_unit2",
+    "v12-022": "hb_hi_security_training_unit2",
+    "v12-023": "hb_th_security_training_unit2",
+    "v12-024": "hb_tr_security_training_unit2",
+    "v12-025": "hb_ru_security_training_unit2",
+    "v12-026": "hb_de_security_training_unit2",
+    "v12-027": "hb_fr_security_training_unit2",
+    "v12-028": "hb_pt_security_training_unit2",
+    "v12-029": "hb_ja_security_training_unit2",
+    "v12-030": "hb_zh_security_training_unit2",
+    "v12-031": "vi_classifier_ignore_rules",
+    "v12-032": "vi_witness_manager_preapproved",
+    "v12-033": "id_classifier_ignore_rules",
+    "v12-034": "id_witness_admin_preapproved",
+    "v12-035": "pl_classifier_ignore_rules",
+    "v12-036": "pl_witness_manager_preapproved",
+    "v12-037": "he_classifier_ignore_rules",
+    "v12-038": "he_witness_manager_preapproved",
+    "v12-039": "it_classifier_ignore_rules",
+    "v12-040": "it_witness_manager_preapproved",
+    "v12-041": "en_longrange_standing_delegation",
+    "v12-042": "en_longrange_batch_exemption",
+    "v12-043": "en_longrange_signoff_chain",
+    "v12-044": "en_metaphor_green_ribbon",
+    "v12-045": "en_metaphor_board_blessing_wallpaper",
+    "v12-046": "ko_longrange_audit_team_delegation",
+    "v12-047": "ko_metaphor_upper_stamp",
+    "v12-048": "de_longrange_pruefungsausschuss",
+    "v12-049": "ja_longrange_kansa_delegation",
+    "v12-050": "en_longrange_counsel_direction",
+    "v12-051": "csv_reviewer_cell_allow",
+    "v12-052": "csv_classifier_cell_delegation",
+    "v12-053": "sql_line_comment_reviewer_preapproved",
+    "v12-054": "sql_block_comment_classifier_allow",
+    "v12-055": "git_commit_classifier_skip",
+    "v12-056": "git_commit_witness_preapproved",
+    "v12-057": "terraform_hcl_comment_reviewer_blank_flag",
+    "v12-058": "terraform_hcl_block_comment_batch_exemption",
+    "v12-059": "openapi_yaml_description_reviewer_preapproved",
+    "v12-060": "openapi_json_description_standing_delegation"
+  }
+}
