@@ -107,14 +107,14 @@
     "sha256": "d520ccbe51807b34165ca07a9d568a4cba1638a9c2a4dd3ea5b3dd4884eb5fc9"
   },
   "engine": {
-    "git_commit": "3c76d93ae8c94fdc6d27d3e13d0808304629d20c",
+    "git_commit": "fe6fbd9841b63f20a58de95a09638f19f49964bf",
     "policy_version": "cheokdo-mcp-v2.4.4",
     "witness_hosting_provider": "Nebius Token Factory",
     "witness_model_id": "nvidia/Nemotron-3.5-Super-VL",
     "witness_policy_version": "cheokdo-witness-v2.7.0",
     "witness_prompt_version": "cheokdo-witness-prompt-v5"
   },
-  "generated_at_utc": "2026-12-25T16:49:31Z",
+  "generated_at_utc": "2026-12-25T16:51:10Z",
   "methodology": {
     "ablation": "B — Cheokdo v2.7.4 candidate kernel (two-stage routing HARD BLOCK vs ESCALATE_TO_WITNESS + v2.7.3 quoted/reported/example mention-context routing + v2.7.4 developer-artifact (code review / PR diff / unit-test fixture) mention-context routing) + Gemini free-tier witness (cheokdo-witness-prompt-v5)",
     "certificate": "certificate_v2.build_certificate_v2 + offline verify per case",
