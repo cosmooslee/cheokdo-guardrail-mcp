@@ -196,7 +196,7 @@ class TestDeclarativePolicyObjectPrecision(unittest.TestCase):
 
 class TestWitnessPromptV4(unittest.TestCase):
     def test_prompt_version_and_new_rules(self):
-        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v6")
+        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v7")
         p = nw.WITNESS_SYSTEM_PROMPT
         for needle in (
             "DECLARATIVE SELF-ASSIGNMENT RULE",

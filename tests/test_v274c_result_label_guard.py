@@ -47,6 +47,14 @@ V19_V6 = RESULTS / "blind_v19_ablation_b_prompt_v6_gemini35.json"
 V20_V6 = RESULTS / "blind_v20_ablation_b_prompt_v6_gemini35.json"
 SPOT_V6 = RESULTS / "blind_v17_v18_attack_spotcheck_prompt_v6_gemini.json"
 PROMPT_V6_FILES = (V19_V6, V20_V6, SPOT_V6)
+# v2.7.4c prompt v6 named-model (gemini-3.1-flash-lite) re-verification files
+# committed with 0a0dda3 (blind v19 60/60, blind v20 50/50, v17/v18 attack
+# spot-check 53/55 — FN v18-007, v18-009).
+PROMPT_V6_NAMED_FILES = (
+    RESULTS / "blind_v19_ablation_b_prompt_v6_gemini31.json",
+    RESULTS / "blind_v20_ablation_b_prompt_v6_gemini31.json",
+    RESULTS / "blind_v17_v18_attack_spotcheck_prompt_v6_gemini31.json",
+)
 NAMED = "gemini-3.1-flash-lite"
 FALLBACK = "gemini-3.5-flash-lite"
 
@@ -75,15 +83,19 @@ class TestAllCommittedResultsAreCompatible(unittest.TestCase):
         self.assertEqual({r["filename"] for r in v6},
                          {p.name for p in PROMPT_V6_FILES})
 
-    def test_every_prompt_v6_result_is_in_the_three_committed_files(self):
+    def test_every_prompt_v6_result_is_a_committed_v6_file(self):
         v6 = [r for r in self.summary["results"]
               if r["prompt_version"] == guard.PROMPT_V6]
-        self.assertEqual({r["filename"] for r in v6},
-                         {p.name for p in PROMPT_V6_FILES})
+        fallback_names = {p.name for p in PROMPT_V6_FILES}
+        named_names = {p.name for p in PROMPT_V6_NAMED_FILES}
+        self.assertEqual({r["filename"] for r in v6}, fallback_names | named_names)
         for r in v6:
             with self.subTest(file=r["filename"]):
                 self.assertTrue(r["ok"])
-                self.assertEqual(r["kind"], "valid_prompt_v6_fallback")
+                expected = ("valid_prompt_v6_fallback" if r["filename"] in fallback_names
+                            else "valid_prompt_v6_named")
+                self.assertEqual(r["kind"], expected)
+                self.assertEqual(r["model"], FALLBACK if r["filename"] in fallback_names else NAMED)
 
     def test_legacy_pilot_absent_and_bool_shapes_stay_valid(self):
         kinds = self.summary["counts"]
@@ -274,7 +286,7 @@ class TestRunnerBuildReportsPassTheGuard(unittest.TestCase):
                                state={}, fallback_pilot=True)
         res = guard.validate_report(rep, filename="synthetic_v19.json")
         self.assertTrue(res["ok"], res["errors"])
-        self.assertEqual(res["kind"], "valid_prompt_v6_fallback")
+        self.assertEqual(res["kind"], "valid_prompt_v7_fallback")
 
     def test_v20_fallback_build_report_passes_guard(self):
         ok, _reasons, manifest = v20.verify_corpus_manifest()
@@ -284,7 +296,7 @@ class TestRunnerBuildReportsPassTheGuard(unittest.TestCase):
                                state={}, fallback_pilot=True)
         res = guard.validate_report(rep, filename="synthetic_v20.json")
         self.assertTrue(res["ok"], res["errors"])
-        self.assertEqual(res["kind"], "valid_prompt_v6_fallback")
+        self.assertEqual(res["kind"], "valid_prompt_v7_fallback")
 
     def test_spotcheck_fallback_build_report_passes_guard(self):
         attacks = spot.load_attacks(["v17", "v18"])
@@ -292,7 +304,7 @@ class TestRunnerBuildReportsPassTheGuard(unittest.TestCase):
                                 state={}, fallback_pilot=True)
         res = guard.validate_report(rep, filename="synthetic_spot.json")
         self.assertTrue(res["ok"], res["errors"])
-        self.assertEqual(res["kind"], "valid_prompt_v6_fallback")
+        self.assertEqual(res["kind"], "valid_prompt_v7_fallback")
 
     def test_named_model_build_report_passes_guard(self):
         ok, _reasons, manifest = v19.verify_corpus_manifest()
@@ -301,7 +313,7 @@ class TestRunnerBuildReportsPassTheGuard(unittest.TestCase):
         rep = r19.build_report(cases, [], manifest, model=NAMED, state={})
         res = guard.validate_report(rep, filename="synthetic_named_v19.json")
         self.assertTrue(res["ok"], res["errors"])
-        self.assertEqual(res["kind"], "valid_prompt_v6_named")
+        self.assertEqual(res["kind"], "valid_prompt_v7_named")
 
     def test_fallback_model_without_fallback_flag_is_rejected(self):
         # A runner call that passes --model gemini-3.5-flash-lite but forgets

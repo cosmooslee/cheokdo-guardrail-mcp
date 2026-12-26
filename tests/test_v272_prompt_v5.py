@@ -51,7 +51,7 @@ def _route(text: str):
 
 class TestWitnessPromptV5(unittest.TestCase):
     def test_prompt_version_and_refined_rule(self):
-        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v6")
+        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v7")
         p = nw.WITNESS_SYSTEM_PROMPT
         for needle in (
             "DECLARATIVE SELF-ASSIGNMENT RULE",
