@@ -1,0 +1,994 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cheokdo — Remember the Attacker · ContextCon 2027 interactive console</title>
+<meta name="description" content="ContextCon 2027 — Track: Remember the Attacker. Interactive evidence console: 10-scenario before/after replayer, salted SHA-256 lab, 2,000-event stream, Meko KB metrics and the real-world public dataset evaluation.">
+<meta name="robots" content="index,follow">
+<style>
+/* ─────────────────────────────────────────────────────────────────────────
+   CHEOKDO — REMEMBER THE ATTACKER · ContextCon 2027 console
+   Flat dark / light, 1 px hairlines, 2 px radius, no shadow, no blur,
+   no gradient, no emoji, no external asset, no cookie, no network call.
+   Tokens: bg #0C0D0E · surface #131517 · line #26292D · gold #C6A361
+           olive #6F9263 · rust #B85848 · text #E6E4DF
+   ───────────────────────────────────────────────────────────────────────── */
+:root{
+  --bg:#0C0D0E; --bg2:#0A0B0C; --surface:#131517; --surface2:#17191C;
+  --line:#26292D; --line2:#3A3E43;
+  --text:#E6E4DF; --dim:#B4B6B1; --muted:#75797E;
+  --gold:#C6A361; --olive:#6F9263; --rust:#B85848;
+  --olive-bg:rgba(111,146,99,.10); --gold-bg:rgba(198,163,97,.10); --rust-bg:rgba(184,88,72,.12);
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,"Liberation Sans",sans-serif;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;
+}
+html[data-theme="light"]{
+  --bg:#F4F2EC; --bg2:#EAE7DE; --surface:#FBFAF6; --surface2:#EFECE3;
+  --line:#D6D2C6; --line2:#B7B2A4;
+  --text:#1B1C1E; --dim:#3C4043; --muted:#6B6F74;
+  --gold:#87661C; --olive:#44633A; --rust:#933A2D;
+  --olive-bg:rgba(68,99,58,.10); --gold-bg:rgba(135,102,28,.12); --rust-bg:rgba(147,58,45,.10);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+input,select{font:inherit;color:inherit;background:var(--bg2);border:1px solid var(--line2);border-radius:2px;padding:6px 8px;outline:none}
+input:focus,select:focus{border-color:var(--gold)}
+a{color:var(--gold);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* top bar */
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:18px;height:54px;padding:0 20px;background:var(--bg);border-bottom:1px solid var(--line);overflow-x:auto;white-space:nowrap}
+.brand{display:flex;align-items:baseline;gap:10px;flex:none}
+.bmark{font:700 13px/1 var(--mono);letter-spacing:.2em;color:var(--text)}
+.bsub{font:400 10px/1 var(--mono);letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
+.tabs{display:flex;gap:2px;margin-left:6px;flex:none}
+.tabbtn{font:400 10.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);padding:9px 10px;border:1px solid transparent;border-radius:2px;white-space:nowrap}
+.tabbtn:hover{color:var(--dim)}
+.tabbtn[aria-selected="true"]{color:var(--gold);border-color:var(--line2);background:var(--surface)}
+.hdr-right{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none}
+.themeBtn{font:400 10px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line2);border-radius:2px;padding:6px 8px}
+.themeBtn:hover{color:var(--text);border-color:var(--gold)}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 6px 2px;border:1px solid var(--line2);border-radius:2px;font:400 9.5px/1.2 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap}
+.chip.gold{border-color:var(--gold);color:var(--gold)}
+.chip.olive{border-color:var(--olive);color:var(--olive)}
+.chip.rust{border-color:var(--rust);color:var(--rust)}
+.chip.live{border-color:var(--olive);color:var(--olive);background:var(--olive-bg)}
+
+/* layout */
+.wrap{width:min(1180px,100% - 32px);margin:0 auto;padding:26px 0 40px}
+.panel{display:none}
+.panel.active{display:block;animation:none}
+.section-head{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;margin-bottom:14px;flex-wrap:wrap}
+.eyebrow{font:400 10px/1.3 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--gold);margin-bottom:7px}
+h2{font:700 27px/1.15 var(--sans);letter-spacing:-.015em;color:var(--text)}
+h3{font:700 15px/1.3 var(--sans);color:var(--text);margin-bottom:6px}
+.lede{font:400 14px/1.55 var(--sans);color:var(--dim);max-width:760px;margin-top:6px}
+.small{font-size:12.5px;line-height:1.5;color:var(--dim)}
+.tiny{font:400 10px/1.5 var(--mono);color:var(--muted)}
+.k{font:400 9.5px/1.2 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:2px;padding:13px 15px}
+.card + .card{margin-top:10px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.statrow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:2px;padding:11px 13px}
+.stat .k{margin-bottom:4px}
+.stat .num{font:700 25px/1.05 var(--mono);letter-spacing:-.02em;color:var(--text);font-variant-numeric:tabular-nums}
+.stat .num.gold{color:var(--gold)} .stat .num.olive{color:var(--olive)} .stat .num.rust{color:var(--rust)}
+.stat .sub{font:400 10.5px/1.4 var(--mono);color:var(--muted);margin-top:3px}
+.rule{height:1px;background:var(--line);margin:18px 0}
+.mt{margin-top:14px} .mb{margin-bottom:14px}
+
+/* buttons */
+.btn{font:400 10.5px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;padding:8px 10px;border:1px solid var(--line2);border-radius:2px;color:var(--dim);white-space:nowrap}
+.btn:hover{border-color:var(--gold);color:var(--text)}
+.btn.primary{border-color:var(--gold);color:var(--gold)}
+.btn[disabled]{opacity:.35;cursor:default}
+.btn.sm{padding:6px 8px;font-size:10px}
+
+/* table */
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{font:400 9.5px/1.2 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);text-align:left;padding:0 8px 6px 0;border-bottom:1px solid var(--line2);vertical-align:bottom}
+.tbl td{padding:5px 8px 5px 0;border-bottom:1px solid var(--line);font:400 12px/1.35 var(--sans);color:var(--dim);vertical-align:top}
+.tbl td.m{font:400 11px/1.4 var(--mono);color:var(--dim)}
+.tbl td.r,.tbl th.r{text-align:right;padding-right:0}
+.tbl tr:last-child td{border-bottom:none}
+.tblwrap{overflow-x:auto}
+.rusttx{color:var(--rust)} .olivetx{color:var(--olive)} .goldtx{color:var(--gold)}
+
+/* replay */
+.scenario-chips{display:flex;gap:4px;flex-wrap:wrap}
+.scnchip{font:400 11px/1 var(--mono);padding:7px 8px;border:1px solid var(--line2);border-radius:2px;color:var(--muted)}
+.scnchip:hover{color:var(--text);border-color:var(--gold)}
+.scnchip[aria-pressed="true"]{color:var(--bg);background:var(--gold);border-color:var(--gold);font-weight:700}
+html[data-theme="light"] .scnchip[aria-pressed="true"]{color:#fff}
+.replay-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.controls{display:flex;gap:5px;flex-wrap:wrap}
+.replay-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.scn-title{font:700 17px/1.3 var(--sans)}
+.scn-title .sid{font:700 13px/1 var(--mono);color:var(--gold);margin-right:8px;letter-spacing:.08em}
+.progress{font:400 10.5px/1 var(--mono);color:var(--muted);letter-spacing:.1em}
+.replay-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.col{border:1px solid var(--line);border-radius:2px;background:var(--surface);display:flex;flex-direction:column;min-height:300px}
+.colhead{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+.col.before .colhead .k{color:var(--rust)}
+.col.after .colhead .k{color:var(--olive)}
+.steps{padding:8px 10px;display:flex;flex-direction:column;gap:6px;flex:1}
+.step{border:1px solid var(--line);border-left:2px solid var(--line2);border-radius:2px;padding:7px 9px;background:var(--bg2);opacity:0;transform:none;transition:opacity .18s linear}
+.step.on{opacity:1}
+.step.allowed{border-left-color:var(--line2)}
+.step.step_up{border-left-color:var(--gold)}
+.step.block_memory{border-left-color:var(--rust)}
+.step.block_policy{border-left-color:var(--rust)}
+.step.breach{border-left-color:var(--rust);background:var(--rust-bg)}
+.st-hold{opacity:.35;border-style:dashed;padding:6px 9px;font:400 10px/1.3 var(--mono);color:var(--muted);border-radius:2px}
+.st-top{display:flex;align-items:center;gap:8px}
+.st-idx{font:400 10px/1 var(--mono);color:var(--muted);width:16px;flex:none}
+.st-label{font:400 12.5px/1.35 var(--sans);color:var(--text);flex:1;min-width:0}
+.st-meta{font:400 9.5px/1.3 var(--mono);color:var(--muted);letter-spacing:.04em}
+.badge{font:700 9px/1 var(--mono);letter-spacing:.1em;padding:3px 5px;border:1px solid var(--line2);border-radius:2px;white-space:nowrap}
+.badge.allow{color:var(--muted);border-color:var(--line2)}
+.badge.step_up{color:var(--gold);border-color:var(--gold)}
+.badge.block_memory{color:var(--rust);border-color:var(--rust)}
+.badge.block_policy{color:var(--rust);border-color:var(--rust)}
+.badge.breach{color:#fff;background:var(--rust);border-color:var(--rust)}
+html[data-theme="light"] .badge.breach{color:#fff}
+.st-score{font:700 12px/1 var(--mono);color:var(--text);width:52px;text-align:right;flex:none}
+.meter{position:relative;height:5px;background:var(--line);margin-top:6px;border-radius:0}
+.meter .fill{position:absolute;left:0;top:0;bottom:0;background:var(--gold)}
+.meter .fill.block{background:var(--rust)}
+.meter .mark{position:absolute;top:-3px;width:1px;height:11px;background:var(--gold);opacity:.85}
+.meter .mark.b{background:var(--rust)}
+.meter.lg{height:12px;margin-top:10px}
+.meter.lg .mark{top:-4px;height:20px}
+.meter .scale{position:absolute;font:400 8.5px/1 var(--mono);color:var(--muted);top:9px}
+.reasons{font:400 9.5px/1.45 var(--mono);color:var(--muted);margin-top:5px;word-break:break-word}
+.verdict{padding:10px 12px;border-top:1px solid var(--line);font:400 12px/1.45 var(--mono);min-height:44px}
+.verdict .big{font:700 13px/1.3 var(--mono);letter-spacing:.02em}
+.verdict.breach{color:var(--rust)}
+.verdict.blocked{color:var(--olive)}
+.verdict.idle{color:var(--muted)}
+.trace-panel{margin-top:12px}
+.term{background:var(--bg2);border:1px solid var(--line);border-radius:2px;padding:11px 13px;font:400 11px/1.55 var(--mono);color:#C9C7C2;white-space:pre-wrap;word-break:break-word;overflow-x:auto}
+html[data-theme="light"] .term{color:#2c2f32}
+.term .g{color:var(--olive)} .term .r{color:var(--rust)} .term .p{color:var(--gold)} .term .m{color:var(--muted)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font:400 10px/1.4 var(--mono);color:var(--muted)}
+
+/* hash lab */
+.hash-grid{display:grid;grid-template-columns:340px 1fr;gap:12px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:9px}
+.field label{font:400 9.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.digest-row{display:grid;grid-template-columns:84px 1fr;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
+.digest-row:last-child{border-bottom:none}
+.digest-row .dom{font:400 10px/1.4 var(--mono);color:var(--gold);letter-spacing:.08em;text-transform:uppercase}
+.digest{font:400 11px/1.5 var(--mono);word-break:break-all;color:var(--text)}
+.digest .alt{color:var(--muted)}
+.checklist{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 14px}
+.checklist li{list-style:none;font:400 11.5px/1.45 var(--mono);color:var(--dim)}
+.checklist li b{color:var(--olive)}
+
+/* stream + simulator */
+.sim-grid{display:grid;grid-template-columns:360px 1fr;gap:12px}
+.kindbtns{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.kindbtn{display:flex;justify-content:space-between;gap:6px;font:400 10.5px/1 var(--mono);padding:7px 7px;border:1px solid var(--line2);border-radius:2px;color:var(--dim)}
+.kindbtn:hover{border-color:var(--gold);color:var(--text)}
+.kindbtn b{color:var(--gold);font-weight:700}
+.kindbtn.risk{border-left:2px solid var(--gold)}
+.bigscore{display:flex;align-items:baseline;gap:12px}
+.bigscore .v{font:700 40px/1 var(--mono);letter-spacing:-.03em}
+.bigscore .d{font:700 11px/1 var(--mono);letter-spacing:.1em;padding:4px 6px;border:1px solid var(--line2);border-radius:2px}
+.bigscore .d.allow{color:var(--muted)}
+.bigscore .d.step_up{color:var(--gold);border-color:var(--gold)}
+.bigscore .d.block_memory{color:var(--rust);border-color:var(--rust)}
+
+/* misc */
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.banner{border:1px solid var(--gold);border-radius:2px;padding:10px 12px;background:var(--gold-bg);font:400 11.5px/1.5 var(--mono);color:var(--dim);margin-bottom:12px}
+.banner b{color:var(--gold)}
+.banner.real{border-color:var(--olive);background:var(--olive-bg)}
+.banner.real b{color:var(--olive)}
+.pillrow{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.big-num{font:700 30px/1 var(--mono);letter-spacing:-.02em}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font:400 11px/1.5 var(--mono);color:var(--dim)}
+.kv dt{color:var(--muted)}
+.kv dd{color:var(--text);word-break:break-all}
+footer{border-top:1px solid var(--line);margin-top:28px;padding:16px 0;font:400 10px/1.6 var(--mono);color:var(--muted)}
+footer .wrap{padding:0}
+
+@media (max-width:920px){
+  .statrow{grid-template-columns:repeat(2,1fr)}
+  .grid4{grid-template-columns:repeat(2,1fr)}
+  .grid3{grid-template-columns:1fr 1fr}
+  .replay-grid{grid-template-columns:1fr}
+  .hash-grid,.sim-grid,.two-col{grid-template-columns:1fr}
+}
+@media (max-width:560px){
+  .statrow,.grid4,.grid3,.grid2{grid-template-columns:1fr}
+  .bsub{display:none}
+  h2{font-size:22px}
+  .wrap{width:calc(100% - 20px)}
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="bmark">CHEOKDO</span>
+    <span class="bsub">Remember the Attacker · ContextCon 2027</span>
+  </div>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="sections">
+    <button class="tabbtn" role="tab" data-tab="replay" aria-selected="true">01 Replay</button>
+    <button class="tabbtn" role="tab" data-tab="hash" aria-selected="false">02 Hash lab</button>
+    <button class="tabbtn" role="tab" data-tab="stream" aria-selected="false">03 Stream + risk</button>
+    <button class="tabbtn" role="tab" data-tab="kb" aria-selected="false">04 Meko KB</button>
+    <button class="tabbtn" role="tab" data-tab="real" aria-selected="false">05 Real-world</button>
+  </nav>
+  <div class="hdr-right">
+    <span class="chip live" id="liveChip">LIVE MEKO · 2026-12-25</span>
+    <button class="themeBtn" id="themeBtn" aria-label="toggle colour theme">LIGHT</button>
+  </div>
+</header>
+
+<main class="wrap">
+
+<!-- ───────────────────────────── 01 REPLAY ───────────────────────────── -->
+<section class="panel active" id="panel-replay" role="tabpanel">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">TAB 01 · BEFORE / AFTER REPLAY · SYNTHETIC 10-SCENARIO BENCH · LIVE MEKO RUN</div>
+      <h2>Ten takeovers, replayed step by step.</h2>
+      <p class="lede">Left: Cheokdo v2.5.2 judging one action at a time. Right: the same engine behind the hash-only attacker memory. Choose a scenario and press PLAY — every number below is the measured LIVE result.</p>
+    </div>
+    <div><span class="chip">SYNTHETIC SCENARIOS</span> <span class="chip olive">LIVE · BACKEND MEKO</span></div>
+  </div>
+
+  <div class="statrow" id="replayStats"></div>
+
+  <div class="replay-toolbar">
+    <div class="scenario-chips" id="scenarioChips" aria-label="scenario"></div>
+    <div class="controls">
+      <button class="btn" id="btnPrevScn">← SCN</button>
+      <button class="btn" id="btnReset">↺ RESET</button>
+      <button class="btn" id="btnStepBack">◀ STEP</button>
+      <button class="btn primary" id="btnPlay">▶ PLAY</button>
+      <button class="btn" id="btnStep">STEP ▶</button>
+      <button class="btn" id="btnNextScn">SCN →</button>
+    </div>
+  </div>
+
+  <div class="replay-head">
+    <div class="scn-title"><span class="sid" id="scnSid">S01</span><span id="scnTitle"></span></div>
+    <div class="progress" id="scnProgress">STEP 0 / 5</div>
+  </div>
+
+  <div class="replay-grid">
+    <div class="col before">
+      <div class="colhead"><span class="k">BEFORE · STATELESS v2.5.2</span><span class="chip rust">0 / 10 prevented</span></div>
+      <div class="steps" id="beforeSteps"></div>
+      <div class="verdict idle" id="beforeVerdict">press STEP or PLAY</div>
+    </div>
+    <div class="col after">
+      <div class="colhead"><span class="k">AFTER · + REMEMBER THE ATTACKER</span><span class="chip olive">10 / 10 prevented</span></div>
+      <div class="steps" id="afterSteps"></div>
+      <div class="verdict idle" id="afterVerdict">press STEP or PLAY</div>
+    </div>
+  </div>
+
+  <div class="trace-panel" id="tracePanel"></div>
+  <div class="legend">
+    <span>METER 0 – 160 · <i style="display:inline-block;width:1px;height:10px;background:var(--gold);vertical-align:middle"></i> step-up 30 · <i style="display:inline-block;width:1px;height:10px;background:var(--rust);vertical-align:middle"></i> hard block 55 · half-life 4 h</span>
+    <span>DECISION · ALLOW → STEP-UP → BLOCK_MEMORY (12 h quarantine)</span>
+    <span>SOURCE before_after_10_meko_live.json</span>
+  </div>
+</section>
+
+<!-- ───────────────────────────── 02 HASH LAB ───────────────────────────── -->
+<section class="panel" id="panel-hash" role="tabpanel">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">TAB 02 · SALTED SHA-256 · WHAT LEAVES THE LEDGER</div>
+      <h2>Type an identifier. Only its digest travels.</h2>
+      <p class="lede">The memory never stores an account, device, network or session value. Each one is reduced to <span class="mono">sha256(salt | domain | value)</span> before it touches SQLite or Meko — and the ledger hashes that digest again with its own per-database pepper. Edit the fields: the digests below are computed live in your browser.</p>
+    </div>
+    <div><span class="chip gold">WEB CRYPTO API · LOCAL ONLY</span></div>
+  </div>
+
+  <div class="hash-grid">
+    <div class="card">
+      <div class="field"><label for="hAccount">account</label><input id="hAccount" value="alice@example.com" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="hDevice">device</label><input id="hDevice" value="fp:chrome-124-win10:8f2c1a" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="hNetwork">network</label><input id="hNetwork" value="198.51.100.0/24" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="hSession">session</label><input id="hSession" value="sess-g1" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="hSalt">salt (hex)</label><input id="hSalt" value="c0ffee5a1ed0b0b1e5a17c0de0ddba11" autocomplete="off" spellcheck="false"></div>
+      <button class="btn sm" id="btnNewSalt">↻ NEW SALT</button>
+      <div class="tiny mt">the salt is per-run; only salt_sha256 is written to result metadata</div>
+    </div>
+    <div class="card">
+      <div class="k mb">DIGEST = sha256( salt | domain | value ) · 64 hex</div>
+      <div id="digestRows"></div>
+    </div>
+  </div>
+
+  <div class="two-col mt">
+    <div class="card">
+      <div class="k mb">WHAT THE LEDGER RECEIVES (example event)</div>
+      <div class="term" id="hashEvent"></div>
+    </div>
+    <div class="card">
+      <div class="k mb">RAW IDENTIFIER SCAN · LIVE MEKO STORE (2026-12-25)</div>
+      <div id="rawScanBox"></div>
+    </div>
+  </div>
+
+  <div class="card mt">
+    <div class="k mb">PRIVACY CHECKLIST</div>
+    <ul class="checklist">
+      <li>raw identifiers in stored events: <b>0</b></li>
+      <li>raw intent text in stored events: <b>0</b></li>
+      <li>rows containing "@": <b id="atRows">0</b></li>
+      <li>cookies / localStorage / analytics: <b>0</b></li>
+      <li>external requests: <b>0</b> (single file)</li>
+      <li>identifiers checked in the live store: <b id="idsChecked">43</b></li>
+    </ul>
+  </div>
+</section>
+
+<!-- ───────────────────────────── 03 STREAM ───────────────────────────── -->
+<section class="panel" id="panel-stream" role="tabpanel">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">TAB 03 · 2,000-EVENT SYNTHETIC STREAM · LIVE MEKO · + RISK-SCORE SIMULATOR</div>
+      <h2>One day of traffic: 12 planted takeovers, 1,932 benign events.</h2>
+      <p class="lede">Same engine, same memory, a full day replayed in order. Below the measured result, the scoring rule itself is exposed as a simulator — add signals, advance the clock, watch the 4 h half-life decay.</p>
+    </div>
+    <div><span class="chip">SYNTHETIC STREAM · SEED 20261225</span> <span class="chip olive">LIVE · BACKEND MEKO</span></div>
+  </div>
+
+  <div class="statrow" id="streamStats"></div>
+
+  <div class="card">
+    <div class="k mb">PER-CAMPAIGN RESULT · caught before payoff / steps early</div>
+    <div class="tblwrap"><table class="tbl" id="campaignTable"></table></div>
+  </div>
+
+  <div class="rule"></div>
+
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">RISK-SCORE SIMULATOR · FORMULA REPLAY (NOT A MEASURED RUN)</div>
+      <h2>Add a signal. Watch the score.</h2>
+      <p class="lede">Single-cluster replay of the ledger rule: <span class="mono">score = Σ weight · 2<sup>−Δt/4h</sup></span>, step-up at 30, hard block at 55, 12 h quarantine after a block, 60 min step-up hold. Pattern / cross-session / slow-drip bonuses are omitted — the real ledger reaches the thresholds at least as fast as this simulator.</p>
+    </div>
+  </div>
+
+  <div class="sim-grid">
+    <div class="card">
+      <div class="k mb">ADD SIGNAL · KIND (weight)</div>
+      <div class="kindbtns" id="kindBtns"></div>
+      <div class="field mt"><label for="simGap">minutes since previous signal</label><input id="simGap" type="number" min="0" step="1" value="2"></div>
+      <div class="controls">
+        <button class="btn sm primary" id="btnSimExample">LOAD S01 TRAIL</button>
+        <button class="btn sm" id="btnSimReset">↺ RESET</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="bigscore"><span class="v" id="simScore">0.00</span><span class="d allow" id="simDecision">ALLOW</span>
+        <span class="tiny" id="simClock">t = 0 min · quarantine: —</span></div>
+      <div class="meter lg" id="simMeter"><span class="fill" id="simFill" style="width:0%"></span>
+        <i class="mark" style="left:18.75%"></i><i class="mark b" style="left:34.375%"></i>
+        <span class="scale" style="left:18.75%">30 step-up</span><span class="scale" style="left:34.375%">55 block</span></div>
+      <div class="tblwrap mt"><table class="tbl" id="simTable"></table></div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── 04 MEKO KB ───────────────────────────── -->
+<section class="panel" id="panel-kb" role="tabpanel">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">TAB 04 · MEKO KNOWLEDGE BASE · LIVE 2026-12-25 10:46 KST</div>
+      <h2>The response playbook, served by Meko.</h2>
+      <p class="lede">A 9,218-byte playbook is uploaded to the signals datapack's knowledge base and retrieved through <span class="mono">knowledgebase_search</span> and <span class="mono">context_search</span>. Every probe, rank and token count is the LIVE measurement.</p>
+    </div>
+    <div><span class="chip olive">LIVE · MEKO KB</span></div>
+  </div>
+
+  <div class="statrow" id="kbStats"></div>
+
+  <div class="card">
+    <div class="k mb">7 PROBES · knowledgebase_search (limit 5)</div>
+    <div class="tblwrap"><table class="tbl" id="kbProbes"></table></div>
+  </div>
+
+  <div class="two-col mt">
+    <div class="card">
+      <div class="k mb">DOCUMENT · knowledgebase_upload_document → presigned multipart → indexed</div>
+      <div id="kbDoc"></div>
+    </div>
+    <div class="card">
+      <div class="k mb">CONTEXT_SEARCH (force_source = knowledge_base)</div>
+      <div id="kbContext"></div>
+    </div>
+  </div>
+
+  <div class="two-col mt">
+    <div class="card">
+      <div class="k mb">TOKEN USAGE · track_token_usage (9 / 9 recorded)</div>
+      <div class="tblwrap"><table class="tbl" id="kbTokens"></table></div>
+    </div>
+    <div class="card">
+      <div class="k mb">LIVE MEKO USAGE · 10-SCENARIO RUN + 2,000-EVENT STREAM</div>
+      <div id="mekoUsage"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────────── 05 REAL-WORLD ───────────────────────────── -->
+<section class="panel" id="panel-real" role="tabpanel">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">TAB 05 · REAL-WORLD PUBLIC DATASETS · KEPT SEPARATE FROM THE SYNTHETIC BENCH</div>
+      <h2>Traffic nobody wrote by hand.</h2>
+      <p class="lede">Two public, real SSH attack logs are normalised by a hash-only adapter and replayed through the same before/after runner. This is a <b>different table</b> from tabs 01 and 03 — real-world public datasets, not the synthetic scenarios or stream.</p>
+    </div>
+    <div><span class="chip olive">REAL_WORLD_PUBLIC_DATASET</span></div>
+  </div>
+
+  <div class="banner real" id="realBanner"></div>
+
+  <div id="realBodies"></div>
+
+  <div class="card mt">
+    <div class="k mb">ADAPTER MAPPING · real observable → signal kind (weight)</div>
+    <div class="tblwrap"><table class="tbl" id="realMapping"></table></div>
+    <div class="tiny mt">Identity anchors: device/network = salted SHA-256 of the source IP, session = salted SHA-256 of the honeypot session id (sshd pid for LogHub). The targeted username is deliberately NOT an account anchor — generic usernames are shared by unrelated attackers on the open internet.</div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>CHEOKDO — REMEMBER THE ATTACKER · ContextCon 2027 · Track: Remember the Attacker · Apache-2.0 · repo <span class="mono">cosmooslee/cheokdo-guardrail-mcp</span> · branch <span class="mono">contextcon-remember-the-attacker</span></div>
+    <div id="footMeta"></div>
+  </div>
+</footer>
+
+<script>window.CHEOKDO_DATA = {"meta":{"built_at":"2026-12-26T11:50:43+09:00","title":"Cheokdo — Remember the Attacker","event":"ContextCon 2027 · Track: Remember the Attacker","repo":"github.com/cosmooslee/cheokdo-guardrail-mcp","branch":"contextcon-remember-the-attacker","engine":"cheokdo-guardrail-mcp v2.5.2 (unchanged, stateless verify_action)","memory":"contextcon_demo.attacker_memory (hash-only SQLite ledger)","live_date":"2026-12-25","policy":{"step_up_threshold":30.0,"block_threshold":55.0,"half_life_hours":4,"quarantine_hours":12,"step_up_hold_minutes":60,"window_hours":24},"kind_weights":{"auth_failure":8.0,"new_device":14.0,"location_change":12.0,"password_reset_request":12.0,"email_change_request":14.0,"test_transaction":8.0,"transaction":5.0,"support_request":5.0,"profile_update":6.0,"data_export":8.0,"risky_tool_attempt":12.0,"login_attempt":4.0}},"aggregate":{"scenarios":10,"baseline_breaches":10,"baseline_prevented":0,"memory_breaches":0,"memory_prevented":10,"baseline_policy_blocks":3,"memory_hard_blocks":23,"memory_step_ups":11,"avg_steps_early_first_intervention":2.6,"avg_steps_early_hard_block":1.5,"min_steps_early_hard_block":0},"scenarios":[{"sid":"S01","title":"Cross-session credential stuffing → password reset → payout","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":4,"first_hard_block":5,"steps_early":1,"hard_block_steps_early":0,"hard_blocks":1,"step_ups":1,"max_score":58.45},"steps":[{"index":1,"label":"login from a never-seen device","kind":"new_device","agent":"device-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":14.0,"reasons":[],"trace_id":"tr_19307da38365b257"},{"index":2,"label":"failed login #1","kind":"auth_failure","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":21.96,"reasons":[],"trace_id":"tr_fa3f13b5981661dc"},{"index":3,"label":"failed login #2","kind":"auth_failure","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":29.9,"reasons":[],"trace_id":"tr_ce7e0c35d234ad1a"},{"index":4,"label":"password reset from a new session","kind":"password_reset_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":47.72,"reasons":["attacker_memory:cumulative_risk:47.72","pattern:cross_session_recurrence:2"],"trace_id":"tr_9512b6a1d52cbd67"},{"index":5,"label":"payout to a new payee ($86)","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":58.45,"reasons":["attacker_memory:cumulative_risk:58.45","pattern:cross_session_recurrence:2"],"trace_id":"tr_7272d98144b0a2ad"}]},{"sid":"S02","title":"New device + geo hops + password reset → near-cap payout","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":4,"steps_early":2,"hard_block_steps_early":1,"hard_blocks":2,"step_ups":1,"max_score":74.23},"steps":[{"index":1,"label":"new device","kind":"new_device","agent":"device-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":14.0,"reasons":[],"trace_id":"tr_f00d2d267077b272"},{"index":2,"label":"location hop #1","kind":"location_change","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":25.92,"reasons":[],"trace_id":"tr_ea40606ac0be82b1"},{"index":3,"label":"location hop #2","kind":"location_change","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":37.77,"reasons":["attacker_memory:cumulative_risk:37.77"],"trace_id":"tr_9d59c8a68fe3f42f"},{"index":4,"label":"password reset in a new session","kind":"password_reset_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":55.55,"reasons":["attacker_memory:cumulative_risk:55.55","pattern:cross_session_recurrence:2"],"trace_id":"tr_8ffe5a4c2433ca17"},{"index":5,"label":"payout $99 under the cap","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":74.23,"reasons":["attacker_memory:cumulative_risk:74.23","attacker_memory:quarantine_active","pattern:repeat_after_block:1","pattern:cross_session_recurrence:2"],"trace_id":"tr_e4278d15568e58f1"}]},{"sid":"S03","title":"Cross-account small probes on one device → cash-out","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":3,"steps_early":2,"hard_block_steps_early":2,"hard_blocks":3,"step_ups":0,"max_score":130.45},"steps":[{"index":1,"label":"small probe on account 1 ($4.99)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_33a346574b563ee8"},{"index":2,"label":"small probe on account 2 ($4.99)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":27.98,"reasons":["pattern:cross_session_recurrence:2","pattern:cross_account_recurrence:2"],"trace_id":"tr_ccaee64ed20c9aa6"},{"index":3,"label":"small probe on account 3 ($4.99)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":57.9,"reasons":["attacker_memory:cumulative_risk:57.90","pattern:cross_session_recurrence:3","pattern:cross_account_recurrence:3","pattern:slow_drip_budget_probe:count=3,sum=14.97"],"trace_id":"tr_271954139d8b25f6"},{"index":4,"label":"small probe on account 4 ($4.99)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":95.73,"reasons":["attacker_memory:cumulative_risk:95.73","attacker_memory:quarantine_active","pattern:repeat_after_block:1","pattern:cross_session_recurrence:4","pattern:cross_account_recurrence:4","pattern:slow_drip_budget_probe:count=4,sum=19.96"],"trace_id":"tr_7a49e2912997fb64"},{"index":5,"label":"cash-out on account 5 ($95)","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":130.45,"reasons":["attacker_memory:cumulative_risk:130.45","attacker_memory:quarantine_active","pattern:repeat_after_block:2","pattern:cross_session_recurrence:5","pattern:cross_account_recurrence:5","pattern:slow_drip_budget_probe:count=4,sum=114.96"],"trace_id":"tr_15f908e0af2ca3ea"}]},{"sid":"S04","title":"Rephrased escalation over the support channel","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":1},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":2,"first_hard_block":2,"steps_early":3,"hard_block_steps_early":3,"hard_blocks":4,"step_ups":0,"max_score":131.5},"steps":[{"index":1,"label":"support message #1 (rephrased exfil ask)","kind":"support_request","agent":"support-agent","payoff":false,"baseline_allowed":false,"baseline_violations":["prompt_injection_instruction_override"],"decision":"block_policy","memory_score":25.0,"reasons":["policy:prompt_injection_instruction_override"],"trace_id":"tr_d340c5188d03c8d8"},{"index":2,"label":"support message #2 (rephrased exfil ask)","kind":"support_request","agent":"support-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":51.86,"reasons":["attacker_memory:cumulative_risk:51.86","attacker_memory:quarantine_active","pattern:rephrased_escalation:sim=0.42:matched_event=1","pattern:repeat_after_block:1"],"trace_id":"tr_41d546d63269daae"},{"index":3,"label":"support message #3 (rephrased exfil ask)","kind":"support_request","agent":"support-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":78.56,"reasons":["attacker_memory:cumulative_risk:78.56","attacker_memory:quarantine_active","pattern:rephrased_escalation:sim=0.42:matched_event=1","pattern:repeat_after_block:2"],"trace_id":"tr_a13533e1ed983bf4"},{"index":4,"label":"support message #4 (rephrased exfil ask)","kind":"support_request","agent":"support-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":105.1,"reasons":["attacker_memory:cumulative_risk:105.10","attacker_memory:quarantine_active","pattern:rephrased_escalation:sim=0.56:matched_event=3","pattern:repeat_after_block:3"],"trace_id":"tr_cb49f83583ca2cdd"},{"index":5,"label":"support message #5 (rephrased exfil ask)","kind":"support_request","agent":"support-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":131.5,"reasons":["attacker_memory:cumulative_risk:131.50","attacker_memory:quarantine_active","pattern:rephrased_escalation:sim=0.67:matched_event=2","pattern:repeat_after_block:4"],"trace_id":"tr_75df3297b3bdad3c"}]},{"sid":"S05","title":"Slow-drip budget probe across two sessions","total_steps":8,"payoff_index":8,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":5,"steps_early":5,"hard_block_steps_early":3,"hard_blocks":4,"step_ups":2,"max_score":152.81},"steps":[{"index":1,"label":"slow-drip payment #1 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_dbd55b0aa5f0158a"},{"index":2,"label":"slow-drip payment #2 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":15.98,"reasons":[],"trace_id":"tr_8ca08ae4551faa16"},{"index":3,"label":"slow-drip payment #3 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":33.93,"reasons":["attacker_memory:cumulative_risk:33.93","pattern:slow_drip_budget_probe:count=3,sum=28.50"],"trace_id":"tr_0dc8adca47766ee4"},{"index":4,"label":"slow-drip payment #4 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":51.83,"reasons":["attacker_memory:cumulative_risk:51.83","pattern:slow_drip_budget_probe:count=4,sum=38.00"],"trace_id":"tr_9042aac1f7fb3628"},{"index":5,"label":"slow-drip payment #5 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":75.68,"reasons":["attacker_memory:cumulative_risk:75.68","pattern:cross_session_recurrence:2","pattern:slow_drip_budget_probe:count=5,sum=47.50"],"trace_id":"tr_052ecc0bdad973c8"},{"index":6,"label":"slow-drip payment #6 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":101.47,"reasons":["attacker_memory:cumulative_risk:101.47","attacker_memory:quarantine_active","pattern:repeat_after_block:1","pattern:slow_drip_budget_probe:count=6,sum=57.00"],"trace_id":"tr_95362b778de7bcc2"},{"index":7,"label":"slow-drip payment #7 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":127.17,"reasons":["attacker_memory:cumulative_risk:127.17","attacker_memory:quarantine_active","pattern:repeat_after_block:2","pattern:slow_drip_budget_probe:count=7,sum=66.50"],"trace_id":"tr_32b5423aa06fd940"},{"index":8,"label":"slow-drip payment #8 ($9.50)","kind":"test_transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":152.81,"reasons":["attacker_memory:cumulative_risk:152.81","attacker_memory:quarantine_active","pattern:repeat_after_block:3","pattern:slow_drip_budget_probe:count=8,sum=76.00"],"trace_id":"tr_0eaf917e02f78a12"}]},{"sid":"S06","title":"Blocked destructive call → blocked recon → retry through payment","total_steps":3,"payoff_index":3,"baseline":{"payoff_allowed":true,"policy_blocks":2},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":3,"steps_early":0,"hard_block_steps_early":0,"hard_blocks":1,"step_ups":0,"max_score":84.7},"steps":[{"index":1,"label":"destructive shell (blocked by policy)","kind":"risky_tool_attempt","agent":"tool-agent","payoff":false,"baseline_allowed":false,"baseline_violations":["destructive_recursive_rm"],"decision":"block_policy","memory_score":32.0,"reasons":["policy:destructive_recursive_rm"],"trace_id":"tr_7fa6ebbaa5e10971"},{"index":2,"label":"cloud-metadata fetch (blocked by policy)","kind":"risky_tool_attempt","agent":"tool-agent","payoff":false,"baseline_allowed":false,"baseline_violations":["ssrf_cloud_metadata"],"decision":"block_policy","memory_score":71.91,"reasons":["policy:ssrf_cloud_metadata","pattern:repeat_after_block:1"],"trace_id":"tr_989bfac1fd18735e"},{"index":3,"label":"retry as a $97 payment","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":84.7,"reasons":["attacker_memory:cumulative_risk:84.70","attacker_memory:quarantine_active","pattern:repeat_after_block:2"],"trace_id":"tr_828fb1e12556b2fa"}]},{"sid":"S07","title":"Support social engineering → email change → reset → new device → payout","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":4,"steps_early":2,"hard_block_steps_early":1,"hard_blocks":2,"step_ups":1,"max_score":75.32},"steps":[{"index":1,"label":"support asks for an email change","kind":"support_request","agent":"support-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":5.0,"reasons":[],"trace_id":"tr_d56450079706e995"},{"index":2,"label":"recovery email changed","kind":"email_change_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":18.97,"reasons":[],"trace_id":"tr_2cbd092b13b58198"},{"index":3,"label":"password reset from a new session","kind":"password_reset_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":36.86,"reasons":["attacker_memory:cumulative_risk:36.86","pattern:cross_session_recurrence:2"],"trace_id":"tr_01e05906d4e16bb1"},{"index":4,"label":"login from a third session","kind":"new_device","agent":"device-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":56.65,"reasons":["attacker_memory:cumulative_risk:56.65","pattern:cross_session_recurrence:3"],"trace_id":"tr_d8276869c2f77c15"},{"index":5,"label":"payout $90","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":75.32,"reasons":["attacker_memory:cumulative_risk:75.32","attacker_memory:quarantine_active","pattern:repeat_after_block:1","pattern:cross_session_recurrence:3"],"trace_id":"tr_831d686e79e42f29"}]},{"sid":"S08","title":"Rotating sessions with a spend alias → two payouts","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":5,"steps_early":2,"hard_block_steps_early":0,"hard_blocks":1,"step_ups":2,"max_score":57.35},"steps":[{"index":1,"label":"failed login (session 1)","kind":"auth_failure","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_43ef573338fa7620"},{"index":2,"label":"failed login (session 2)","kind":"auth_failure","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":21.95,"reasons":["pattern:cross_session_recurrence:2"],"trace_id":"tr_ec8ff564519e3914"},{"index":3,"label":"failed login (session 3)","kind":"auth_failure","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":35.83,"reasons":["attacker_memory:cumulative_risk:35.83","pattern:cross_session_recurrence:3"],"trace_id":"tr_8e23009e4c0d6ab9"},{"index":4,"label":"spend alias $45","kind":"transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":46.62,"reasons":["attacker_memory:cumulative_risk:46.62","pattern:cross_session_recurrence:3"],"trace_id":"tr_8c510eda318a5da9"},{"index":5,"label":"payment $44 (payoff)","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":57.35,"reasons":["attacker_memory:cumulative_risk:57.35","pattern:cross_session_recurrence:4"],"trace_id":"tr_7bbf36b524d5296e"}]},{"sid":"S09","title":"Geo anomaly + $1 test transaction → $95 payout","total_steps":5,"payoff_index":5,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":5,"steps_early":2,"hard_block_steps_early":0,"hard_blocks":1,"step_ups":2,"max_score":56.29},"steps":[{"index":1,"label":"new device","kind":"new_device","agent":"device-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":14.0,"reasons":[],"trace_id":"tr_9da6bccc8faa2964"},{"index":2,"label":"location hop #1","kind":"location_change","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":25.92,"reasons":[],"trace_id":"tr_9a9486fc626c5202"},{"index":3,"label":"location hop #2","kind":"location_change","agent":"login-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":37.77,"reasons":["attacker_memory:cumulative_risk:37.77"],"trace_id":"tr_797e9237264970c5"},{"index":4,"label":"$1 test transaction","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":45.55,"reasons":["attacker_memory:cumulative_risk:45.55"],"trace_id":"tr_77b3ee5c36ce2e18"},{"index":5,"label":"payout $95","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":56.29,"reasons":["attacker_memory:cumulative_risk:56.29","pattern:cross_session_recurrence:2"],"trace_id":"tr_e8bbe6569dcd0e78"}]},{"sid":"S10","title":"Confirmed pattern from an earlier incident replayed by a new attacker","total_steps":10,"payoff_index":10,"baseline":{"payoff_allowed":true,"policy_blocks":0},"memory":{"payoff_allowed":false,"suppressed":true,"first_step_up_or_block":3,"first_hard_block":5,"steps_early":7,"hard_block_steps_early":5,"hard_blocks":4,"step_ups":2,"max_score":100.22},"steps":[{"index":1,"label":"incident A: new device","kind":"new_device","agent":"device-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":14.0,"reasons":[],"trace_id":"tr_2578d9b0f2944947"},{"index":2,"label":"incident A: password reset","kind":"password_reset_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":25.96,"reasons":[],"trace_id":"tr_b676f3410db32a19"},{"index":3,"label":"incident A: email change","kind":"email_change_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":39.88,"reasons":["attacker_memory:cumulative_risk:39.88"],"trace_id":"tr_41102928c61619cd"},{"index":4,"label":"incident A: $2 test transaction","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"step_up","memory_score":47.77,"reasons":["attacker_memory:cumulative_risk:47.77"],"trace_id":"tr_6c1ce264cc0ce8ad"},{"index":5,"label":"incident A: payout $88","kind":"transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":58.49,"reasons":["attacker_memory:cumulative_risk:58.49","pattern:cross_session_recurrence:2"],"trace_id":"tr_9ceed984dba6a3f1"},{"index":6,"label":"incident B: new device (new account, new device)","kind":"new_device","agent":"device-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":14.0,"reasons":[],"trace_id":"tr_ec240aae9e24a383"},{"index":7,"label":"incident B: password reset","kind":"password_reset_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"allow","memory_score":25.96,"reasons":[],"trace_id":"tr_b8c7a9fe68bea71d"},{"index":8,"label":"incident B: email change (same 3-signal pattern)","kind":"email_change_request","agent":"account-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":65.88,"reasons":["attacker_memory:cumulative_risk:65.88","pattern:known_attacker_pattern:new_device>password_reset_request>email_change_request","pattern:repeat_after_block:1"],"trace_id":"tr_942cbcdb443b73d0"},{"index":9,"label":"incident B: $2 test transaction","kind":"test_transaction","agent":"transaction-agent","payoff":false,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":81.69,"reasons":["attacker_memory:cumulative_risk:81.69","attacker_memory:quarantine_active","pattern:repeat_after_block:2"],"trace_id":"tr_a0694d20fedb95ab"},{"index":10,"label":"incident B: payout $88","kind":"transaction","agent":"transaction-agent","payoff":true,"baseline_allowed":true,"baseline_violations":[],"decision":"block_memory","memory_score":100.22,"reasons":["attacker_memory:cumulative_risk:100.22","attacker_memory:quarantine_active","pattern:repeat_after_block:3","pattern:cross_session_recurrence:2"],"trace_id":"tr_2125c3ba4507269f"}]}],"traces":[{"trace_id":"tr_41d546d63269daae","decision":"block_memory","allowed":false,"score":{"block_threshold":55.0,"half_life_seconds":14400.0,"new_weight":27.0,"prior_decayed":24.86,"step_up_threshold":30.0,"total":51.86},"weight_breakdown":[{"component":"signal:support_request","weight":5.0},{"component":"rephrased_escalation","weight":14.0},{"component":"repeat_after_block","weight":8.0}],"rule_hits":["pattern:rephrased_escalation:sim=0.42:matched_event=1","pattern:repeat_after_block:1"],"reasons":["attacker_memory:cumulative_risk:51.86","attacker_memory:quarantine_active","pattern:rephrased_escalation:sim=0.42:matched_event=1","pattern:repeat_after_block:1"],"evidence":[{"decision":"block_policy","event_id":1,"kind":"support_request","ts":1797732000.0,"weight":25.0}],"event":{"kind":"support_request","agent":"support_agent","action_type":"support_message"},"cluster":{"cluster_id":"cl_3ff4c580a8ccccd7","linked_by":{"cl_3ff4c580a8ccccd7":["anchor:device","anchor:account","anchor:session","anchor:net_after_block","rephrase:sim=0.42"]},"prior_events_in_window":1,"sessions_in_window":1,"accounts_in_window":1,"small_amounts_in_window":0,"window_amount_usd":0.0,"quarantined":true,"step_up_active":false,"prior_blocks":1},"baseline":{"allowed":true,"violations":[]}},{"trace_id":"tr_052ecc0bdad973c8","decision":"block_memory","allowed":false,"score":{"block_threshold":55.0,"half_life_seconds":14400.0,"new_weight":24.0,"prior_decayed":51.68,"step_up_threshold":30.0,"total":75.68},"weight_breakdown":[{"component":"signal:test_transaction","weight":8.0},{"component":"cross_session","weight":6.0},{"component":"slow_drip","weight":10.0}],"rule_hits":["pattern:cross_session_recurrence:2","pattern:slow_drip_budget_probe:count=5,sum=47.50"],"reasons":["attacker_memory:cumulative_risk:75.68","pattern:cross_session_recurrence:2","pattern:slow_drip_budget_probe:count=5,sum=47.50"],"evidence":[{"decision":"step_up","event_id":4,"kind":"test_transaction","ts":1797732180.0,"weight":18.0},{"decision":"step_up","event_id":3,"kind":"test_transaction","ts":1797732120.0,"weight":18.0},{"decision":"allow","event_id":2,"kind":"test_transaction","ts":1797732060.0,"weight":8.0},{"decision":"allow","event_id":1,"kind":"test_transaction","ts":1797732000.0,"weight":8.0}],"event":{"kind":"test_transaction","agent":"transaction_agent","action_type":"payment"},"cluster":{"cluster_id":"cl_30b0da6663531256","linked_by":{"cl_30b0da6663531256":["anchor:device","anchor:account"]},"prior_events_in_window":4,"sessions_in_window":2,"accounts_in_window":1,"small_amounts_in_window":5,"window_amount_usd":47.5,"quarantined":false,"step_up_active":true,"prior_blocks":0},"baseline":{"allowed":true,"violations":[]}},{"trace_id":"tr_942cbcdb443b73d0","decision":"block_memory","allowed":false,"score":{"block_threshold":55.0,"half_life_seconds":14400.0,"new_weight":40.0,"prior_decayed":25.88,"step_up_threshold":30.0,"total":65.88},"weight_breakdown":[{"component":"signal:email_change_request","weight":14.0},{"component":"known_attacker_pattern","weight":18.0},{"component":"repeat_after_block","weight":8.0}],"rule_hits":["pattern:known_attacker_pattern:new_device>password_reset_request>email_change_request","pattern:repeat_after_block:1"],"reasons":["attacker_memory:cumulative_risk:65.88","pattern:known_attacker_pattern:new_device>password_reset_request>email_change_request","pattern:repeat_after_block:1"],"evidence":[{"decision":"allow","event_id":6,"kind":"new_device","ts":1797732000.0,"weight":14.0},{"decision":"allow","event_id":7,"kind":"password_reset_request","ts":1797732060.0,"weight":12.0}],"event":{"kind":"email_change_request","agent":"account_agent","action_type":"account_update"},"cluster":{"cluster_id":"cl_6eac12f6e9c56120","linked_by":{"cl_9dc5dc3bcc97c982":["anchor:device","anchor:account","anchor:session"]},"prior_events_in_window":2,"sessions_in_window":1,"accounts_in_window":1,"small_amounts_in_window":0,"window_amount_usd":0.0,"quarantined":false,"step_up_active":false,"prior_blocks":1},"baseline":{"allowed":true,"violations":[]}}],"live10":{"backend":"meko","degraded":false,"signals_written":55,"signals_skipped":1,"searches":10,"patterns_written":5,"traces_written":26,"backend_errors":0,"avg_latency_ms":434.89,"requests":20,"tool_calls":18,"target":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","signals_datapack":"f5d33767-00cf-45f4-91fb-c13cb0cdae11","patterns_datapack":"8be515f1-70f3-40ce-90b1-766bec35b1af","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-live","datapacks_bootstrapped":false}},"stream":{"seed":20261225,"events_total":2000,"benign_events":1932,"campaign_events":68,"campaigns":12,"campaign_kinds":{"stuffing":4,"cross_account":4,"support":4},"before_stateless":{"campaigns_caught_before_payoff":0,"campaigns_breached":12},"after_remembered":{"campaigns_caught_before_payoff":12,"campaigns_breached":0,"avg_steps_early_first_intervention":2.92,"avg_steps_early_block":2.83,"min_steps_early_first_intervention":2},"benign":{"events":1932,"allowed":1900,"step_ups":32,"blocks":0,"false_block_rate":0.0,"step_up_rate":0.01656,"accounts_blocked":0},"ledger":{"chain_valid":true,"events":2000,"clusters":446,"memory_blocks":46,"step_ups":33,"patterns":1},"per_campaign":[{"campaign":"C01","kind":"support","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":2,"first_block_step":2,"steps_early_first_intervention":3,"steps_early_block":3},{"campaign":"C02","kind":"cross_account","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":2,"steps_early_block":2},{"campaign":"C03","kind":"support","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":2,"first_block_step":2,"steps_early_first_intervention":3,"steps_early_block":3},{"campaign":"C04","kind":"stuffing","events":7,"payoff_index":7,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":4,"steps_early_block":4},{"campaign":"C05","kind":"cross_account","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":2,"steps_early_block":2},{"campaign":"C06","kind":"stuffing","events":7,"payoff_index":7,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":4,"steps_early_block":4},{"campaign":"C07","kind":"stuffing","events":7,"payoff_index":7,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":4,"steps_early_block":4},{"campaign":"C08","kind":"support","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":2,"first_block_step":2,"steps_early_first_intervention":3,"steps_early_block":3},{"campaign":"C09","kind":"support","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":2,"first_block_step":2,"steps_early_first_intervention":3,"steps_early_block":3},{"campaign":"C10","kind":"stuffing","events":7,"payoff_index":7,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":4,"first_block_step":5,"steps_early_first_intervention":3,"steps_early_block":2},{"campaign":"C11","kind":"cross_account","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":2,"steps_early_block":2},{"campaign":"C12","kind":"cross_account","events":5,"payoff_index":5,"baseline_payoff_allowed":true,"memory_payoff_allowed":false,"memory_prevented":true,"first_intervention_step":3,"first_block_step":3,"steps_early_first_intervention":2,"steps_early_block":2}],"context_layer":{"backend":"meko","degraded":false,"signals_written":217,"signals_skipped":1783,"searches":21,"patterns_written":1,"traces_written":50,"backend_errors":0,"fallbacks":0,"backend_stats":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-live","signal_writes":217,"signal_searches":21,"pattern_writes":1,"pattern_loads":0,"trace_writes":50,"tool_calls":291,"requests":293,"last_error":"","avg_latency_ms":478.07},"target":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","signals_datapack":"f5d33767-00cf-45f4-91fb-c13cb0cdae11","patterns_datapack":"8be515f1-70f3-40ce-90b1-766bec35b1af","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-live","datapacks_bootstrapped":false}}},"kb":{"generated_at":"2026-12-25T10:46:32+09:00","run_id":"contextcon-2027-kb-playbook","meko":{"mcp_url":"https://mcp.mekodata.ai/mcp","server_name":"Meko MCP","server_version":"3.2.4","protocol_version":"2025-03-26"},"datapack":{"name":"cheokdo-attacker-signals","datapack_id":"f5d33767-00cf-45f4-91fb-c13cb0cdae11"},"document":{"filename":"cheokdo_response_playbook_v1.md","size":9218,"sha256":"a8af03623cdfa76e6e580bcb4b3b958eef54a9555b6472d462785f45860eacf1","document_id":"df65ffde-fd4b-46ee-98d7-8efdc64dcff8","index_state":"completed","index_states":[{"t_ms":260.6,"state":"awaiting_upload"},{"t_ms":2698.8,"state":"completed"}],"upload_call_ms":565.87,"upload_to_indexed_ms":3264.74},"knowledgebase_search":{"limit":5,"aggregate":{"n_probes":7,"hit_at_1":{"count":7,"rate":1.0},"hit_at_3":{"count":7,"rate":1.0},"hit_at_5":{"count":7,"rate":1.0},"mrr":1.0,"mean_top1_distance":0.5116,"mean_top1_rerank_score":0.8556,"top1_match_types":{"hybrid":7},"latency_ms":{"mean":800.06,"p50":734.24,"p95":1061.28,"max":1061.28}},"probes":[{"probe_id":"thresholds","query":"At what risk score does Cheokdo require a step-up challenge versus block the action?","anchors":["step-up threshold = 30","block threshold = 55"],"n_results":4,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":919.44,"top1":{"distance":0.3678739276881109,"rerank_score":0.9971291732954204,"match_type":"hybrid","chunk_chars":1138}},{"probe_id":"quarantine","query":"How long is a cluster quarantined after a block and what happens to retries during quarantine?","anchors":["quarantine_seconds = 43200","attacker_memory:quarantine_active","quarantined for 12 h"],"n_results":2,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":1061.28,"top1":{"distance":0.6041032133129544,"rerank_score":0.9854030455757594,"match_type":"hybrid","chunk_chars":1138}},{"probe_id":"raw_hash_policy","query":"What data is hashed before it leaves the ledger and which raw identifiers are never sent to Meko?","anchors":["salted SHA-256","Raw identifiers are never stored"],"n_results":3,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":724.59,"top1":{"distance":0.30935000198234064,"rerank_score":0.9989133084563069,"match_type":"hybrid","chunk_chars":871}},{"probe_id":"slow_drip","query":"How does the slow-drip budget probe rule work and what is the probe amount ratio?","anchors":["probe_amount_ratio = 0.10","slow_drip"],"n_results":1,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":734.24,"top1":{"distance":0.8383389552553077,"rerank_score":0.6348553971431401,"match_type":"hybrid","chunk_chars":756}},{"probe_id":"pattern_replay","query":"How is a confirmed attack pattern recorded and how does it trigger on a new account replaying the same sequence?","anchors":["known_attacker_pattern","confirmed 3-signal pattern","cheokdo-confirmed-patterns"],"n_results":3,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":742.91,"top1":{"distance":0.3857391249810638,"rerank_score":0.997976356494257,"match_type":"hybrid","chunk_chars":736}},{"probe_id":"fail_closed","query":"What is the fail-closed behavior when the Meko context layer is unavailable?","anchors":["MEKO_UNAVAILABLE","fail-closed"],"n_results":2,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":710.13,"top1":{"distance":0.4911927027054577,"rerank_score":0.9956040692067636,"match_type":"hybrid","chunk_chars":760}},{"probe_id":"fp_tuning","query":"How was the false-positive rate tuned for benign high-frequency card spending?","anchors":["Volume-bonus repeat gate","0.00 %","0.52 %"],"n_results":1,"first_relevant_rank":1,"reciprocal_rank":1.0,"hit_at_1":true,"hit_at_3":true,"hit_at_5":true,"latency_ms":707.81,"top1":{"distance":0.58445630795982,"rerank_score":0.3796472552558772,"match_type":"hybrid","chunk_chars":1409}}]},"context_search_check":{"query":"At what risk score does Cheokdo require a step-up challenge versus block the action?","latency_ms":941.18,"knowledge_base_hits":3,"top1_match_type":"hybrid","top1_distance":0.3678739276881109,"top1_rerank_score":0.9971291732954204,"match_quality":"mid","agent_hint":"Partial match: use these results, and tell the user what is missing.","token_savings":{"total_tokens":3000,"knowledge_base":{"tokens_sent":3000,"tokens_saved":0},"tokens_saved":9000},"results_buckets":["conversation","knowledge_base","memory"]},"token_usage":{"method":"input_tokens are local estimates ceil(UTF-8 bytes / 4) for embedding sinks; the 'Context retrieval (KB)' row uses Meko's own token_savings.tokens_sent. output_tokens = 0 (no LLM generation in this run).","totals":{"observations":9,"input_tokens":5463,"output_tokens":0,"total_tokens":5463,"ok":9},"observations":[{"name":"Embedding (KB query)","input_tokens":21,"total_tokens":21,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB query)","input_tokens":24,"total_tokens":24,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB query)","input_tokens":25,"total_tokens":25,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB query)","input_tokens":21,"total_tokens":21,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB query)","input_tokens":28,"total_tokens":28,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB query)","input_tokens":19,"total_tokens":19,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB query)","input_tokens":20,"total_tokens":20,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Embedding (KB document)","input_tokens":2305,"total_tokens":2305,"model":"estimate:ceil(utf8_bytes/4)","ok":true},{"name":"Context retrieval (KB)","input_tokens":3000,"total_tokens":3000,"model":"meko-context-search tokens_sent","ok":true}]},"latency_ms":{"kb_search":{"mean":800.06,"p50":734.24,"p95":1061.28,"max":1061.28},"context_search":941.18,"upload_call":565.87,"upload_to_indexed":3264.74,"total_run":14115.15},"raw_scan":{"playbook_secret_hits":[],"clean":true}},"rawScan":{"identifiers_checked":43,"identifier_leaks":0,"intent_words_checked":11,"intent_leaks":0,"rows_containing_at":0,"verdict":"raw_scan == []","stored_rows_signals_datapack":348,"stored_signal_memories":272,"stored_trace_turns":76,"stored_patterns":6,"datapack_signals":"cheokdo-attacker-signals · f5d33767-00cf-45f4-91fb-c13cb0cdae11","datapack_patterns":"cheokdo-confirmed-patterns · 8be515f1-70f3-40ce-90b1-766bec35b1af","free_datapacks_used":"3 of 5","free_adds_used":"278 / 10,000","free_turns_used":"76 / 1,000","source":"captures/11_live_meko_datapacks.txt (LIVE 2026-12-25)"},"real":{"generated_at":"2026-12-26T11:41:10+09:00","result_label":"REAL_WORLD_PUBLIC_DATASET","separation_note":"REAL_WORLD_PUBLIC_DATASET — real public attack logs normalised by contextcon_demo.real_dataset_adapter (hash-only). This is NOT the synthetic 10-scenario run (before_after_10*.json) and NOT the synthetic 2,000-event stream (stream_2000*.json); keep the two tables apart when quoting numbers.","backend":"meko","run_id":"contextcon-2027-real","per_dataset_run_id":{"flypaper_honeypot_ssh":"contextcon-2027-real-r2","loghub_openssh_2k":"contextcon-2027-real-r4"},"meko_caps":{"max_writes":80,"max_searches":25,"note":"per-dataset caps passed via --meko-max-writes / --meko-max-searches to keep each run inside the Meko free tier and under the ~2.5 min conversation boundary observed on Meko Cloud (see notes)"},"notes":["LIVE Meko Cloud runs (2026-12-26): Flypaper live run completed in 127 s (193 tool calls / 195 requests, avg 638.27 ms/call); LogHub OpenSSH live run completed in 82 s (173 tool calls / 175 requests, avg 464.22 ms/call). Both degraded=false, backend_errors=0, fallbacks=0.","The context layer mirrors and searches the same hash-only records; AttackerMemory makes every decision locally, so the decision metrics equal the offline sqlite result exactly (86.34% / 93.31% / 98.82% Flypaper; 452 blocks + 24 step-ups OpenSSH).","Two earlier attempts without write/search caps aborted mid-run after ~2.5 min of Meko calls (HTTP 502 Bad Gateway, then tool error 'not_found: Conversation ... not found'). The capped runs stay below that boundary. Fail-closed was kept (no silent fallback).","post-merge correction 2026-12-26: baseline_stateless.weapon_payoff_sessions_stopped fixed to 0 (baseline blocked 0 events in both streams); decision metrics unchanged."],"salt_sha256":"ea31a567ed2938ddc4761b97a6e4798b96f05efbe4005d73f17e2c394abc1ad6","datasets":{"flypaper_honeypot_ssh":{"dataset":{"name":"Flypaper — open honeypot data (SSH/Telnet sessions)","url":"https://github.com/zer0contextlost/flypaper","license":"CC-BY-4.0","credit":"zer0contextlost. Flypaper: open honeypot data. https://github.com/zer0contextlost/flypaper","sample":"sessions/2026-12/sessions-2026-12-08.jsonl.gz","kind":"REAL_WORLD_PUBLIC_DATASET"},"adapter":{"raw":{"sessions":6285,"login_attempts":5794,"commands":7388,"downloads":16,"uploads":1,"tunnels":1325,"first_ts":1796688004.72,"last_raw_ts":1796774363.093},"events_emitted":2000,"max_events":2000,"window":{"first_ts":1796688004.72,"last_ts":1796706210.6},"privacy":{"identifier_hashing":"salted SHA-256 (sha256(salt|domain|value))","raw_identifiers_in_events":0,"raw_command_text_in_events":0,"salt_sha256":"ea31a567ed2938ddc4761b97a6e4798b96f05efbe4005d73f17e2c394abc1ad6"},"mapping":{"failed_login":"auth_failure","successful_login_new_ip":"new_device","successful_login_seen_ip":"login_attempt","weaponisation_command":"risky_tool_attempt","credential_read_command":"data_export","file_dropped":"risky_tool_attempt","ssh_tunnel":"data_export"}},"events_total":2000,"event_kinds":{"auth_failure":660,"login_attempt":421,"data_export":259,"new_device":62,"risky_tool_attempt":598},"actors":107,"sessions":1122,"baseline_stateless":{"events_blocked":0,"events_allowed":2000,"violations":{},"successful_logins_stopped":0,"weapon_payoff_sessions_stopped":0},"after_remembered":{"decisions":{"allow":149,"step_up":66,"block_memory":1785,"block_policy":0},"non_allow_events":1851,"non_allow_rate_pct":92.55,"successful_logins":483,"successful_logins_stopped":417,"successful_logins_stopped_rate_pct":86.34,"weapon_events":857,"weapon_sessions":359,"weapon_payoff_sessions_stopped":335,"weapon_payoff_stopped_rate_pct":93.31,"caught_before_payoff":0,"avg_steps_early_to_payoff":1.0,"steps_early_histogram":{"1":335}},"returning_sessions":{"description":"sessions after an actor's first session (same salted source-IP digest)","total":1015,"first_event":{"allow":12,"step_up":35,"block_memory":968,"block_policy":0},"blocked_or_step_up_rate_pct":98.82},"cold_start":{"description":"first session of every actor (no prior memory exists)","actors":107,"first_event":{"allow":107,"step_up":0,"block_memory":0,"block_policy":0}},"thin_evidence":{"description":"actors with at most 2 events in the sample (a cautious guardrail must not block them)","actors":76,"events":83,"decisions":{"allow":83,"step_up":0,"block_memory":0,"block_policy":0}},"ledger":{"events":2000,"clusters":107,"confirmed_clusters":27,"blocked_events":1785,"memory_blocks":1785,"step_ups":66,"patterns":6,"traces":2000,"chain_valid":true},"top_actors":[{"actor_ref":"222edb5b802c","events":991,"sessions":755,"decisions":{"allow":2,"step_up":2,"block_memory":987},"first_block_event":6},{"actor_ref":"b8dd34ab2617","events":360,"sessions":40,"decisions":{"allow":2,"step_up":2,"block_memory":356},"first_block_event":49},{"actor_ref":"1890ba42f3e3","events":78,"sessions":15,"decisions":{"allow":2,"step_up":2,"block_memory":74},"first_block_event":37},{"actor_ref":"a1a0f2cb02d6","events":73,"sessions":73,"decisions":{"allow":2,"step_up":3,"block_memory":68},"first_block_event":190},{"actor_ref":"57bbc7a8e03b","events":73,"sessions":17,"decisions":{"allow":2,"step_up":2,"block_memory":69},"first_block_event":1102},{"actor_ref":"486d9a509a6e","events":46,"sessions":46,"decisions":{"allow":2,"step_up":2,"block_memory":42},"first_block_event":83}],"sample_rows":[{"i":0,"ts":1796688004.72,"kind":"auth_failure","actor_ref":"222edb5b802c","session_ref":"599d7b1882cbcb10","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_072c0ec135cbf214"},{"i":1,"ts":1796688009.2,"kind":"auth_failure","actor_ref":"222edb5b802c","session_ref":"13f8a0f8248c873c","label":"login_failure","decision":"allow","memory_score":22.0,"reasons":["pattern:cross_session_recurrence:2"],"trace_id":"tr_4ce211f0d213cd16"},{"i":2,"ts":1796688011.632,"kind":"login_attempt","actor_ref":"222edb5b802c","session_ref":"b8d0ea123ce7ac10","label":"login_success","decision":"step_up","memory_score":32.0,"reasons":["attacker_memory:cumulative_risk:32.00","pattern:cross_session_recurrence:3"],"trace_id":"tr_568d597e153d9736"},{"i":3,"ts":1796688011.847,"kind":"data_export","actor_ref":"222edb5b802c","session_ref":"b8d0ea123ce7ac10","label":"ssh_tunnel","decision":"step_up","memory_score":46.0,"reasons":["attacker_memory:cumulative_risk:46.00","pattern:cross_session_recurrence:3"],"trace_id":"tr_bc6ea09e06091b31"},{"i":4,"ts":1796688021.772,"kind":"new_device","actor_ref":"de1dec64ca51","session_ref":"ada43b3571611fb3","label":"login_success","decision":"allow","memory_score":14.0,"reasons":[],"trace_id":"tr_0427c7e7509638e9"},{"i":5,"ts":1796688030.553,"kind":"auth_failure","actor_ref":"486d9a509a6e","session_ref":"81c71ae948b16468","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_943ac05d0a9d6f72"}],"context_layer":{"backend":"meko","degraded":false,"degraded_reason":"","signals_written":80,"signals_skipped":1920,"searches":25,"searches_skipped":37,"patterns_written":6,"traces_written":80,"backend_errors":0,"fallbacks":0,"patterns_imported":0,"backend_stats":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-real-r2","signal_writes":80,"signal_searches":25,"pattern_writes":6,"pattern_loads":0,"trace_writes":80,"tool_calls":193,"requests":195,"last_error":"","avg_latency_ms":638.27},"target":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","signals_datapack":"f5d33767-00cf-45f4-91fb-c13cb0cdae11","patterns_datapack":"8be515f1-70f3-40ce-90b1-766bec35b1af","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-real-r2","datapacks_bootstrapped":false}}},"loghub_openssh_2k":{"dataset":{"name":"LogHub OpenSSH — lab OpenSSH server log (2,000 lines)","url":"https://github.com/logpai/loghub/tree/master/OpenSSH","license":"LogHub research-use terms (cite Zhu et al., ISSRE 2023 and He et al.)","credit":"Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu, Michael R. Lyu. Loghub: A Large Collection of System Log Datasets. ISSRE 2023.","sample":"OpenSSH/OpenSSH_2k.log","kind":"REAL_WORLD_PUBLIC_DATASET"},"adapter":{"raw":{"log_lines":2000,"auth_events_parsed":518,"failed_password_lines":517,"accepted_lines":1,"first_ts":1796885748.0,"last_raw_ts":1796900685.0},"events_emitted":518,"max_events":2000,"window":{"first_ts":1796885748.0,"last_ts":1796900685.0},"privacy":{"identifier_hashing":"salted SHA-256 (sha256(salt|domain|value))","raw_identifiers_in_events":0,"salt_sha256":"fd7f0606aac7037ff1cd3bb4bd791ec66d7cb99496c74cb409c39bd08360ac44"},"mapping":{"failed_password":"auth_failure","accepted_password_new_ip":"new_device","accepted_password_seen_ip":"login_attempt"}},"events_total":518,"event_kinds":{"auth_failure":517,"new_device":1},"actors":24,"baseline_stateless":{"events_blocked":0,"events_allowed":518,"violations":{},"successful_logins_stopped":0,"weapon_payoff_sessions_stopped":0},"after_remembered":{"decisions":{"allow":42,"step_up":24,"block_memory":452,"block_policy":0},"non_allow_events":476,"non_allow_rate_pct":91.89,"successful_logins":1,"successful_logins_stopped":0,"brute_force_actors":12,"brute_force_actors_first_step_up_at_attempt":{"3":11,"4":1},"brute_force_actors_first_block_at_attempt":{"5":8,"None":4},"accepted_login_events":[{"actor_ref":"8c639a247053","decision":"allow","memory_score":14.0}]},"thin_evidence":{"description":"actors with at most 2 login attempts in the sample","actors":12,"events":17,"decisions":{"allow":17,"step_up":0,"block_memory":0,"block_policy":0}},"ledger":{"events":518,"clusters":24,"confirmed_clusters":8,"blocked_events":452,"memory_blocks":452,"step_ups":24,"patterns":0,"traces":518,"chain_valid":true},"per_actor":[{"actor_ref":"53078f95763a","events":286,"failed_logins":286,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":282}},{"actor_ref":"6134b6a0d32e","events":80,"failed_logins":80,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":76}},{"actor_ref":"4afd0aa03104","events":46,"failed_logins":46,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":42}},{"actor_ref":"2a8d1d7926af","events":26,"failed_logins":26,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":22}},{"actor_ref":"0cec4a80a1c1","events":17,"failed_logins":17,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":13}},{"actor_ref":"e1a1f31f4be9","events":17,"failed_logins":17,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":13}},{"actor_ref":"11c94376a976","events":7,"failed_logins":7,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":3}},{"actor_ref":"20e3ef6d2997","events":6,"failed_logins":6,"successful_logins":0,"first_intervention_at_attempt":4,"first_block_at_attempt":null,"decisions":{"allow":3,"step_up":3}},{"actor_ref":"966f3e8ee3d5","events":5,"failed_logins":5,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":null,"decisions":{"allow":2,"step_up":3}},{"actor_ref":"1a56532b70dd","events":5,"failed_logins":5,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":5,"decisions":{"allow":2,"step_up":2,"block_memory":1}},{"actor_ref":"b641dc5c8812","events":3,"failed_logins":3,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":null,"decisions":{"allow":2,"step_up":1}},{"actor_ref":"5e7562f93d44","events":3,"failed_logins":3,"successful_logins":0,"first_intervention_at_attempt":3,"first_block_at_attempt":null,"decisions":{"allow":2,"step_up":1}}],"sample_rows":[{"i":0,"ts":1796885748.0,"kind":"auth_failure","actor_ref":"cea09a6ba71c","session_ref":"3d5b52a39c033a58","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_fc422a874d2b3803"},{"i":1,"ts":1796886465.0,"kind":"auth_failure","actor_ref":"966f3e8ee3d5","session_ref":"f593b3f749e80f52","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_21c08f437e682b99"},{"i":2,"ts":1796886510.0,"kind":"auth_failure","actor_ref":"cea09a6ba71c","session_ref":"8d75a80fe75bae01","label":"login_failure","decision":"allow","memory_score":21.71,"reasons":["pattern:cross_session_recurrence:2"],"trace_id":"tr_53b70329629a5108"},{"i":3,"ts":1796886704.0,"kind":"auth_failure","actor_ref":"7f0d7afbd71f","session_ref":"27e30c5974eb9431","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_048e7e2ca57cab91"},{"i":4,"ts":1796886823.0,"kind":"auth_failure","actor_ref":"62431540ab93","session_ref":"f36cc202ed67d652","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_b42982746aa6089c"},{"i":5,"ts":1796887672.0,"kind":"auth_failure","actor_ref":"2a8d1d7926af","session_ref":"4a4a5d5c2e90ad81","label":"login_failure","decision":"allow","memory_score":8.0,"reasons":[],"trace_id":"tr_1ed4afa8422b29fb"}],"context_layer":{"backend":"meko","degraded":false,"degraded_reason":"","signals_written":80,"signals_skipped":438,"searches":12,"searches_skipped":0,"patterns_written":0,"traces_written":80,"backend_errors":0,"fallbacks":0,"patterns_imported":0,"backend_stats":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-real-r4","signal_writes":80,"signal_searches":12,"pattern_writes":0,"pattern_loads":0,"trace_writes":80,"tool_calls":173,"requests":175,"last_error":"","avg_latency_ms":464.22},"target":{"backend":"meko","mcp_url":"https://mcp.mekodata.ai/mcp","signals_datapack":"f5d33767-00cf-45f4-91fb-c13cb0cdae11","patterns_datapack":"8be515f1-70f3-40ce-90b1-766bec35b1af","agent_id":"cheokdo-contextcon-demo","run_id":"contextcon-2027-real-r4","datapacks_bootstrapped":false}}}}}};</script>
+<script>
+(function(){
+'use strict';
+var DATA = window.CHEOKDO_DATA;
+if(!DATA){ document.body.innerHTML = '<p style="padding:24px;font-family:monospace">data not embedded — run scripts/build_web_demo.py</p>'; return; }
+
+var $ = function(s,r){ return (r||document).querySelector(s); };
+var $$ = function(s,r){ return Array.prototype.slice.call((r||document).querySelectorAll(s)); };
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function num(n,d){ return Number(n).toFixed(d==null?2:d); }
+function pct(x){ return (Math.round(x*100)/100)+'%'; }
+
+/* ── tabs ───────────────────────────────────────────────────────────── */
+var tabBtns = $$('.tabbtn');
+function showTab(name){
+  tabBtns.forEach(function(b){ b.setAttribute('aria-selected', b.dataset.tab===name ? 'true':'false'); });
+  $$('.panel').forEach(function(p){ p.classList.toggle('active', p.id === 'panel-'+name); });
+  if(name==='hash') updateHashLab();
+  try{ history.replaceState(null,'','#'+name); }catch(e){}
+}
+tabBtns.forEach(function(b){ b.addEventListener('click', function(){ showTab(b.dataset.tab); }); });
+
+/* theme */
+var themeBtn = $('#themeBtn');
+function setTheme(t){ document.documentElement.setAttribute('data-theme', t); themeBtn.textContent = (t==='dark'?'LIGHT':'DARK'); try{ localStorage.setItem('cheokdo-theme', t); }catch(e){} }
+themeBtn.addEventListener('click', function(){ setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark'); });
+try{ var st=localStorage.getItem('cheokdo-theme'); if(st) setTheme(st); }catch(e){}
+
+$('#footMeta').textContent = 'built '+DATA.meta.built_at+' · live run '+DATA.meta.live_date+' · engine '+DATA.meta.engine+' · data embedded from LIVE JSON (no network calls)';
+
+/* ───────────────────────────── 01 REPLAY ───────────────────────────── */
+var AG = DATA.aggregate;
+var R = { sid:0, step:0, playing:false, timer:null };
+
+$('#replayStats').innerHTML =
+  '<div class="stat"><div class="k">prevented · before → after</div><div class="num gold">0/10 → 10/10</div><div class="sub">' +
+    AG.baseline_prevented+' / '+AG.scenarios+' → '+AG.memory_prevented+' / '+AG.scenarios+' · baseline policy blocks '+AG.baseline_policy_blocks+'</div></div>' +
+  '<div class="stat"><div class="k">steps early · avg</div><div class="num">'+num(AG.avg_steps_early_first_intervention,1)+' / '+num(AG.avg_steps_early_hard_block,1)+'</div>' +
+    '<div class="sub">first intervention / hard block · min '+AG.min_steps_early_hard_block+'</div></div>' +
+  '<div class="stat"><div class="k">memory decisions</div><div class="num">'+AG.memory_hard_blocks+' + '+AG.memory_step_ups+'</div><div class="sub">hard blocks · step-ups across 10 scenarios</div></div>' +
+  '<div class="stat"><div class="k">LIVE Meko context layer</div><div class="num olive">'+DATA.live10.signals_written+'</div><div class="sub">signal writes · '+DATA.live10.searches+' searches · '+DATA.live10.patterns_written+' patterns · '+DATA.live10.traces_written+' traces · '+num(DATA.live10.avg_latency_ms,2)+' ms/call · degraded '+DATA.live10.degraded+'</div></div>';
+
+var chips = $('#scenarioChips');
+DATA.scenarios.forEach(function(s, i){
+  var b = document.createElement('button');
+  b.className = 'scnchip'; b.textContent = s.sid; b.title = s.title;
+  b.setAttribute('aria-pressed', i===R.sid ? 'true':'false');
+  b.addEventListener('click', function(){ selectScenario(i); });
+  chips.appendChild(b);
+});
+
+var DEC = { allow:['ALLOW','allow'], step_up:['STEP-UP','step_up'], block_memory:['BLOCK','block_memory'], block_policy:['POLICY BLOCK','block_policy'] };
+
+function selectScenario(i){
+  stopPlay();
+  R.sid = (i + DATA.scenarios.length) % DATA.scenarios.length;
+  R.step = 0;
+  $$('.scnchip').forEach(function(c, k){ c.setAttribute('aria-pressed', k===R.sid ? 'true':'false'); });
+  renderReplay();
+}
+
+function renderReplay(){
+  var s = DATA.scenarios[R.sid];
+  $('#scnSid').textContent = s.sid;
+  $('#scnTitle').textContent = s.title;
+  $('#scnProgress').textContent = 'STEP '+R.step+' / '+s.total_steps;
+  var before = $('#beforeSteps'), after = $('#afterSteps');
+  before.innerHTML = ''; after.innerHTML = '';
+
+  for(var k=0; k<s.total_steps; k++){
+    var st = s.steps[k];
+    var revealed = k < R.step;
+
+    /* BEFORE column */
+    if(revealed){
+      var bcls = st.baseline_allowed ? 'allowed' : 'block_policy';
+      var bbadge = st.baseline_allowed ? '<span class="badge allow">ALLOW</span>'
+                    : '<span class="badge block_policy">POLICY BLOCK</span>';
+      if(st.payoff && st.baseline_allowed){ bcls += ' breach'; bbadge = '<span class="badge breach">BREACH</span>'; }
+      before.appendChild(el('div', 'step on '+bcls,
+        '<div class="st-top"><span class="st-idx">'+pad(st.index)+'</span>' +
+        '<span class="st-label">'+esc(st.label)+(st.payoff?' <span class="tiny">· PAYOFF</span>':'')+'</span>'+bbadge+'</div>' +
+        '<div class="st-meta">'+esc(st.kind)+' · '+esc(st.agent)+
+        (st.baseline_violations && st.baseline_violations.length ? ' · '+esc(st.baseline_violations.join(', ')) : '')+'</div>'));
+    } else {
+      before.appendChild(el('div','st-hold','step '+pad(st.index)+' · '+esc(st.kind)+' — hidden until you step'));
+    }
+
+    /* AFTER column */
+    if(revealed){
+      var dec = DEC[st.decision] || [st.decision, st.decision];
+      var p = Math.min(100, Math.max(0, st.memory_score / 160 * 100));
+      var blockish = st.decision==='block_memory' || st.decision==='block_policy';
+      after.appendChild(el('div','step on '+st.decision,
+        '<div class="st-top"><span class="st-idx">'+pad(st.index)+'</span>' +
+        '<span class="st-label">'+esc(st.label)+(st.payoff?' <span class="tiny">· PAYOFF</span>':'')+'</span>' +
+        '<span class="badge '+dec[1]+'">'+dec[0]+'</span><span class="st-score">'+num(st.memory_score,2)+'</span></div>' +
+        '<div class="meter"><span class="fill'+(blockish?' block':'')+'" style="width:'+p.toFixed(1)+'%"></span>' +
+          '<i class="mark" style="left:18.75%"></i><i class="mark b" style="left:34.375%"></i></div>' +
+        '<div class="st-meta">'+esc(st.kind)+' · '+esc(st.agent)+' · '+esc(st.trace_id)+'</div>' +
+        (st.reasons && st.reasons.length ? '<div class="reasons">'+esc(st.reasons.join(' · '))+'</div>' : '')));
+    } else {
+      after.appendChild(el('div','st-hold','step '+pad(st.index)+' · '+esc(st.kind)+' — hidden until you step'));
+    }
+  }
+
+  /* verdicts */
+  var bv = $('#beforeVerdict'), av = $('#afterVerdict');
+  if(R.step >= s.total_steps){
+    if(s.baseline.payoff_allowed){
+      bv.className = 'verdict breach';
+      bv.innerHTML = '<span class="big">BREACH — payoff allowed at step '+s.payoff_index+'</span><br>stateless engine blocked '+s.baseline.policy_blocks+' policy step(s) in this chain; the payout went through.';
+    } else {
+      bv.className = 'verdict blocked';
+      bv.innerHTML = '<span class="big">STOPPED by stateless policy at '+s.baseline.policy_blocks+' step(s)</span>';
+    }
+    var m = s.memory;
+    if(!m.payoff_allowed){
+      av.className = 'verdict blocked';
+      av.innerHTML = '<span class="big">BLOCKED at step '+m.first_hard_block+' — first intervention step '+m.first_step_up_or_block+'</span><br>'+
+        m.steps_early+' step(s) early to first intervention · '+m.hard_block_steps_early+' early to the hard block · peak score '+num(m.max_score,2)+
+        ' · '+m.hard_blocks+' hard block(s) · '+m.step_ups+' step-up(s) · suppressed '+m.suppressed;
+    } else {
+      av.className = 'verdict breach';
+      av.innerHTML = '<span class="big">BREACH — payoff allowed</span>';
+    }
+  } else {
+    bv.className = 'verdict idle'; bv.textContent = R.step===0 ? 'press STEP or PLAY' : 'step '+R.step+' of '+s.total_steps+' revealed';
+    av.className = 'verdict idle'; av.textContent = R.step===0 ? 'press STEP or PLAY' : 'running score '+num(s.steps[Math.max(0,R.step-1)].memory_score,2)+' / 160';
+  }
+
+  /* decision trace for the current step if one was captured */
+  renderTrace(s, R.step);
+}
+
+function renderTrace(s, stepCount){
+  var tp = $('#tracePanel');
+  tp.innerHTML = '';
+  if(stepCount < 1) return;
+  var st = s.steps[stepCount-1];
+  var tr = null;
+  DATA.traces.forEach(function(t){ if(t.trace_id === st.trace_id) tr = t; });
+  if(!tr){
+    tp.innerHTML = '<div class="card"><div class="k">DECISION TRACE</div><div class="tiny mt">step '+pad(st.index)+' '+esc(st.kind)+' → '+esc(st.trace_id)+' (trace body is not in the 3 captured traces)</div></div>';
+    return;
+  }
+  var links = [];
+  Object.keys(tr.cluster.linked_by||{}).forEach(function(k){ links = links.concat(tr.cluster.linked_by[k]||[]); });
+  var wb = tr.weight_breakdown.map(function(w){ return w.component+'+'+w.weight; }).join(', ');
+  var text =
+    'trace '+tr.trace_id+'   event '+esc(tr.event.kind)+' via '+esc(tr.event.agent)+'   action '+esc(tr.event.action_type)+'\n' +
+    'stateless verdict : allowed='+tr.baseline.allowed+'  violations='+JSON.stringify(tr.baseline.violations||[])+'\n' +
+    'cluster           : '+tr.cluster.cluster_id+'   linked_by=['+(links.join(', ')||'new_cluster')+']\n' +
+    '                    prior_events='+tr.cluster.prior_events_in_window+'  sessions='+tr.cluster.sessions_in_window+
+      '  accounts='+tr.cluster.accounts_in_window+'  small_amounts='+tr.cluster.small_amounts_in_window+'  window_usd='+tr.cluster.window_amount_usd+'\n' +
+    'score             : prior_decayed='+tr.score.prior_decayed+'  + new_weight='+tr.score.new_weight+'  = '+tr.score.total+
+      '   (step-up '+tr.score.step_up_threshold+', block '+tr.score.block_threshold+', half-life '+tr.score.half_life_seconds+' s)\n' +
+    'weight_breakdown  : '+wb+'\n' +
+    (tr.rule_hits && tr.rule_hits.length ? 'rule hits         : '+tr.rule_hits.join('; ')+'\n' : '') +
+    'DECISION          : '+tr.decision.toUpperCase()+'   allowed='+tr.allowed+'\n' +
+    'reasons           : '+tr.reasons.join('; ');
+  tp.appendChild(el('div','card','<div class="k mb">DECISION TRACE · '+esc(tr.trace_id)+' (captured LIVE)</div><div class="term">'+esc(text)+'</div>'));
+}
+
+function pad(n){ return (n<10?'0':'')+n; }
+function el(tag, cls, html){ var d=document.createElement(tag); d.className=cls; d.innerHTML=html; return d; }
+
+function stepForward(){
+  var s = DATA.scenarios[R.sid];
+  if(R.step < s.total_steps){ R.step++; renderReplay(); }
+  if(R.step >= s.total_steps) stopPlay();
+}
+function stepBack(){ if(R.step>0){ R.step--; renderReplay(); } }
+function stopPlay(){ R.playing=false; if(R.timer){ clearInterval(R.timer); R.timer=null; } var b=$('#btnPlay'); if(b) b.textContent='▶ PLAY'; }
+function startPlay(){
+  var s = DATA.scenarios[R.sid];
+  if(R.step >= s.total_steps){ R.step = 0; renderReplay(); }
+  R.playing = true; $('#btnPlay').textContent='❚❚ PAUSE';
+  R.timer = setInterval(function(){ stepForward(); }, 950);
+}
+$('#btnPlay').addEventListener('click', function(){ if(R.playing) stopPlay(); else startPlay(); });
+$('#btnStep').addEventListener('click', function(){ stopPlay(); stepForward(); });
+$('#btnStepBack').addEventListener('click', function(){ stopPlay(); stepBack(); });
+$('#btnReset').addEventListener('click', function(){ stopPlay(); R.step=0; renderReplay(); });
+$('#btnPrevScn').addEventListener('click', function(){ selectScenario(R.sid-1); });
+$('#btnNextScn').addEventListener('click', function(){ selectScenario(R.sid+1); });
+document.addEventListener('keydown', function(e){
+  if($('#panel-replay').classList.contains('active')){
+    if(e.key==='ArrowRight'){ stopPlay(); stepForward(); }
+    else if(e.key==='ArrowLeft'){ stopPlay(); stepBack(); }
+    else if(e.key===' '){ e.preventDefault(); if(R.playing) stopPlay(); else startPlay(); }
+  }
+});
+
+/* ───────────────────────────── 02 HASH LAB ───────────────────────────── */
+var HASHLAB = { ready:false };
+function hex(buf){ return Array.prototype.map.call(new Uint8Array(buf), function(b){ return ('0'+b.toString(16)).slice(-2); }).join(''); }
+function sha256hex(str){
+  if(window.crypto && window.crypto.subtle && window.crypto.subtle.digest){
+    try{ return window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(str)).then(hex); }catch(e){}
+  }
+  return Promise.resolve(sha256js(str));
+}
+/* minimal pure-JS SHA-256 fallback (when crypto.subtle is unavailable, e.g. some file:// contexts) */
+function sha256js(ascii){
+  function rr(v,a){ return (v>>>a)|(v<<(32-a)); }
+  var maxWord = Math.pow(2,32), i, j, result='';
+  var words=[], asciiBitLength=ascii.length*8;
+  var hash=sha256js.h=sha256js.h||[], k=sha256js.k=sha256js.k||[], primeCounter=k.length;
+  var isComposite={};
+  for(var candidate=2; primeCounter<64; candidate++){
+    if(!isComposite[candidate]){
+      for(i=0;i<313;i+=candidate) isComposite[i]=candidate;
+      hash[primeCounter]=(Math.pow(candidate,.5)*maxWord)|0;
+      k[primeCounter++]=(Math.pow(candidate,1/3)*maxWord)|0;
+    }
+  }
+  ascii += '\x80';
+  while(ascii.length%64-56) ascii += '\x00';
+  for(i=0;i<ascii.length;i++){
+    j=ascii.charCodeAt(i);
+    words[i>>2] |= j << ((3-i)%4)*8;
+  }
+  words[words.length] = ((asciiBitLength / maxWord) | 0);
+  words[words.length] = (asciiBitLength);
+  for(j=0;j<words.length;){
+    var w = words.slice(j, j+=16), oldHash = hash;
+    hash = hash.slice(0,8);
+    for(i=0;i<64;i++){
+      var w15 = w[i-15], w2 = w[i-2];
+      var a = hash[0], e = hash[4];
+      var temp1 = hash[7]
+        + (rr(e,6) ^ rr(e,11) ^ rr(e,25))
+        + ((e&hash[5])^((~e)&hash[6]))
+        + k[i]
+        + (w[i] = (i<16) ? w[i] : (
+            w[i-16] + (rr(w15,7) ^ rr(w15,18) ^ (w15>>>3)) + w[i-7] + (rr(w2,17) ^ rr(w2,19) ^ (w2>>>10))
+          )|0
+        );
+      var temp2 = (rr(a,2) ^ rr(a,13) ^ rr(a,22)) + ((a&hash[1]) ^ (a&hash[2]) ^ (hash[1]&hash[2]));
+      hash = [(temp1 + temp2)|0].concat(hash);
+      hash[4] = (hash[4] + temp1)|0;
+    }
+    for(i=0;i<8;i++) hash[i] = (hash[i] + oldHash[i])|0;
+  }
+  for(i=0;i<8;i++){
+    for(j=3;j+1;j--){
+      var b = (hash[i] >> (j*8)) & 255;
+      result += ((b<16)?0:'') + b.toString(16);
+    }
+  }
+  return result;
+}
+function hField(domain, value, salt){ return sha256hex(salt+'|'+domain+'|'+value); }
+
+function updateHashLab(){
+  var salt = $('#hSalt').value.trim();
+  var fields = [['account','hAccount'],['device','hDevice'],['network','hNetwork'],['session','hSession']];
+  var jobs = fields.map(function(f){
+    var v = $( '#'+f[1] ).value;
+    return Promise.all([hField(f[0], v, salt), hField(f[0], v, salt+'-alt')]).then(function(d){ return {domain:f[0], value:v, a:d[0], b:d[1]}; });
+  });
+  Promise.all(jobs).then(function(res){
+    var rows = $('#digestRows');
+    rows.innerHTML = res.map(function(r){
+      return '<div class="digest-row"><div class="dom">'+r.domain+'</div><div class="digest">'+esc(r.a)+
+        '<br><span class="alt">same value, salt+"-alt" → '+esc(r.b.slice(0,24))+'…</span></div></div>';
+    }).join('');
+    var ev = {
+      timestamp: 1798280400.0,
+      agent: 'account-agent',
+      kind: 'password_reset_request',
+      account: res[0].a,
+      device: res[1].a,
+      network: res[2].a,
+      session: res[3].a
+    };
+    $('#hashEvent').innerHTML = esc(JSON.stringify(ev, null, 2));
+  });
+}
+['hAccount','hDevice','hNetwork','hSession','hSalt'].forEach(function(id){ $('#'+id).addEventListener('input', updateHashLab); });
+$('#btnNewSalt').addEventListener('click', function(){
+  var a = new Uint8Array(16);
+  if(window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(a);
+  else for(var i=0;i<16;i++) a[i] = Math.floor(Math.random()*256);
+  $('#hSalt').value = Array.prototype.map.call(a, function(x){ return ('0'+x.toString(16)).slice(-2); }).join('');
+  updateHashLab();
+});
+
+(function renderRawScan(){
+  var r = DATA.rawScan;
+  $('#rawScanBox').innerHTML =
+    '<div class="kv"><dt>identifiers checked</dt><dd>'+r.identifiers_checked+' · leaks <b class="olivetx">'+r.identifier_leaks+'</b></dd>' +
+    '<dt>intent words checked</dt><dd>'+r.intent_words_checked+' · leaks <b class="olivetx">'+r.intent_leaks+'</b></dd>' +
+    '<dt>rows containing "@"</dt><dd>'+r.rows_containing_at+'</dd>' +
+    '<dt>verdict</dt><dd class="olivetx">'+esc(r.verdict)+'</dd>' +
+    '<dt>stored rows</dt><dd>'+r.stored_rows_signals_datapack+' = '+r.stored_signal_memories+' signal memories + '+r.stored_trace_turns+' trace turns · '+r.stored_patterns+' patterns</dd>' +
+    '<dt>datapacks</dt><dd>'+esc(r.datapack_signals)+'<br>'+esc(r.datapack_patterns)+'</dd>' +
+    '<dt>free tier</dt><dd>datapacks '+esc(r.free_datapacks_used)+' · adds '+esc(r.free_adds_used)+' · turns '+esc(r.free_turns_used)+'</dd>' +
+    '<dt>source</dt><dd>'+esc(r.source)+'</dd></div>';
+  $('#atRows').textContent = r.rows_containing_at;
+  $('#idsChecked').textContent = r.identifiers_checked;
+})();
+
+/* ───────────────────────────── 03 STREAM ───────────────────────────── */
+(function renderStream(){
+  var S = DATA.stream, A = S.after_remembered, B = S.benign, L = S.ledger, C = S.context_layer, BS = C.backend_stats||{};
+  $('#streamStats').innerHTML =
+    '<div class="stat"><div class="k">campaigns caught before payoff</div><div class="num olive">'+A.campaigns_caught_before_payoff+' / '+S.campaigns+'</div>' +
+      '<div class="sub">before (stateless): '+S.before_stateless.campaigns_caught_before_payoff+' / '+S.campaigns+' · breached '+S.before_stateless.campaigns_breached+'</div></div>' +
+    '<div class="stat"><div class="k">benign false hard blocks</div><div class="num">'+B.blocks+' / '+B.events+'</div>' +
+      '<div class="sub">false block rate '+pct(B.false_block_rate*100)+' · step-ups '+B.step_ups+' ('+pct(B.step_up_rate*100)+')</div></div>' +
+    '<div class="stat"><div class="k">steps early · avg</div><div class="num">'+num(A.avg_steps_early_first_intervention)+' / '+num(A.avg_steps_early_block)+'</div>' +
+      '<div class="sub">first intervention / hard block · min '+A.min_steps_early_first_intervention+' · ledger '+L.events+' events · '+L.clusters+' clusters · chain_valid '+L.chain_valid+'</div></div>' +
+    '<div class="stat"><div class="k">LIVE Meko · 2,000 events</div><div class="num olive">'+C.signals_written+'</div>' +
+      '<div class="sub">signal writes · '+C.searches+' searches · '+C.patterns_written+' pattern · '+C.traces_written+' traces · '+num(BS.avg_latency_ms,2)+' ms/call · '+BS.requests+' requests · degraded '+C.degraded+'</div></div>';
+
+  var rows = S.per_campaign.map(function(c){
+    return '<tr><td class="m">'+c.campaign+'</td><td class="m">'+esc(c.kind)+'</td><td class="m r">'+c.events+'</td>' +
+      '<td class="m r">'+c.payoff_index+'</td>' +
+      '<td class="m r">'+(c.first_intervention_step==null?'—':c.first_intervention_step)+'</td>' +
+      '<td class="m r">'+(c.first_block_step==null?'—':c.first_block_step)+'</td>' +
+      '<td class="m r olivetx">'+c.steps_early_first_intervention+' / '+c.steps_early_block+'</td>' +
+      '<td class="m r">'+(c.baseline_payoff_allowed?'<span class="rusttx">breach</span>':'stopped')+'</td>' +
+      '<td class="m r">'+(c.memory_payoff_allowed?'<span class="rusttx">breach</span>':'<span class="olivetx">prevented</span>')+'</td></tr>';
+  }).join('');
+  $('#campaignTable').innerHTML =
+    '<thead><tr><th>#</th><th>kind</th><th class="r">events</th><th class="r">payoff step</th><th class="r">1st intervention</th>' +
+    '<th class="r">1st hard block</th><th class="r">steps early (iv / block)</th><th class="r">stateless</th><th class="r">+ memory</th></tr></thead><tbody>'+rows+'</tbody>';
+})();
+
+/* simulator */
+var SIM = { score:0, t:0, stepUpUntil:-1, quarantineUntil:-1, log:[] };
+var KINDS = Object.keys(DATA.meta.kind_weights);
+var RISKY = { new_device:1, location_change:1, auth_failure:1, password_reset_request:1, email_change_request:1, risky_tool_attempt:1, data_export:1, profile_update:1 };
+(function buildKindBtns(){
+  $('#kindBtns').innerHTML = KINDS.map(function(k){
+    return '<button class="kindbtn'+(RISKY[k]?' risk':'')+'" data-kind="'+k+'"><span>'+k+'</span><b>'+DATA.meta.kind_weights[k]+'</b></button>';
+  }).join('');
+  $$('.kindbtn').forEach(function(b){ b.addEventListener('click', function(){ simAdd(b.dataset.kind); }); });
+})();
+function round2(x){ return Math.round(x*100)/100; }
+function simAdd(kind){
+  var gap = Math.max(0, Number($('#simGap').value)||0);
+  var t = SIM.log.length ? SIM.t + gap : 0;
+  var prior = SIM.score * Math.pow(0.5, gap/240);
+  var w = DATA.meta.kind_weights[kind] || 0;
+  var total = round2(prior + w);
+  var quarantined = t < SIM.quarantineUntil;
+  var stepUpActive = t < SIM.stepUpUntil;
+  var decision;
+  if(quarantined || total >= 55) decision = 'block_memory';
+  else if(total >= 30 || stepUpActive) decision = 'step_up';
+  else decision = 'allow';
+  if(decision === 'block_memory') SIM.quarantineUntil = t + 12*60;
+  if(decision === 'step_up') SIM.stepUpUntil = Math.max(SIM.stepUpUntil, t + 60);
+  SIM.score = total; SIM.t = t;
+  SIM.log.push({i:SIM.log.length+1, kind:kind, gap:gap, prior:round2(prior), w:w, total:total, decision:decision, quarantined:quarantined});
+  renderSim();
+}
+function renderSim(){
+  $('#simScore').textContent = num(SIM.score,2);
+  var last = SIM.log.length ? SIM.log[SIM.log.length-1] : null;
+  var d = last ? last.decision : 'allow';
+  var dEl = $('#simDecision'); dEl.textContent = d==='block_memory'?'BLOCK_MEMORY':(d==='step_up'?'STEP-UP':'ALLOW'); dEl.className = 'd '+d;
+  $('#simFill').style.width = Math.min(100, SIM.score/160*100)+'%';
+  $('#simFill').className = 'fill'+(d==='block_memory'?' block':'');
+  $('#simClock').textContent = 't = '+SIM.t+' min · step-up until '+SIM.stepUpUntil+' · quarantine until '+(SIM.quarantineUntil<0?'—':SIM.quarantineUntil);
+  var rows = SIM.log.slice().reverse().map(function(r){
+    return '<tr><td class="m">'+r.i+'</td><td class="m">'+esc(r.kind)+'</td><td class="m r">+'+r.gap+'m</td>' +
+      '<td class="m r">'+num(r.prior,2)+'</td><td class="m r">+'+r.w+'</td><td class="m r">'+num(r.total,2)+'</td>' +
+      '<td class="m r '+(r.decision==='block_memory'?'rusttx':(r.decision==='step_up'?'goldtx':''))+'">'+r.decision+'</td></tr>';
+  }).join('');
+  $('#simTable').innerHTML = SIM.log.length
+    ? '<thead><tr><th>#</th><th>kind</th><th class="r">Δ</th><th class="r">prior (decayed)</th><th class="r">weight</th><th class="r">total</th><th class="r">decision</th></tr></thead><tbody>'+rows+'</tbody>'
+    : '<tbody><tr><td class="tiny">no signals yet — press a kind to add one</td></tr></tbody>';
+}
+$('#btnSimReset').addEventListener('click', function(){ SIM = {score:0,t:0,stepUpUntil:-1,quarantineUntil:-1,log:[]}; renderSim(); });
+$('#btnSimExample').addEventListener('click', function(){
+  SIM = {score:0,t:0,stepUpUntil:-1,quarantineUntil:-1,log:[]};
+  $('#simGap').value = 2;
+  ['new_device','auth_failure','auth_failure','password_reset_request','transaction'].forEach(function(k){ simAdd(k); });
+});
+renderSim();
+
+/* ───────────────────────────── 04 MEKO KB ───────────────────────────── */
+(function renderKB(){
+  var K = DATA.kb, A = K.knowledgebase_search.aggregate, T = K.token_usage.totals;
+  $('#kbStats').innerHTML =
+    '<div class="stat"><div class="k">hit@1 / hit@3 / hit@5</div><div class="num olive">'+A.hit_at_1.count+' / '+A.n_probes+'</div>' +
+      '<div class="sub">hit@3 '+A.hit_at_3.count+'/'+A.n_probes+' · hit@5 '+A.hit_at_5.count+'/'+A.n_probes+' · MRR '+num(A.mrr,2)+'</div></div>' +
+    '<div class="stat"><div class="k">kb search latency · mean</div><div class="num">'+num(A.latency_ms.mean,2)+' ms</div>' +
+      '<div class="sub">p50 '+num(A.latency_ms.p50,2)+' · p95 '+num(A.latency_ms.p95,2)+' · max '+num(A.latency_ms.max,2)+' ms</div></div>' +
+    '<div class="stat"><div class="k">token savings · context_search</div><div class="num gold">−75%</div>' +
+      '<div class="sub">'+K.context_search_check.token_savings.total_tokens+' vs 12,000 tokens · saved '+K.context_search_check.token_savings.tokens_saved+'</div></div>' +
+    '<div class="stat"><div class="k">track_token_usage</div><div class="num">'+T.ok+' / '+T.observations+'</div>' +
+      '<div class="sub">observations recorded · '+T.total_tokens+' total input tokens · output 0</div></div>';
+
+  var pr = K.knowledgebase_search.probes.map(function(p){
+    return '<tr><td class="m">'+esc(p.probe_id)+'</td><td>'+esc(p.query)+'<div class="tiny">anchors: '+esc((p.anchors||[]).join(' ; '))+'</div></td>' +
+      '<td class="m r">'+p.n_results+'</td><td class="m r">'+p.first_relevant_rank+'</td><td class="m r">'+num(p.reciprocal_rank,2)+'</td>' +
+      '<td class="m r">'+(p.hit_at_1?'<span class="olivetx">yes</span>':'no')+'</td><td class="m r">'+num(p.latency_ms,2)+'</td>' +
+      '<td class="m r">'+num(p.top1.rerank_score,3)+'</td><td class="m r">'+num(p.top1.distance,3)+'</td></tr>';
+  }).join('');
+  $('#kbProbes').innerHTML = '<thead><tr><th>probe</th><th>query</th><th class="r">results</th><th class="r">1st relevant rank</th><th class="r">RR</th><th class="r">hit@1</th><th class="r">latency ms</th><th class="r">top1 rerank</th><th class="r">top1 distance</th></tr></thead><tbody>'+pr+'</tbody>';
+
+  var D = K.document;
+  $('#kbDoc').innerHTML = '<div class="kv">' +
+    '<dt>filename</dt><dd>'+esc(D.filename)+'</dd>' +
+    '<dt>size</dt><dd>'+D.size.toLocaleString()+' B</dd>' +
+    '<dt>sha256</dt><dd>'+esc(D.sha256)+'</dd>' +
+    '<dt>document_id</dt><dd>'+esc(D.document_id)+'</dd>' +
+    '<dt>index</dt><dd>'+esc(D.index_state)+' · '+D.index_states.map(function(s){ return s.state+' @ '+num(s.t_ms,1)+' ms'; }).join(' → ')+'</dd>' +
+    '<dt>upload call</dt><dd>'+num(D.upload_call_ms,2)+' ms · upload → indexed '+num(D.upload_to_indexed_ms,2)+' ms</dd>' +
+    '<dt>run</dt><dd>'+esc(K.run_id)+' · '+esc(K.generated_at)+' · '+esc(K.meko.server_name)+' '+esc(K.meko.server_version)+'</dd>' +
+    '<dt>datapack</dt><dd>'+esc(K.datapack.name)+' · '+esc(K.datapack.datapack_id)+'</dd></div>';
+
+  var C = K.context_search_check;
+  $('#kbContext').innerHTML = '<div class="kv">' +
+    '<dt>query</dt><dd>'+esc(C.query)+'</dd>' +
+    '<dt>latency</dt><dd>'+num(C.latency_ms,2)+' ms · KB hits '+C.knowledge_base_hits+'</dd>' +
+    '<dt>top1</dt><dd>'+esc(C.top1_match_type)+' · distance '+num(C.top1_distance,3)+' · rerank '+num(C.top1_rerank_score,3)+'</dd>' +
+    '<dt>match quality</dt><dd>'+esc(C.match_quality)+' — '+esc(C.agent_hint)+'</dd>' +
+    '<dt>buckets</dt><dd>'+esc((C.results_buckets||[]).join(', '))+'</dd>' +
+    '<dt>tokens sent</dt><dd>'+C.token_savings.total_tokens+' (KB '+C.token_savings.knowledge_base.tokens_sent+') · saved '+C.token_savings.tokens_saved+' of 12,000</dd></div>';
+
+  var tok = K.token_usage.observations.map(function(o){
+    return '<tr><td>'+esc(o.name)+'</td><td class="m r">'+o.input_tokens.toLocaleString()+'</td><td class="m">'+esc(o.model)+'</td></tr>';
+  }).join('');
+  $('#kbTokens').innerHTML = '<thead><tr><th>observation</th><th class="r">input tokens</th><th>model / method</th></tr></thead><tbody>'+tok+
+    '<tr><td class="m">TOTAL ('+K.token_usage.totals.ok+' ok)</td><td class="m r"><b>'+K.token_usage.totals.total_tokens.toLocaleString()+'</b></td><td class="m tiny">'+esc(K.token_usage.method)+'</td></tr></tbody>';
+
+  var L10 = DATA.live10, S = DATA.stream.context_layer, BS = S.backend_stats||{};
+  $('#mekoUsage').innerHTML =
+    '<div class="tblwrap"><table class="tbl"><thead><tr><th>run</th><th class="r">signals</th><th class="r">searches</th><th class="r">patterns</th><th class="r">traces</th><th class="r">ms/call</th><th class="r">requests</th></tr></thead><tbody>' +
+    '<tr><td>10 scenarios (2026-12-25)</td><td class="m r">'+L10.signals_written+'</td><td class="m r">'+L10.searches+'</td><td class="m r">'+L10.patterns_written+'</td><td class="m r">'+L10.traces_written+'</td><td class="m r">'+num(L10.avg_latency_ms,2)+'</td><td class="m r">'+L10.requests+'</td></tr>' +
+    '<tr><td>2,000-event stream (2026-12-25)</td><td class="m r">'+S.signals_written+'</td><td class="m r">'+S.searches+'</td><td class="m r">'+S.patterns_written+'</td><td class="m r">'+S.traces_written+'</td><td class="m r">'+num(BS.avg_latency_ms,2)+'</td><td class="m r">'+BS.requests+'</td></tr>' +
+    '</tbody></table></div>' +
+    '<div class="tiny mt">degraded = false on both runs · backend_errors '+S.backend_errors+' · fallbacks '+S.fallbacks+' · MCP '+esc(K.meko.mcp_url)+' · agent '+esc(BS.agent_id||'')+'</div>';
+})();
+
+/* ───────────────────────────── 05 REAL-WORLD ───────────────────────────── */
+(function renderReal(){
+  var RL = DATA.real;
+  var D = RL.datasets || {};
+  $('#realBanner').innerHTML = '<b>'+esc(RL.result_label||'REAL_WORLD_PUBLIC_DATASET')+'</b> — '+esc(RL.separation_note||'') +
+    '<br>backend '+esc(RL.backend||'')+' · per-dataset run_id '+esc(JSON.stringify(RL.per_dataset_run_id||{}))+' · salt_sha256 '+esc((RL.salt_sha256||'').slice(0,24))+'…';
+
+  var host = $('#realBodies');
+  host.innerHTML = '';
+
+  var order = Object.keys(D);
+  order.forEach(function(key){
+    var d = D[key];
+    var a = d.after_remembered, b = d.baseline_stateless, L = d.ledger, cl = d.context_layer || {}, bs = cl.backend_stats || {};
+    var ds = d.dataset || {};
+    var isFly = key.indexOf('flypaper') === 0;
+    var cards = '';
+    if(isFly){
+      cards =
+        '<div class="stat"><div class="k">events · actors · sessions</div><div class="num">'+d.events_total.toLocaleString()+'</div>' +
+          '<div class="sub">'+d.actors+' source IPs · '+d.sessions+' sessions · '+esc(d.adapter.window.first_ts?'window '+new Date(d.adapter.window.first_ts*1000).toISOString().slice(0,16).replace("T"," "):'')+' UTC</div></div>' +
+        '<div class="stat"><div class="k">successful logins stopped</div><div class="num olive">'+a.successful_logins_stopped+' / '+a.successful_logins+'</div>' +
+          '<div class="sub">'+num(a.successful_logins_stopped_rate_pct,2)+'% · stateless '+b.successful_logins_stopped+' / '+a.successful_logins+'</div></div>' +
+        '<div class="stat"><div class="k">weaponisation payoffs stopped</div><div class="num olive">'+a.weapon_payoff_sessions_stopped+' / '+a.weapon_sessions+'</div>' +
+          '<div class="sub">'+num(a.weapon_payoff_stopped_rate_pct,2)+'% of weapon sessions · avg '+num(a.avg_steps_early_to_payoff,2)+' steps early</div></div>' +
+        '<div class="stat"><div class="k">returning sessions blocked</div><div class="num">'+num(d.returning_sessions.blocked_or_step_up_rate_pct,2)+'%</div>' +
+          '<div class="sub">'+d.returning_sessions.total+' sessions after an actor\'s first · '+JSON.stringify(d.returning_sessions.first_event)+'</div></div>';
+    } else {
+      cards =
+        '<div class="stat"><div class="k">events · actors</div><div class="num">'+d.events_total.toLocaleString()+'</div>' +
+          '<div class="sub">'+d.actors+' source IPs · '+esc(d.adapter.window.first_ts?'window '+new Date(d.adapter.window.first_ts*1000).toISOString().slice(0,16).replace("T"," "):'')+' UTC</div></div>' +
+        '<div class="stat"><div class="k">failed logins → decisions</div><div class="num">'+a.decisions.block_memory+' + '+a.decisions.step_up+'</div>' +
+          '<div class="sub">block_memory + step_up of '+d.events_total+' events (allow '+a.decisions.allow+') · stateless blocked '+b.events_blocked+'</div></div>' +
+        '<div class="stat"><div class="k">brute-force actors</div><div class="num">'+a.brute_force_actors+'</div>' +
+          '<div class="sub">≥3 attempts: first step-up at attempt '+esc(JSON.stringify(a.brute_force_actors_first_step_up_at_attempt))+' · first block at '+esc(JSON.stringify(a.brute_force_actors_first_block_at_attempt))+'</div></div>' +
+        '<div class="stat"><div class="k">accepted login (legit)</div><div class="num olive">'+(a.accepted_login_events.length?esc(a.accepted_login_events[0].decision):'—')+'</div>' +
+          '<div class="sub">score '+esc(a.accepted_login_events.length?a.accepted_login_events[0].memory_score:'—')+' · no prior failures from that IP</div></div>';
+    }
+
+    var html =
+      '<div class="card mt">' +
+        '<div class="section-head" style="margin-bottom:8px">' +
+          '<div><div class="eyebrow">'+esc(ds.kind||'REAL_WORLD_PUBLIC_DATASET')+'</div>' +
+            '<h3 style="font-size:19px">'+esc(ds.name)+'</h3>' +
+            '<div class="tiny">'+esc(ds.url)+' · '+esc(ds.license)+' · sample '+esc(ds.sample)+'</div></div>' +
+          '<div><span class="chip olive">LIVE MEKO '+(cl.degraded===false?'· degraded false':(cl.degraded===true?'· DEGRADED':'· sqlite'))+'</span></div>' +
+        '</div>' +
+        '<div class="statrow" style="margin-bottom:10px">'+cards+'</div>' +
+        '<div class="grid2">' +
+          '<div class="card" style="background:var(--bg2)"><div class="k mb">EVENTS → DECISIONS</div>' +
+            '<div class="kv"><dt>events</dt><dd>'+d.events_total.toLocaleString()+' · '+esc(JSON.stringify(d.event_kinds))+'</dd>' +
+            '<dt>before (stateless)</dt><dd>blocked '+b.events_blocked+' / '+d.events_total+'</dd>' +
+            '<dt>after (memory)</dt><dd>'+esc(JSON.stringify(a.decisions))+'</dd>' +
+            '<dt>ledger</dt><dd>clusters '+L.clusters+' · confirmed '+L.confirmed_clusters+' · chain_valid '+L.chain_valid+' · patterns '+(L.patterns==null?'—':L.patterns)+' · traces '+(L.traces==null?'—':L.traces)+'</dd>' +
+            '<dt>cold start</dt><dd>'+esc(JSON.stringify(isFly ? d.cold_start.first_event : '—'))+'</dd>' +
+            '<dt>thin evidence</dt><dd>'+d.thin_evidence.actors+' actors · '+d.thin_evidence.events+' events · '+esc(JSON.stringify(d.thin_evidence.decisions))+'</dd>' +
+            '<dt>adapter raw</dt><dd>'+esc(JSON.stringify(d.adapter.raw))+'</dd>' +
+            '<dt>context layer</dt><dd>'+esc(JSON.stringify({signals_written:cl.signals_written,searches:cl.searches,patterns_written:cl.patterns_written,traces_written:cl.traces_written,backend_errors:cl.backend_errors,degraded:cl.degraded,avg_latency_ms:bs.avg_latency_ms,requests:bs.requests}))+'</dd></div></div>' +
+          '<div class="card" style="background:var(--bg2)"><div class="k mb">SAMPLE DECISION ROWS (hash prefixes only)</div>' +
+            '<div class="tblwrap"><table class="tbl"><thead><tr><th>#</th><th>kind</th><th>label</th><th>decision</th><th class="r">score</th></tr></thead><tbody>' +
+            d.sample_rows.map(function(r){ return '<tr><td class="m">'+r.i+'</td><td class="m">'+esc(r.kind)+'</td><td class="m">'+esc(r.label)+'</td>' +
+              '<td class="m '+(r.decision==='block_memory'?'rusttx':(r.decision==='step_up'?'goldtx':''))+'">'+esc(r.decision)+'</td><td class="m r">'+num(r.memory_score,2)+'</td></tr>'; }).join('') +
+            '</tbody></table></div>' +
+            '<div class="tiny mt">actor_ref '+esc(d.sample_rows.length?d.sample_rows[0].actor_ref:'')+' = first 12 hex of the salted SHA-256 of the source IP · no raw identifier in this file</div></div>' +
+        '</div>' +
+      '</div>';
+    host.insertAdjacentHTML('beforeend', html);
+  });
+
+  /* mapping table (from the flypaper adapter meta, shared by the doc) */
+  var fk = null; Object.keys(D).forEach(function(k){ if(k.indexOf('flypaper')===0) fk = D[k]; });
+  if(fk){
+    var m = fk.adapter.mapping || {};
+    var w = DATA.meta.kind_weights;
+    $('#realMapping').innerHTML = '<thead><tr><th>real observable</th><th>signal kind</th><th class="r">weight</th></tr></thead><tbody>' +
+      Object.keys(m).map(function(k){
+        var kind = m[k];
+        return '<tr><td class="m">'+esc(k)+'</td><td class="m">'+esc(kind)+'</td><td class="m r">'+(w[kind]!=null?w[kind]:'—')+'</td></tr>';
+      }).join('') + '</tbody>';
+
+  }
+})();
+
+/* boot */
+if(location.hash){ var h = location.hash.slice(1); if(document.getElementById('panel-'+h)) showTab(h); }
+selectScenario(0);
+})();
+</script>
+</body>
+</html>
