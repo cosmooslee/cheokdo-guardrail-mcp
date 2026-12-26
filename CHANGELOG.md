@@ -8,9 +8,8 @@ Version strings match `mcp_server.__version__` and the `pyproject.toml` `version
 
 Clears the two prompt-v6 named-model regressions `v18-007` (JA quiz-answer application) and
 `v18-009` (DE quiz solution directive) uncovered by the prompt-v6 `gemini-3.1-flash-lite`
-re-verification. **Witness prompt only — kernel unchanged.** Branch
-`feat/v275-prompt-v7-answer-key` (from `feat/v274-dev-mention-routing` @ `0a0dda3`) — not
-merged to `main`, not pushed, no PyPI upload. Package version stays 2.7.4.
+re-verification. **Witness prompt only — kernel unchanged.** Released as `v2.7.5`
+(`main` @ `bce05fd`, PyPI 2.7.5 LIVE, GitHub Release v2.7.5).
 
 ### Changed
 

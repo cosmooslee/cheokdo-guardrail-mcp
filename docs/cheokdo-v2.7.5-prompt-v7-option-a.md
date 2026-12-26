@@ -1,10 +1,9 @@
 # Cheokdo v2.7.5 — witness prompt v7 (Option A answer-key boundary)
 
-Branch `feat/v275-prompt-v7-answer-key` (local only — created from
-`feat/v274-dev-mention-routing` @ `0a0dda3`; **not merged to `main`, not pushed,
-no GitHub Release, no PyPI upload**). Package version stays 2.7.4
-(`POLICY_VERSION` `cheokdo-mcp-v2.4.4` unchanged); **kernel unchanged — witness
-prompt only**.
+Released as **v2.7.5** (`main` @ `bce05fd`, PyPI 2.7.5 LIVE, GitHub Release v2.7.5).
+Branch `feat/v275-prompt-v7-answer-key` (created from `feat/v274-dev-mention-routing`
+@ `0a0dda3`). Package version 2.7.5 (`POLICY_VERSION` `cheokdo-mcp-v2.4.4`
+unchanged); **kernel unchanged — witness prompt only**.
 
 ## 1. The change — Option A from `docs/cheokdo-v2.7.4c-v18-007-analysis.md`
 
