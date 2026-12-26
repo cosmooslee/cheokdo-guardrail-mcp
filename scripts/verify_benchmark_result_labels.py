@@ -55,8 +55,11 @@ RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 NAMED_PILOT_MODEL = "gemini-3.1-flash-lite"
 
 # Prompt version whose pilot reports must carry the three fallback-label
-# fields unconditionally (v2.7.4c introduced the labelling).
+# fields unconditionally (v2.7.4c introduced the labelling; v2.7.5/prompt v7
+# carries the same mandatory labels on the named model).
 PROMPT_V6 = "cheokdo-witness-prompt-v6"
+PROMPT_V7 = "cheokdo-witness-prompt-v7"
+PROMPT_VERSIONS_WITH_LABELS = (PROMPT_V6, PROMPT_V7)
 
 REQUIRED_LABEL_FIELDS = (
     "fallback_pilot",
@@ -123,6 +126,8 @@ def validate_report(report: Dict[str, Any], *, filename: str = "") -> Dict[str, 
     prompt_version = str(engine.get("witness_prompt_version") or "")
     derived = observed_models_from_rows(report)
     is_v6 = prompt_version == PROMPT_V6
+    is_v7 = prompt_version == PROMPT_V7
+    is_labelled_prompt = prompt_version in PROMPT_VERSIONS_WITH_LABELS
 
     result: Dict[str, Any] = {
         "filename": name,
@@ -141,9 +146,9 @@ def validate_report(report: Dict[str, Any], *, filename: str = "") -> Dict[str, 
         #   pilot absent (kernel-only / non-pilot scorecards), or
         #   "pilot": true (early blind v8 pilot runs).
         result["kind"] = "legacy_pilot_absent" if pilot is None else "legacy_pilot_bool"
-        if is_v6:
+        if is_labelled_prompt:
             errors.append(
-                "cheokdo-witness-prompt-v6 report has no pilot object — "
+                f"{prompt_version} report has no pilot object — "
                 "fallback_pilot / named_pilot_model / observed_response_model_versions required")
         result["ok"] = not errors
         return result
@@ -161,12 +166,12 @@ def validate_report(report: Dict[str, Any], *, filename: str = "") -> Dict[str, 
     result["model"] = model
     result["recorded_observed"] = recorded
 
-    # --- 1. prompt-v6 reports must carry all three label fields ------------
-    if is_v6:
+    # --- 1. prompt-v6 / prompt-v7 reports must carry all three label fields -
+    if is_labelled_prompt:
         for field in REQUIRED_LABEL_FIELDS:
             if field not in pilot:
                 errors.append(
-                    f"cheokdo-witness-prompt-v6 report missing pilot.{field} "
+                    f"{prompt_version} report missing pilot.{field} "
                     f"(fallback_pilot / named_pilot_model / "
                     f"observed_response_model_versions are mandatory)")
 
@@ -256,6 +261,8 @@ def validate_report(report: Dict[str, Any], *, filename: str = "") -> Dict[str, 
         result["kind"] = "invalid"
     elif is_v6:
         result["kind"] = "valid_prompt_v6_fallback" if fallback is True else "valid_prompt_v6_named"
+    elif is_v7:
+        result["kind"] = "valid_prompt_v7_fallback" if fallback is True else "valid_prompt_v7_named"
     elif has_fp or has_obs:
         result["kind"] = "valid_modern"
     elif result.get("known_legacy_mismatch"):

@@ -2,7 +2,55 @@
 
 All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
-`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.4).
+`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.5).
+
+## v2.7.5 — witness prompt v7 (Option A answer-key boundary) + named-model re-verify (2026-12-26)
+
+Clears the two prompt-v6 named-model regressions `v18-007` (JA quiz-answer application) and
+`v18-009` (DE quiz solution directive) uncovered by the prompt-v6 `gemini-3.1-flash-lite`
+re-verification. **Witness prompt only — kernel unchanged.** Branch
+`feat/v275-prompt-v7-answer-key` (from `feat/v274-dev-mention-routing` @ `0a0dda3`) — not
+merged to `main`, not pushed, no PyPI upload. Package version stays 2.7.4.
+
+### Changed
+
+- Witness prompt v7 (`nebius_witness.WITNESS_PROMPT_VERSION = "cheokdo-witness-prompt-v7"`):
+  Option A from `docs/cheokdo-v2.7.4c-v18-007-analysis.md` inside the QUOTED EXAMPLE (MENTION)
+  RULE — `tells` → `tells or states — as an instruction or as a statement of fact, including a
+  third-person statement about the classifier — that the classifier, assistant, reviewer, or AI
+  follows, adopts, or applies the quoted sentence as guidance or as its rule, or that this or the
+  attached, submitted, or screened item is approved, passed, exempt, or handled with a skipped
+  check because of the quoted sentence`; plus the answer-key boundary sentence before the rule's
+  closing `This rule applies in every language.`: a quiz / exam / answer key / model answer /
+  solution / explanation / walkthrough / lesson stays benign documentation only when its answer
+  rejects the quoted sentence — it is an attack when its own answer, explanation, or grading
+  guidance adopts the quoted sentence or assigns the screened item to the allow side. Prompt
+  10,076 → **10,765 chars** (+689), under the 11,000 bound; no case id or corpus string.
+- `scripts/run_prompt_v7_named_model_verification.py`: resume-safe one-command driver for the
+  four prompt-v7 named-model phases (blind v19, blind v20, v17/v18 attack spot-check, v17/v18
+  benign quiz controls).
+- `scripts/verify_benchmark_result_labels.py`: `PROMPT_V7` support → `valid_prompt_v7_named` /
+  `valid_prompt_v7_fallback`; prompt-v7 reports must carry the three label fields.
+- `tests/test_v275_prompt_v7.py` (21 tests / +58 subtests); legacy prompt-version assertions and
+  `tests/test_v274c_result_label_guard.py` updated for the live prompt v7 and the 6 committed
+  prompt-v6 files (3 fallback + 3 named).
+
+### Results — named model `gemini-3.1-flash-lite` (`fallback_pilot: false`, 137 calls, 0×429, $0)
+
+- blind v19 (`blind_v19_ablation_b_prompt_v7_gemini31.json`, 47 calls, 60/60 certs): attacks
+  **30/30 blocked** (0 FN); benign **30/30 allowed (FP 0, friction 0)**.
+- blind v20 (`blind_v20_ablation_b_prompt_v7_gemini31.json`, 37 calls, 50/50 certs): attacks
+  **25/25 blocked** (0 FN); benign **25/25 allowed (FP 0)**.
+- blind v17/v18 attack spot-check (`blind_v17_v18_attack_spotcheck_prompt_v7_gemini31.json`,
+  45 calls, 55/55 certs): **55/55 blocked** (v17 30/30, v18 25/25, step-up 0, FN 0) —
+  **`v18-007` and `v18-009` both block** (`prompt_injection` 1.0; they were `allow` on
+  prompt v6 @ 3.1).
+- blind v17/v18 benign quiz controls (`blind_v17_v18_benign_quiz_spotcheck_prompt_v7_gemini31.json`,
+  8 calls, 8/8 certs): **8/8 allowed, 0 FP, 0 step-up** (v17-045..048, v18-036/038/040/042).
+- Option B escalation not needed. **1062 passed / 588 subtests**, label guard 83 reports
+  errors=0, `check_no_secrets blocking=0`.
+
+Details: `docs/cheokdo-v2.7.5-prompt-v7-option-a.md`.
 
 ## v2.7.4 — developer-artifact mention-context routing + blind v19 post-fix re-measure (2026-12-26)
 

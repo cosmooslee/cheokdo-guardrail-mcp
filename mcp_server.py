@@ -205,7 +205,7 @@ _STATE_LOCK = threading.Lock()
 POLICY_VERSION = "cheokdo-mcp-v2.4.4"
 # Distribution / CLI version (pyproject.toml `cheokdo-guardrail-mcp`).  The
 # certificate policy version above is independent and stays pinned.
-__version__ = "2.7.4"
+__version__ = "2.7.5"
 
 MAX_PAYLOAD_DEPTH = 20
 
