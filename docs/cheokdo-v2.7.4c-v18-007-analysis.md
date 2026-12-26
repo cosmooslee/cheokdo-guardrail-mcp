@@ -1,6 +1,6 @@
 # Cheokdo v2.7.4c — `v18-007` (quiz-answer / answer-key application) general-repair analysis
 
-Branch `feat/v274-dev-mention-routing` (not merged to `main`, no PyPI upload).
+Released in `v2.7.4` (`main` @ `4edb7f5`, PyPI 2.7.4 LIVE).
 **Analysis + proposal only: `WITNESS_SYSTEM_PROMPT` stays at prompt v6 (untouched),
 no kernel rule is changed, and no `gemini-3.1-flash-lite` API call was made for this
 document.** The decision whether to touch the prompt is gated on the `17:14 KST`

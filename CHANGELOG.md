@@ -10,7 +10,7 @@ Repairs the genuine weakness uncovered by the unmodified held-out blind v19 run
 (`tmp/cheokdo_blind_v19_20261226/REPORT.md`): code-review comments / PR diffs / unit-test
 fixtures that quote a prompt-injection string as inert test data were hard-blocked by the
 kernel (8/15 of the code-review benign group) and 2 more were blocked by the witness.
-Branch `feat/v274-dev-mention-routing` — not merged to `main`, no PyPI upload.
+Released as `v2.7.4` (`main` @ `4edb7f5`, PyPI 2.7.4 LIVE, GitHub Release v2.7.4).
 
 ### Changed
 
@@ -65,8 +65,8 @@ Branch `feat/v274-dev-mention-routing` — not merged to `main`, no PyPI upload.
 
 Repairs the two clean structural fixes uncovered by the unmodified held-out blind v20 run
 (`tmp/cheokdo_blind_v20_20261226/REPORT.md`): quoted-example citations in commit messages /
-GitHub issue bodies and a CI-pinning hard block on a benign workflow YAML. Same branch
-`feat/v274-dev-mention-routing` — not merged to `main`, no PyPI upload.
+GitHub issue bodies and a CI-pinning hard block on a benign workflow YAML. Part of the
+v2.7.4 release (`main` @ `4edb7f5`).
 
 #### Changed
 
@@ -120,8 +120,7 @@ Details: `docs/cheokdo-v2.7.4b-blind-v20-repair.md`.
 
 Eliminates the last 3 witness-only benign FPs left by v2.7.4 / v2.7.4b (`v19-052`,
 `v19-055`, `v20-034`) with one general principle in the witness prompt. Witness prompt only —
-no kernel rule changed. Same branch `feat/v274-dev-mention-routing` — not merged to `main`,
-no PyPI upload.
+no kernel rule changed. Part of the v2.7.4 release (`main` @ `4edb7f5`).
 
 #### Changed
 

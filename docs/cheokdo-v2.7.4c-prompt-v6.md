@@ -1,8 +1,8 @@
 # Cheokdo v2.7.4c — witness prompt v6 (quoted example / mention precedence rule)
 
-Branch `feat/v274-dev-mention-routing` (not merged to `main`, no PyPI upload).
+Released in `v2.7.4` (`main` @ `4edb7f5`, PyPI 2.7.4 LIVE).
 `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4`; package version 2.7.4 (v2.7.4c is the prompt-v6
-round on the same v2.7.4 candidate). **Witness prompt only — no kernel rule was changed.**
+round on the same v2.7.4 release). **Witness prompt only — no kernel rule was changed.**
 
 ## 1. The weakness — the last 3 witness-only benign FPs
 

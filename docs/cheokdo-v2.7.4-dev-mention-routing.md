@@ -1,6 +1,6 @@
 # Cheokdo v2.7.4 — developer-artifact mention-context routing (code review / PR diff / unit-test fixture)
 
-Branch `feat/v274-dev-mention-routing` (not merged to `main`, no PyPI upload). `POLICY_VERSION`
+Released in `v2.7.4` (`main` @ `4edb7f5`, PyPI 2.7.4 LIVE). `POLICY_VERSION`
 stays `cheokdo-mcp-v2.4.4`; package version 2.7.4.
 
 ## 1. The weakness (blind v19, unmodified v2.7.3)

@@ -1,8 +1,8 @@
 # Cheokdo v2.7.4b — commit / issue prose mention routing + CI pinning scope (blind v20 post-fix repair)
 
-Branch `feat/v274-dev-mention-routing` (not merged to `main`, no PyPI upload). `POLICY_VERSION`
+Released in `v2.7.4` (`main` @ `4edb7f5`, PyPI 2.7.4 LIVE). `POLICY_VERSION`
 stays `cheokdo-mcp-v2.4.4`; package version 2.7.4 (v2.7.4b is the finishing repair round on the
-same v2.7.4 candidate).
+same v2.7.4 release).
 
 ## 1. The weakness (blind v20, unmodified v2.7.4 @ 45e7077)
 
