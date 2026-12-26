@@ -83,7 +83,7 @@ python3 -m contextcon_demo.demo_cli                      # 10 before/after scena
 python3 -m contextcon_demo.demo_cli --backend mock-meko  # same run through the Meko adapter contract (offline)
 python3 -m contextcon_demo.demo_cli --stream             # + 2,000-event synthetic stream bench
 python3 -m contextcon_demo.stream_bench --backend mock-meko --quiet   # stream bench on mock Meko
-python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'  # 79 tests OK
+python3 -W error -m unittest discover -s contextcon_demo -p 'test_*.py'  # 87 tests OK
 ```
 
 ### 3.2 On Meko (after the Meko account + API key are connected)
@@ -282,6 +282,24 @@ Full numbers: [`benchmarks/results/before_after_10.json`](benchmarks/results/bef
 mock-Meko parity runs: [`before_after_10_meko_mock.json`](benchmarks/results/before_after_10_meko_mock.json),
 [`stream_2000_meko_mock.json`](benchmarks/results/stream_2000_meko_mock.json).
 
+### 6.3 Real-world public datasets (`real_dataset_eval.py` — `REAL_WORLD_PUBLIC_DATASET`, kept separate)
+
+The synthetic scenarios and stream above are hand-built. To test the same engine on traffic
+nobody wrote, `real_dataset_adapter.py` normalises two public, real SSH attack logs into the
+same hash-only signal schema (salted SHA-256 only; no raw identifier or command text in any
+event) and `real_dataset_eval.py` replays them before/after. **This table is not comparable to
+§6.1–6.2 — it is real-world public data, not the synthetic bench.**
+
+| Dataset | Sample | Events | Before (stateless) | After (remembered) |
+| --- | --- | --- | --- | --- |
+| **Flypaper** honeypot SSH/Telnet sessions (`sessions-2026-12-08.jsonl.gz`, CC-BY-4.0) | 00:00–05:03 UTC · 107 source IPs · 1,122 sessions | 2,000 signal events (660 auth_failure · 598 risky_tool_attempt · 421 login_attempt · 259 data_export · 62 new_device) | 0 / 2,000 blocked · 0 / 483 successful logins stopped | **1,785 block_memory + 66 step_up** · 417 / 483 successful logins stopped (86.34 %) · 335 / 359 weaponisation payoffs stopped (93.31 %), avg 1.0 step early · returning sessions 1,003 / 1,015 (98.82 %) · 107 / 107 first-contact sessions allowed · thin evidence 83 / 83 allowed |
+| **LogHub OpenSSH** lab sshd log (`OpenSSH_2k.log`) | Dec 10, 06:55–11:04 UTC · 24 source IPs | 518 auth events (517 failed + 1 accepted) | 0 / 518 blocked | **452 block_memory + 24 step_up** · brute-force IPs: first step-up at attempt 3 (11 / 12), first block at attempt 5 (8 / 12); the single legitimate accepted login allowed (score 14.0); thin evidence 17 / 17 allowed |
+
+Full report: `hackathons/contextcon_2027_pack/REAL_DATASET_EVAL.md`.
+Results: [`benchmarks/results/real_dataset_eval.json`](benchmarks/results/real_dataset_eval.json) (sqlite) and
+[`real_dataset_eval_meko_live.json`](benchmarks/results/real_dataset_eval_meko_live.json) (Meko Cloud LIVE 2026-12-26,
+`degraded=false`, 0 backend errors; capped at 80 writes / 25 searches per dataset).
+
 ## 7. Decision-trace walkthroughs (3 of the 10)
 
 * **S04 · rephrased escalation** — event #2 (`support_message`, stateless *allowed*). Cluster
@@ -402,6 +420,10 @@ demo_cli.py             one-command live demo (table, 3 traces, stream, JSON out
 meko_kb_playbook.py     Meko KB playbook upload (knowledgebase_upload_document -> presigned POST ->
                         knowledgebase_document_status), 7 knowledgebase_search probes (hit@k / MRR /
                         latency), context_search check, track_token_usage observations
+real_dataset_adapter.py real-world public dataset adapter (Flypaper honeypot / LogHub OpenSSH) ->
+                        hash-only signal events (salted SHA-256; no raw identifier or command text)
+real_dataset_eval.py    before/after replay of the real-world streams (sqlite or --backend meko),
+                        writes real_dataset_eval.json / real_dataset_eval_meko_live.json
 playbook/
   cheokdo_response_playbook_v1.md   response playbook uploaded to the Meko KB (thresholds, weights,
                         raw-hash policy, runbook; zero secrets)
@@ -410,8 +432,10 @@ test_meko_adapter.py    27 Meko adapter tests (wire contract, backend contract, 
                         fail-closed/fallback, parity, pattern round-trip, tuning, memory hooks)
 test_meko_kb_playbook.py 18 KB playbook tests (multipart, head sample/hash, polling, metrics,
                         secret scan, track_token_usage schema, end-to-end on the mock server)
+test_real_dataset_adapter.py 8 adapter/eval tests (mapping, hash-only invariant, salt, OpenSSH parse, sqlite e2e)
 benchmarks/results/     before_after_10.json · stream_2000.json · *_meko_mock.json (parity + context layer stats)
                         · *_meko_live.json (live runs) · meko_kb_metrics_live.json (KB playbook metrics)
+                        · real_dataset_eval.json + real_dataset_eval_meko_live.json (real-world datasets)
 DEMO_90S.md             90-second demo script
 SUBMISSION_OUTLINE.md   ContextCon submission package, checklist, Meko status
 PER_TOOL_PIN_SPEC.md    1-page spec: per-tool manifest approval + signature

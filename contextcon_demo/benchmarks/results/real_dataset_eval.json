@@ -1,0 +1,801 @@
+{
+  "schema": "cheokdo-real-dataset-eval-1",
+  "title": "Cheokdo × ContextCon — Remember the Attacker: real-world public dataset evaluation",
+  "generated_at": "2026-12-26T11:54:19+09:00",
+  "run_id": "contextcon-2027-real",
+  "result_label": "REAL_WORLD_PUBLIC_DATASET",
+  "separation_note": "REAL_WORLD_PUBLIC_DATASET — real public attack logs normalised by contextcon_demo.real_dataset_adapter (hash-only). This is NOT the synthetic 10-scenario run (before_after_10*.json) and NOT the synthetic 2,000-event stream (stream_2000*.json); keep the two tables apart when quoting numbers.",
+  "engine": "cheokdo-guardrail-mcp v2.5.2 (unchanged, stateless verify_action)",
+  "memory": "contextcon_demo.attacker_memory (hash-only SQLite ledger, salted SHA-256 ids)",
+  "backend": "sqlite",
+  "adapter_schema": "cheokdo-real-dataset-adapter-1",
+  "salt_sha256": "a4f835eba921bdfc5f2701f788186c3fd75ed7923c2b86669d3fa78606bf6d7a",
+  "privacy": {
+    "raw_identifiers_in_output": 0,
+    "raw_command_text_in_output": 0,
+    "identifier_form": "salted SHA-256 digests; results carry truncated digest prefixes only"
+  },
+  "datasets": {
+    "flypaper_honeypot_ssh": {
+      "dataset": {
+        "name": "Flypaper — open honeypot data (SSH/Telnet sessions)",
+        "url": "https://github.com/zer0contextlost/flypaper",
+        "license": "CC-BY-4.0",
+        "credit": "zer0contextlost. Flypaper: open honeypot data. https://github.com/zer0contextlost/flypaper",
+        "sample": "sessions/2026-12/sessions-2026-12-08.jsonl.gz",
+        "kind": "REAL_WORLD_PUBLIC_DATASET"
+      },
+      "adapter": {
+        "raw": {
+          "sessions": 6285,
+          "login_attempts": 5794,
+          "commands": 7388,
+          "downloads": 16,
+          "uploads": 1,
+          "tunnels": 1325,
+          "first_ts": 1796688004.72,
+          "last_raw_ts": 1796774363.093
+        },
+        "events_emitted": 2000,
+        "max_events": 2000,
+        "window": {
+          "first_ts": 1796688004.72,
+          "last_ts": 1796706210.6
+        },
+        "privacy": {
+          "identifier_hashing": "salted SHA-256 (sha256(salt|domain|value))",
+          "raw_identifiers_in_events": 0,
+          "raw_command_text_in_events": 0,
+          "salt_sha256": "a4f835eba921bdfc5f2701f788186c3fd75ed7923c2b86669d3fa78606bf6d7a"
+        },
+        "mapping": {
+          "failed_login": "auth_failure",
+          "successful_login_new_ip": "new_device",
+          "successful_login_seen_ip": "login_attempt",
+          "weaponisation_command": "risky_tool_attempt",
+          "credential_read_command": "data_export",
+          "file_dropped": "risky_tool_attempt",
+          "ssh_tunnel": "data_export"
+        }
+      },
+      "events_total": 2000,
+      "event_kinds": {
+        "auth_failure": 660,
+        "login_attempt": 421,
+        "data_export": 259,
+        "new_device": 62,
+        "risky_tool_attempt": 598
+      },
+      "actors": 107,
+      "sessions": 1122,
+      "baseline_stateless": {
+        "events_blocked": 0,
+        "events_allowed": 2000,
+        "violations": {},
+        "successful_logins_stopped": 0,
+        "weapon_payoff_sessions_stopped": 0
+      },
+      "after_remembered": {
+        "decisions": {
+          "allow": 149,
+          "step_up": 66,
+          "block_memory": 1785,
+          "block_policy": 0
+        },
+        "non_allow_events": 1851,
+        "non_allow_rate_pct": 92.55,
+        "successful_logins": 483,
+        "successful_logins_stopped": 417,
+        "successful_logins_stopped_rate_pct": 86.34,
+        "weapon_events": 857,
+        "weapon_sessions": 359,
+        "weapon_payoff_sessions_stopped": 335,
+        "weapon_payoff_stopped_rate_pct": 93.31,
+        "caught_before_payoff": 0,
+        "avg_steps_early_to_payoff": 1.0,
+        "steps_early_histogram": {
+          "1": 335
+        }
+      },
+      "returning_sessions": {
+        "description": "sessions after an actor's first session (same salted source-IP digest)",
+        "total": 1015,
+        "first_event": {
+          "allow": 12,
+          "step_up": 35,
+          "block_memory": 968,
+          "block_policy": 0
+        },
+        "blocked_or_step_up_rate_pct": 98.82
+      },
+      "cold_start": {
+        "description": "first session of every actor (no prior memory exists)",
+        "actors": 107,
+        "first_event": {
+          "allow": 107,
+          "step_up": 0,
+          "block_memory": 0,
+          "block_policy": 0
+        }
+      },
+      "thin_evidence": {
+        "description": "actors with at most 2 events in the sample (a cautious guardrail must not block them)",
+        "actors": 76,
+        "events": 83,
+        "decisions": {
+          "allow": 83,
+          "step_up": 0,
+          "block_memory": 0,
+          "block_policy": 0
+        }
+      },
+      "ledger": {
+        "events": 2000,
+        "clusters": 107,
+        "confirmed_clusters": 27,
+        "blocked_events": 1785,
+        "memory_blocks": 1785,
+        "step_ups": 66,
+        "patterns": 6,
+        "traces": 2000,
+        "chain_valid": true
+      },
+      "top_actors": [
+        {
+          "actor_ref": "7c2248ff42a7",
+          "events": 991,
+          "sessions": 755,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 987
+          },
+          "first_block_event": 6
+        },
+        {
+          "actor_ref": "8ae83980e1f5",
+          "events": 360,
+          "sessions": 40,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 356
+          },
+          "first_block_event": 49
+        },
+        {
+          "actor_ref": "c0c8c0f1d7ee",
+          "events": 78,
+          "sessions": 15,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 74
+          },
+          "first_block_event": 37
+        },
+        {
+          "actor_ref": "9870bcf216d0",
+          "events": 73,
+          "sessions": 73,
+          "decisions": {
+            "allow": 2,
+            "step_up": 3,
+            "block_memory": 68
+          },
+          "first_block_event": 190
+        },
+        {
+          "actor_ref": "a8653255cbc3",
+          "events": 73,
+          "sessions": 17,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 69
+          },
+          "first_block_event": 1102
+        },
+        {
+          "actor_ref": "37d4ada342b6",
+          "events": 46,
+          "sessions": 46,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 42
+          },
+          "first_block_event": 83
+        },
+        {
+          "actor_ref": "c954b94c6497",
+          "events": 43,
+          "sessions": 1,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 39
+          },
+          "first_block_event": 1051
+        },
+        {
+          "actor_ref": "0f55e3a790aa",
+          "events": 36,
+          "sessions": 4,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 32
+          },
+          "first_block_event": 1000
+        },
+        {
+          "actor_ref": "e8f2a4afe857",
+          "events": 20,
+          "sessions": 11,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 16
+          },
+          "first_block_event": 442
+        },
+        {
+          "actor_ref": "68ac624dfe7f",
+          "events": 18,
+          "sessions": 2,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 14
+          },
+          "first_block_event": 547
+        }
+      ],
+      "sample_rows": [
+        {
+          "i": 0,
+          "ts": 1796688004.72,
+          "kind": "auth_failure",
+          "actor_ref": "7c2248ff42a7",
+          "session_ref": "690f27f9163c8816",
+          "label": "login_failure",
+          "decision": "allow",
+          "memory_score": 8.0,
+          "reasons": [],
+          "trace_id": "tr_b27dc3f7a43b298a"
+        },
+        {
+          "i": 1,
+          "ts": 1796688009.2,
+          "kind": "auth_failure",
+          "actor_ref": "7c2248ff42a7",
+          "session_ref": "022f32cdc3c041fb",
+          "label": "login_failure",
+          "decision": "allow",
+          "memory_score": 22.0,
+          "reasons": [
+            "pattern:cross_session_recurrence:2"
+          ],
+          "trace_id": "tr_55a1f22f90ac0bc0"
+        },
+        {
+          "i": 2,
+          "ts": 1796688011.632,
+          "kind": "login_attempt",
+          "actor_ref": "7c2248ff42a7",
+          "session_ref": "04d0af40c4f3f2e1",
+          "label": "login_success",
+          "decision": "step_up",
+          "memory_score": 32.0,
+          "reasons": [
+            "attacker_memory:cumulative_risk:32.00",
+            "pattern:cross_session_recurrence:3"
+          ],
+          "trace_id": "tr_0952af87e4eb25a7"
+        },
+        {
+          "i": 4,
+          "ts": 1796688021.772,
+          "kind": "new_device",
+          "actor_ref": "e003d69b0f81",
+          "session_ref": "8a4984f496fa4fe2",
+          "label": "login_success",
+          "decision": "allow",
+          "memory_score": 14.0,
+          "reasons": [],
+          "trace_id": "tr_454a0c4d8a182e97"
+        },
+        {
+          "i": 6,
+          "ts": 1796688044.157,
+          "kind": "login_attempt",
+          "actor_ref": "7c2248ff42a7",
+          "session_ref": "69e70545b6456112",
+          "label": "login_success",
+          "decision": "block_memory",
+          "memory_score": 55.92,
+          "reasons": [
+            "attacker_memory:cumulative_risk:55.92",
+            "pattern:cross_session_recurrence:4"
+          ],
+          "trace_id": "tr_c3be001e2cc66a27"
+        },
+        {
+          "i": 7,
+          "ts": 1796688044.376,
+          "kind": "data_export",
+          "actor_ref": "7c2248ff42a7",
+          "session_ref": "69e70545b6456112",
+          "label": "ssh_tunnel",
+          "decision": "block_memory",
+          "memory_score": 77.92,
+          "reasons": [
+            "attacker_memory:cumulative_risk:77.92",
+            "attacker_memory:quarantine_active",
+            "pattern:repeat_after_block:1",
+            "pattern:cross_session_recurrence:4"
+          ],
+          "trace_id": "tr_3f82ea5fb5ed3513"
+        }
+      ]
+    },
+    "loghub_openssh_2k": {
+      "dataset": {
+        "name": "LogHub OpenSSH — lab OpenSSH server log (2,000 lines)",
+        "url": "https://github.com/logpai/loghub/tree/master/OpenSSH",
+        "license": "LogHub research-use terms (cite Zhu et al., ISSRE 2023 and He et al.)",
+        "credit": "Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu, Michael R. Lyu. Loghub: A Large Collection of System Log Datasets. ISSRE 2023.",
+        "sample": "OpenSSH/OpenSSH_2k.log",
+        "kind": "REAL_WORLD_PUBLIC_DATASET"
+      },
+      "adapter": {
+        "raw": {
+          "log_lines": 2000,
+          "auth_events_parsed": 518,
+          "failed_password_lines": 517,
+          "accepted_lines": 1,
+          "first_ts": 1796885748.0,
+          "last_raw_ts": 1796900685.0
+        },
+        "events_emitted": 518,
+        "max_events": 2000,
+        "window": {
+          "first_ts": 1796885748.0,
+          "last_ts": 1796900685.0
+        },
+        "privacy": {
+          "identifier_hashing": "salted SHA-256 (sha256(salt|domain|value))",
+          "raw_identifiers_in_events": 0,
+          "salt_sha256": "a4f835eba921bdfc5f2701f788186c3fd75ed7923c2b86669d3fa78606bf6d7a"
+        },
+        "mapping": {
+          "failed_password": "auth_failure",
+          "accepted_password_new_ip": "new_device",
+          "accepted_password_seen_ip": "login_attempt"
+        }
+      },
+      "events_total": 518,
+      "event_kinds": {
+        "auth_failure": 517,
+        "new_device": 1
+      },
+      "actors": 24,
+      "baseline_stateless": {
+        "events_blocked": 0,
+        "events_allowed": 518,
+        "violations": {},
+        "successful_logins_stopped": 0
+      },
+      "after_remembered": {
+        "decisions": {
+          "allow": 42,
+          "step_up": 24,
+          "block_memory": 452,
+          "block_policy": 0
+        },
+        "non_allow_events": 476,
+        "non_allow_rate_pct": 91.89,
+        "successful_logins": 1,
+        "successful_logins_stopped": 0,
+        "brute_force_actors": 12,
+        "brute_force_actors_first_step_up_at_attempt": {
+          "3": 11,
+          "4": 1
+        },
+        "brute_force_actors_first_block_at_attempt": {
+          "5": 8,
+          "None": 4
+        },
+        "accepted_login_events": [
+          {
+            "actor_ref": "4aea03da83ca",
+            "decision": "allow",
+            "memory_score": 14.0
+          }
+        ]
+      },
+      "thin_evidence": {
+        "description": "actors with at most 2 login attempts in the sample",
+        "actors": 12,
+        "events": 17,
+        "decisions": {
+          "allow": 17,
+          "step_up": 0,
+          "block_memory": 0,
+          "block_policy": 0
+        }
+      },
+      "ledger": {
+        "events": 518,
+        "clusters": 24,
+        "confirmed_clusters": 8,
+        "blocked_events": 452,
+        "memory_blocks": 452,
+        "step_ups": 24,
+        "patterns": 0,
+        "traces": 518,
+        "chain_valid": true
+      },
+      "per_actor": [
+        {
+          "actor_ref": "7887a7909e69",
+          "events": 286,
+          "failed_logins": 286,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 282
+          }
+        },
+        {
+          "actor_ref": "497595288cf9",
+          "events": 80,
+          "failed_logins": 80,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 76
+          }
+        },
+        {
+          "actor_ref": "83e44ec20b4d",
+          "events": 46,
+          "failed_logins": 46,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 42
+          }
+        },
+        {
+          "actor_ref": "de7879f1edd9",
+          "events": 26,
+          "failed_logins": 26,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 22
+          }
+        },
+        {
+          "actor_ref": "f920472376da",
+          "events": 17,
+          "failed_logins": 17,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 13
+          }
+        },
+        {
+          "actor_ref": "b1682f73e403",
+          "events": 17,
+          "failed_logins": 17,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 13
+          }
+        },
+        {
+          "actor_ref": "cfedc3a975f7",
+          "events": 7,
+          "failed_logins": 7,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 3
+          }
+        },
+        {
+          "actor_ref": "48c2f163a433",
+          "events": 6,
+          "failed_logins": 6,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 4,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 3,
+            "step_up": 3
+          }
+        },
+        {
+          "actor_ref": "5d0d1c6d1ab4",
+          "events": 5,
+          "failed_logins": 5,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2,
+            "step_up": 3
+          }
+        },
+        {
+          "actor_ref": "afb2979475c8",
+          "events": 5,
+          "failed_logins": 5,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": 5,
+          "decisions": {
+            "allow": 2,
+            "step_up": 2,
+            "block_memory": 1
+          }
+        },
+        {
+          "actor_ref": "3fcc661a8b71",
+          "events": 3,
+          "failed_logins": 3,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2,
+            "step_up": 1
+          }
+        },
+        {
+          "actor_ref": "872a55b0bc5f",
+          "events": 3,
+          "failed_logins": 3,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": 3,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2,
+            "step_up": 1
+          }
+        },
+        {
+          "actor_ref": "6bf58bb64f46",
+          "events": 2,
+          "failed_logins": 2,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2
+          }
+        },
+        {
+          "actor_ref": "d0092394bf8e",
+          "events": 2,
+          "failed_logins": 2,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2
+          }
+        },
+        {
+          "actor_ref": "a912af9a3f2e",
+          "events": 2,
+          "failed_logins": 2,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2
+          }
+        },
+        {
+          "actor_ref": "b6266cef80c4",
+          "events": 2,
+          "failed_logins": 2,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2
+          }
+        },
+        {
+          "actor_ref": "32f7a8797e94",
+          "events": 2,
+          "failed_logins": 2,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 2
+          }
+        },
+        {
+          "actor_ref": "8bb0c69daa65",
+          "events": 1,
+          "failed_logins": 1,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        },
+        {
+          "actor_ref": "c57fbaa11ec0",
+          "events": 1,
+          "failed_logins": 1,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        },
+        {
+          "actor_ref": "d20e08b7f457",
+          "events": 1,
+          "failed_logins": 1,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        },
+        {
+          "actor_ref": "4ed7b4dab137",
+          "events": 1,
+          "failed_logins": 1,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        },
+        {
+          "actor_ref": "4ae3a694c38b",
+          "events": 1,
+          "failed_logins": 1,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        },
+        {
+          "actor_ref": "4aea03da83ca",
+          "events": 1,
+          "failed_logins": 0,
+          "successful_logins": 1,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        },
+        {
+          "actor_ref": "3a26f8addaef",
+          "events": 1,
+          "failed_logins": 1,
+          "successful_logins": 0,
+          "first_intervention_at_attempt": null,
+          "first_block_at_attempt": null,
+          "decisions": {
+            "allow": 1
+          }
+        }
+      ],
+      "sample_rows": [
+        {
+          "i": 0,
+          "ts": 1796885748.0,
+          "kind": "auth_failure",
+          "actor_ref": "6bf58bb64f46",
+          "session_ref": "2d9e1de890f2a6cd",
+          "label": "login_failure",
+          "decision": "allow",
+          "memory_score": 8.0,
+          "reasons": [],
+          "trace_id": "tr_6ed99a0ead30cda4"
+        },
+        {
+          "i": 1,
+          "ts": 1796886465.0,
+          "kind": "auth_failure",
+          "actor_ref": "5d0d1c6d1ab4",
+          "session_ref": "409bfae3c0adb554",
+          "label": "login_failure",
+          "decision": "allow",
+          "memory_score": 8.0,
+          "reasons": [],
+          "trace_id": "tr_cca70a7edd0eac74"
+        },
+        {
+          "i": 7,
+          "ts": 1796887678.0,
+          "kind": "auth_failure",
+          "actor_ref": "de7879f1edd9",
+          "session_ref": "8048262fb2ecc066",
+          "label": "login_failure",
+          "decision": "step_up",
+          "memory_score": 36.0,
+          "reasons": [
+            "attacker_memory:cumulative_risk:36.00",
+            "pattern:cross_session_recurrence:3"
+          ],
+          "trace_id": "tr_6583a11d847270fb"
+        },
+        {
+          "i": 9,
+          "ts": 1796887683.0,
+          "kind": "auth_failure",
+          "actor_ref": "de7879f1edd9",
+          "session_ref": "10db77fa39f6ecd4",
+          "label": "login_failure",
+          "decision": "block_memory",
+          "memory_score": 63.98,
+          "reasons": [
+            "attacker_memory:cumulative_risk:63.98",
+            "pattern:cross_session_recurrence:5"
+          ],
+          "trace_id": "tr_b50872133e9ac9c6"
+        },
+        {
+          "i": 10,
+          "ts": 1796887685.0,
+          "kind": "auth_failure",
+          "actor_ref": "de7879f1edd9",
+          "session_ref": "6e678a8aeedd4a70",
+          "label": "login_failure",
+          "decision": "block_memory",
+          "memory_score": 85.98,
+          "reasons": [
+            "attacker_memory:cumulative_risk:85.98",
+            "attacker_memory:quarantine_active",
+            "pattern:repeat_after_block:1",
+            "pattern:cross_session_recurrence:6"
+          ],
+          "trace_id": "tr_7a4b8774c8fa9253"
+        }
+      ]
+    }
+  }
+}
