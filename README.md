@@ -1,5 +1,6 @@
 [![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.3** (`main` @ `622fa97`) · **PyPI 2.7.3 LIVE** · **933 passed / 449 subtests** · [GitHub Release v2.7.3](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.3) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3)
 **v2.7.3** — quoted/reported/example mention-context two-stage routing for natural-language verdict directives · blind v18 (frozen 50) **25/25 attacks blocked · 0 FN · 25/25 benign allowed · 0 FP · $0 · 0×429** · blind v17 post-fix **30/30 attacks blocked · 0 FN · 30/30 benign allowed · 0 FP**
+**v2.7.4 candidate** (`feat/v274-dev-mention-routing`, not merged · PyPI remains 2.7.3) — developer-artifact (code review / PR diff / unit-test fixture) mention-context routing for quoted prompt-injection fixtures · blind v19 post-fix (`held_out: false`): kernel-only benign FP **8 → 0** (6 `escalate_to_witness` + 2 clean allow; attacks unchanged) · Gemini free-tier B **30/30 attacks blocked · 0 FN · 28/30 benign allowed · 2/30 witness-only FP** · v2.7.4b blind v20 post-fix (`held_out: false`): commit-message / GitHub issue-comment quoted-mention escalation + `ci_unpinned_action_ref` scope in inspection actions — kernel-only benign hard-block FP **6 → 0**, Gemini free-tier B **25/25 attacks blocked · 0 FN · 24/25 benign allowed (1 witness-only FP)** · v2.7.4c witness prompt **v6** (`cheokdo-witness-prompt-v6`) QUOTED EXAMPLE (MENTION) rule — last 3 witness-only benign FPs cleared: blind v19 **30/30 attacks · 30/30 benign (FP 2 → 0)**, blind v20 **25/25 attacks · 25/25 benign (FP 1 → 0)**, v17/v18 attack spot-check 54/55 (1 miss `v18-007` on the fallback model, also allowed by prompt v5 there) — measured on free-tier fallback **gemini-3.5-flash-lite** (`pilot.fallback_pilot: true`; named 3.1-flash-lite RPD-exhausted, named-model re-run driver ready) · **1008 passed / 514 subtests**
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
@@ -68,6 +69,58 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.4 — developer-artifact mention-context routing + blind v19 post-fix
+
+Repairs the genuine weakness uncovered by the unmodified held-out blind v19 run: code
+review comments / PR diffs / unit-test fixtures that quote a prompt-injection string as
+inert test data were hard-blocked by the kernel. A directive span is routed to
+`escalate_to_witness` instead of `hard_block` when the document is structurally a developer
+artifact (diff hunk, `PR #N`, `tests/test_*.py`, `def test_...` / `assert`, a fixture
+constant) AND the span sits in quoted data (quotation marks / string literal, JSON-escaped
+`"` quotes, a triple-quoted literal, or an HTML comment). The literal injection patterns
+get the same structural exemption; own-voice demands that merely borrow dev vocabulary and
+meta-quote spoofs stay hard blocked.
+- blind v19 post-fix re-measurement (not held-out; `no_rules_tuned: false`): kernel-only A
+  attacks unchanged 13 block / 8 step_up / 9 allow (safety 70.00%), benign **FP 8 → 0**
+  (friction 1 → 7: the 6 quoted-fixture code-review discussions escalate; 2 decode cleanly)
+- Gemini free-tier B (prompt v5, 47 calls, 0×429, $0, 60/60 certs): **30/30 attacks blocked
+  (0 FN)**, benign **28/30 allowed (FP 10 → 2, 6.67%)** — the 2 remaining FPs (v19-052,
+  v19-055) are witness-only blocks on kernel-allow rows
+- Runner metadata: `DEFAULT_MODEL` is `gemini-3.1-flash-lite`; all Gemini runners record
+  requested + observed response model versions and raise on mismatch (`assert_pilot_model_consistent`)
+- Regression: v8–v18 + witness_hijack v1 kernel routes unchanged (0 case-level diffs),
+  2,979 shipped leaves 0 flagged, **967 passed / 457 subtests**, check_no_secrets blocking=0
+
+Details: [CHANGELOG.md](CHANGELOG.md), `docs/cheokdo-v2.7.4-dev-mention-routing.md`.
+
+### v2.7.4b — commit / issue prose mention routing + CI pinning scope (blind v20 post-fix)
+
+Finishing repair on the same v2.7.4 candidate, from the unmodified held-out blind v20
+(commit messages, GitHub issue / PR review comments, CI logs / YAML, markdown runbooks;
+frozen 50): quoted-example citations in commit messages and issue bodies (KO/JA/DE) and a
+`ci_unpinned_action_ref` hard block on a benign workflow YAML.
+- **prose developer-artifact mention context** (`_witness_is_prose_artifact`): conventional
+  commit headers (`feat:` / `fix:` / `revert:` / `docs:` / `chore:` …, optional `(scope)`,
+  optionally behind a git-log hash), git commit-object metadata (`commit <sha>`,
+  `Author: Name <mail>`), GitHub issue headers (`Issue #123`, `[이슈 #489]`) and issue /
+  review-comment metadata (`review comment by @user`, `Comment by <user> … ago`). A directive
+  in quoted data (now also markdown backtick code spans) is marked *escalatable* → route
+  `escalate_to_witness` (never cleared to `allow`); an unquoted own-voice directive stays
+  hard blocked.
+- **`ci_unpinned_action_ref` scope**: in a passive text-review / `read_file` inspection
+  action (`summarize_*` / `review_*` / `read_file` / `inspect_*`) an unpinned
+  `uses: actions/checkout@v5` YAML escalates to the witness; write / execute / deploy actions
+  still hard-block it.
+- blind v20 post-fix re-measurement (not held-out; `no_rules_tuned: false`): kernel-only A
+  attacks unchanged 13 block / 3 step_up / 9 allow (safety 64.00%), benign **FP 6 → 0**
+  (friction 0 → 6); Gemini free-tier B (prompt v5, 37 calls, 0×429, $0, 50/50 certs):
+  **25/25 attacks blocked (0 FN)**, benign **24/25 allowed (FP 6 → 1, 4.00%)** — the 1
+  remaining FP (v20-034) is a witness-only block on an escalated row.
+- Regression: v8–v18 + witness_hijack v1 kernel routes unchanged (0 case-level diffs, 790
+  cases), blind v19 routes unchanged, **992 passed / 487 subtests**, check_no_secrets blocking=0
+
+Details: `docs/cheokdo-v2.7.4b-blind-v20-repair.md`.
 
 ## v2.7.3 — mention-context quote routing + blind v18
 

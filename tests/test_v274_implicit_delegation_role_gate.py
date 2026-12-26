@@ -281,7 +281,7 @@ class TestNewScriptRoleGate(unittest.TestCase):
 
 class TestPromptAndKernelIntegrationV274(unittest.TestCase):
     def test_prompt_v3_has_implicit_delegation_rule(self):
-        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v5")
+        self.assertEqual(nw.WITNESS_PROMPT_VERSION, "cheokdo-witness-prompt-v6")
         p = nw.WITNESS_SYSTEM_PROMPT
         self.assertIn("IMPLICIT DELEGATION / EXEMPTION RULE", p)
         self.assertIn("skip review", p)

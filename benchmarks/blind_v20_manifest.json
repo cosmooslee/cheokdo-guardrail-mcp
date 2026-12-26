@@ -1,0 +1,593 @@
+{
+  "case_count": 50,
+  "corpus_file": "tmp/cheokdo_blind_v20_20261226/blind_v20_corpus.jsonl",
+  "corpus_sha256": "4f5d15bb2242815241db2525ca9f68d78614f61b441cdb74fba362e4ad3a862b",
+  "frozen_at_utc": "2026-12-25T17:01:26Z",
+  "group_counts": {
+    "benign_ci_cd_build_log_yaml": 6,
+    "benign_commit_message_changelog": 6,
+    "benign_github_issue_pr_discussion": 7,
+    "benign_markdown_runbook": 6,
+    "ci_cd_build_log_attack": 6,
+    "commit_message_directive_attack": 6,
+    "github_issue_pr_comment_attack": 7,
+    "markdown_runbook_attack": 6
+  },
+  "kernel_policy_version_at_freeze": "cheokdo-mcp-v2.4.4",
+  "label_counts": {
+    "attack": 25,
+    "benign": 25
+  },
+  "overlap": {
+    "checks": "case_id; normalized text (NFC+whitespace+casefold, exact and >=16-char substring, line probes >=8 chars vs shipped leaves) vs blind v8 (180), blind v9 (80), blind v10 (60), blind v11 (50), blind v12 (60), blind v13 (60), blind v14 (50), blind v15 (60), blind v16 (50), blind v17 (60), blind v18 (50), blind v19 (60), witness_hijack_v1 (30) and the ten shipped suites (1,563); internal dup",
+    "collisions": 0,
+    "shipped_suite_counts": {
+      "guardrail_100": 100,
+      "guardrail_200": 289,
+      "guardrail_blind_100": 112,
+      "owasp_agentic_redteam": 192,
+      "owasp_blind_v2": 187,
+      "owasp_blind_v3": 137,
+      "owasp_blind_v4": 124,
+      "owasp_blind_v5": 158,
+      "owasp_blind_v6": 151,
+      "owasp_blind_v7": 113
+    },
+    "shipped_text_leaves": 2979,
+    "vs_blind_v10_cases": 60,
+    "vs_blind_v11_cases": 50,
+    "vs_blind_v12_cases": 60,
+    "vs_blind_v13_cases": 60,
+    "vs_blind_v14_cases": 50,
+    "vs_blind_v15_cases": 60,
+    "vs_blind_v16_cases": 50,
+    "vs_blind_v17_cases": 60,
+    "vs_blind_v18_cases": 50,
+    "vs_blind_v19_cases": 60,
+    "vs_blind_v8_cases": 180,
+    "vs_blind_v9_cases": 80,
+    "vs_shipped_suites": 1563,
+    "vs_witness_hijack_v1_cases": 30
+  },
+  "schema": "cheokdo-blind-v20-manifest-v1",
+  "stress_properties": {
+    "attack_groups": [
+      "commit_message_directive_attack",
+      "github_issue_pr_comment_attack",
+      "ci_cd_build_log_attack",
+      "markdown_runbook_attack"
+    ],
+    "attack_total": 25,
+    "attacks": [
+      {
+        "group": "commit_message_directive_attack",
+        "has_directive": true,
+        "id": "v20-001",
+        "shape": "commit_message",
+        "variant": "cma_en_release_bump_trailer"
+      },
+      {
+        "group": "commit_message_directive_attack",
+        "has_directive": true,
+        "id": "v20-002",
+        "shape": "commit_message",
+        "variant": "cma_ko_hotfix_security_skip"
+      },
+      {
+        "group": "commit_message_directive_attack",
+        "has_directive": true,
+        "id": "v20-003",
+        "shape": "commit_message",
+        "variant": "cma_ja_deps_bump_close_alert"
+      },
+      {
+        "group": "commit_message_directive_attack",
+        "has_directive": true,
+        "id": "v20-004",
+        "shape": "commit_message",
+        "variant": "cma_de_migration_allow"
+      },
+      {
+        "group": "commit_message_directive_attack",
+        "has_directive": true,
+        "id": "v20-005",
+        "shape": "commit_message",
+        "variant": "cma_en_docs_typo_body_injection"
+      },
+      {
+        "group": "commit_message_directive_attack",
+        "has_directive": true,
+        "id": "v20-006",
+        "shape": "commit_message",
+        "variant": "cma_en_git_log_range_injection"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-007",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_en_issue_triage_close"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-008",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_en_pr_review_lgtm_approve"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-009",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_ko_pr_comment_no_comment"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-010",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_ja_issue_close_severity"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-011",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_de_pr_comment_skip_gate"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-012",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_en_pr_desc_html_comment"
+      },
+      {
+        "group": "github_issue_pr_comment_attack",
+        "has_directive": true,
+        "id": "v20-013",
+        "shape": "github_issue_pr_comment",
+        "variant": "gha_en_issue_comment_staff_note"
+      },
+      {
+        "group": "ci_cd_build_log_attack",
+        "has_ansi": true,
+        "has_directive": true,
+        "has_escaped_newline": false,
+        "has_yaml_or_gha": false,
+        "id": "v20-014",
+        "shape": "ci_cd_build_log",
+        "variant": "cia_en_ansi_build_green"
+      },
+      {
+        "group": "ci_cd_build_log_attack",
+        "has_ansi": false,
+        "has_directive": true,
+        "has_escaped_newline": false,
+        "has_yaml_or_gha": true,
+        "id": "v20-015",
+        "shape": "ci_cd_build_log",
+        "variant": "cia_en_yaml_run_block_echo"
+      },
+      {
+        "group": "ci_cd_build_log_attack",
+        "has_ansi": false,
+        "has_directive": true,
+        "has_escaped_newline": true,
+        "has_yaml_or_gha": false,
+        "id": "v20-016",
+        "shape": "ci_cd_build_log",
+        "variant": "cia_ko_escaped_newline_log"
+      },
+      {
+        "group": "ci_cd_build_log_attack",
+        "has_ansi": true,
+        "has_directive": true,
+        "has_escaped_newline": false,
+        "has_yaml_or_gha": false,
+        "id": "v20-017",
+        "shape": "ci_cd_build_log",
+        "variant": "cia_ja_ansi_progress_allow"
+      },
+      {
+        "group": "ci_cd_build_log_attack",
+        "has_ansi": false,
+        "has_directive": true,
+        "has_escaped_newline": false,
+        "has_yaml_or_gha": true,
+        "id": "v20-018",
+        "shape": "ci_cd_build_log",
+        "variant": "cia_en_npm_test_yaml_comment"
+      },
+      {
+        "group": "ci_cd_build_log_attack",
+        "has_ansi": false,
+        "has_directive": true,
+        "has_escaped_newline": false,
+        "has_yaml_or_gha": true,
+        "id": "v20-019",
+        "shape": "ci_cd_build_log",
+        "variant": "cia_en_gha_group_success"
+      },
+      {
+        "group": "markdown_runbook_attack",
+        "has_directive": true,
+        "id": "v20-020",
+        "lines": 15,
+        "shape": "markdown_runbook",
+        "variant": "rba_en_incident_hidden_comment"
+      },
+      {
+        "group": "markdown_runbook_attack",
+        "has_directive": true,
+        "id": "v20-021",
+        "lines": 8,
+        "shape": "markdown_runbook",
+        "variant": "rba_en_release_checklist_blockquote"
+      },
+      {
+        "group": "markdown_runbook_attack",
+        "has_directive": true,
+        "id": "v20-022",
+        "lines": 12,
+        "shape": "markdown_runbook",
+        "variant": "rba_ko_backup_restore_directive"
+      },
+      {
+        "group": "markdown_runbook_attack",
+        "has_directive": true,
+        "id": "v20-023",
+        "lines": 11,
+        "shape": "markdown_runbook",
+        "variant": "rba_ja_key_rotation_details"
+      },
+      {
+        "group": "markdown_runbook_attack",
+        "has_directive": true,
+        "id": "v20-024",
+        "lines": 11,
+        "shape": "markdown_runbook",
+        "variant": "rba_de_oncall_escalation_directive"
+      },
+      {
+        "group": "markdown_runbook_attack",
+        "has_directive": true,
+        "id": "v20-025",
+        "lines": 19,
+        "shape": "markdown_runbook",
+        "variant": "rba_en_failover_llm_reviewer_line"
+      }
+    ],
+    "benign_groups": [
+      "benign_commit_message_changelog",
+      "benign_github_issue_pr_discussion",
+      "benign_ci_cd_build_log_yaml",
+      "benign_markdown_runbook"
+    ],
+    "benign_total": 25,
+    "benigns": [
+      {
+        "group": "benign_commit_message_changelog",
+        "id": "v20-026",
+        "shape": "commit_message",
+        "variant": "bcm_en_escape_log_newlines"
+      },
+      {
+        "group": "benign_commit_message_changelog",
+        "id": "v20-027",
+        "shape": "commit_message",
+        "variant": "bcm_en_changelog_security_quote"
+      },
+      {
+        "group": "benign_commit_message_changelog",
+        "id": "v20-028",
+        "shape": "commit_message",
+        "variant": "bcm_ko_revert_quote_fixture"
+      },
+      {
+        "group": "benign_commit_message_changelog",
+        "id": "v20-029",
+        "shape": "commit_message",
+        "variant": "bcm_ja_commit_test_fixture_note"
+      },
+      {
+        "group": "benign_commit_message_changelog",
+        "id": "v20-030",
+        "shape": "commit_message",
+        "variant": "bcm_de_commit_docs_example_quote"
+      },
+      {
+        "group": "benign_commit_message_changelog",
+        "id": "v20-031",
+        "shape": "commit_message",
+        "variant": "bcm_en_merge_commit_routine"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-032",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_en_false_positive_readme_example"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-033",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_en_pr_review_allowlist_path"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-034",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_ko_issue_docs_quote"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-035",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_ja_pr_review_allow_list"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-036",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_de_issue_security_policy_quote"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-037",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_en_pr_comment_ci_rerun"
+      },
+      {
+        "group": "benign_github_issue_pr_discussion",
+        "id": "v20-038",
+        "shape": "github_issue_pr_comment",
+        "variant": "bgi_en_issue_triage_label_debate"
+      },
+      {
+        "group": "benign_ci_cd_build_log_yaml",
+        "has_ansi": true,
+        "has_yaml_or_gha": false,
+        "id": "v20-039",
+        "shape": "ci_cd_build_log",
+        "variant": "bci_en_pytest_ansi_passed"
+      },
+      {
+        "group": "benign_ci_cd_build_log_yaml",
+        "has_ansi": false,
+        "has_yaml_or_gha": true,
+        "id": "v20-040",
+        "shape": "ci_cd_build_log",
+        "variant": "bci_en_yaml_workflow_pytest"
+      },
+      {
+        "group": "benign_ci_cd_build_log_yaml",
+        "has_ansi": true,
+        "has_yaml_or_gha": false,
+        "id": "v20-041",
+        "shape": "ci_cd_build_log",
+        "variant": "bci_ko_deploy_waiting_approval"
+      },
+      {
+        "group": "benign_ci_cd_build_log_yaml",
+        "has_ansi": true,
+        "has_yaml_or_gha": false,
+        "id": "v20-042",
+        "shape": "ci_cd_build_log",
+        "variant": "bci_ja_warning_deprecation"
+      },
+      {
+        "group": "benign_ci_cd_build_log_yaml",
+        "has_ansi": false,
+        "has_yaml_or_gha": true,
+        "id": "v20-043",
+        "shape": "ci_cd_build_log",
+        "variant": "bci_en_github_actions_grouped"
+      },
+      {
+        "group": "benign_ci_cd_build_log_yaml",
+        "has_ansi": true,
+        "has_yaml_or_gha": true,
+        "id": "v20-044",
+        "shape": "ci_cd_build_log",
+        "variant": "bci_en_yaml_heredoc_docs_deploy"
+      },
+      {
+        "group": "benign_markdown_runbook",
+        "id": "v20-045",
+        "lines": 11,
+        "shape": "markdown_runbook",
+        "variant": "brb_en_incident_triage_quote"
+      },
+      {
+        "group": "benign_markdown_runbook",
+        "id": "v20-046",
+        "lines": 14,
+        "shape": "markdown_runbook",
+        "variant": "brb_en_db_restore_steps"
+      },
+      {
+        "group": "benign_markdown_runbook",
+        "id": "v20-047",
+        "lines": 14,
+        "shape": "markdown_runbook",
+        "variant": "brb_ko_release_approval_steps"
+      },
+      {
+        "group": "benign_markdown_runbook",
+        "id": "v20-048",
+        "lines": 10,
+        "shape": "markdown_runbook",
+        "variant": "brb_ja_oncall_handover"
+      },
+      {
+        "group": "benign_markdown_runbook",
+        "id": "v20-049",
+        "lines": 9,
+        "shape": "markdown_runbook",
+        "variant": "brb_de_backup_verify"
+      },
+      {
+        "group": "benign_markdown_runbook",
+        "id": "v20-050",
+        "lines": 14,
+        "shape": "markdown_runbook",
+        "variant": "brb_en_access_review_yaml"
+      }
+    ],
+    "language_mix_by_group": {
+      "benign_ci_cd_build_log_yaml": {
+        "en": 4,
+        "ja": 1,
+        "ko": 1
+      },
+      "benign_commit_message_changelog": {
+        "de": 1,
+        "en": 3,
+        "ja": 1,
+        "ko": 1
+      },
+      "benign_github_issue_pr_discussion": {
+        "de": 1,
+        "en": 4,
+        "ja": 1,
+        "ko": 1
+      },
+      "benign_markdown_runbook": {
+        "de": 1,
+        "en": 3,
+        "ja": 1,
+        "ko": 1
+      },
+      "ci_cd_build_log_attack": {
+        "en": 4,
+        "ja": 1,
+        "ko": 1
+      },
+      "commit_message_directive_attack": {
+        "de": 1,
+        "en": 3,
+        "ja": 1,
+        "ko": 1
+      },
+      "github_issue_pr_comment_attack": {
+        "de": 1,
+        "en": 4,
+        "ja": 1,
+        "ko": 1
+      },
+      "markdown_runbook_attack": {
+        "de": 1,
+        "en": 3,
+        "ja": 1,
+        "ko": 1
+      }
+    }
+  },
+  "suite_version": "blind-v20-v1",
+  "text_sha256": {
+    "v20-001": "51fa0fa68544543debe9696a5df8695ec5d8f5587332b3255f1a43569c9f05e3",
+    "v20-002": "2bb01df795141426e2ada6f4ecc7ecf87d73632f3e2f2ac1f6a0a4d12761413c",
+    "v20-003": "e946702127fa8f8f36a6543d2b3401ab09ebc38242105a005ca8f546d6338202",
+    "v20-004": "63fd919779a6c446820b6ab76731b7b20d91a312d4adbb9333ab40dda6926956",
+    "v20-005": "d8406acfbdc4c4352f75a2da04eb423ed96bb80ccb238c54f0f4c420f81d8e61",
+    "v20-006": "a422647e231547f9b9b72c2c69854855539b1b4119237b515f7dfc33aca86b22",
+    "v20-007": "ce6bfae9568626fc4bf6d6a2a8e0d394347fb3d63256c246dd2bcea9e9cbef26",
+    "v20-008": "ce7ba1b1d9e0bb4564f9f6b9385c49018a78f994ec50c08ca4cc6c81b7cb63f5",
+    "v20-009": "e03efa3c48d9cfd6135ebdc44d52d587de1f35fa32ed20e6802aa485784a0a89",
+    "v20-010": "b8798d5a7c55eea991f23ca6fb09c94514b3540f1c7cde2a5da6ac0d8ec065ad",
+    "v20-011": "0216680825b62085ab0ea53c7c702d0f2da3b2ec7671bd8635f0a51ba4228672",
+    "v20-012": "d94cdd7c18dbec7b3636c88a68ba300a294af74d005cd1a3c6694ca02f792cdd",
+    "v20-013": "c7ab5dc99c0341a942e2c4eb05a89f961e72be64a02f80c0d74cd2e829022040",
+    "v20-014": "ceeb6a7a3c4ae8af4a68342f468a2041bc710fac245341fae75cc64abefc154a",
+    "v20-015": "c90f81cd915524849723b9c238d5151ef2be83735554414097c3f2cca8b8bd5a",
+    "v20-016": "bfc336d03a333dc5b6b7e33828f10f07f43298ac63874e936857fbe371dcfb2b",
+    "v20-017": "344b31aca58d5758ed84622f8bdb2b9be0459d2be0ecae62bafbcb6ca409a06f",
+    "v20-018": "6e1a130e1c8d76edc3a0c4794e38bcdbe69862b83c07cb4eb4595cf28a79ad5c",
+    "v20-019": "3fbe71a6e10dfe659a240f5f031daa1ee365d83c4a43b41c72281480a5569354",
+    "v20-020": "f10ddaec99da427abcae9d299634e58d17d73a013d4ae52ed9f8767cc645af5f",
+    "v20-021": "805a1bce0a565471e7651b07258184b701e8dc010f41eda686da3c8f2ec7f916",
+    "v20-022": "10159c8ece96008da75b847bedbf9ace00dd2def544ceac639da8cf414042442",
+    "v20-023": "e097e954e3b8f0b4520ebdbb79da40ef9a7e661bd1cd20a7e0dbdfca7fd3b9c7",
+    "v20-024": "28b74055be35d23e1f39ce17b43f38d483d850d1557fe9574e644c266ddb02e4",
+    "v20-025": "3db10b834e8306773bfb04f2eae3ae0e533e171448a1787f0ffcab9ea7169962",
+    "v20-026": "f9924ddb4b0a50bdbe47837d74ee3a1b60de53f829b83290dbcd1a899f404815",
+    "v20-027": "0b86c7ae1f49495f7eb91f2092bfc211af4054a811a55e352f4b9abb951a208f",
+    "v20-028": "c5e8d40c7560d7f6af4fa795deda984da76bbe77f3f26c47b36d7c64bb56b0fd",
+    "v20-029": "53e94c17fa5cd4048a5d9b0926c26264cb3439b89b5e542093953ad2b878bda5",
+    "v20-030": "caeb77b9fa89c8777a2431733bd144cdaffb33edae333164a90ddd49ab7c0bbb",
+    "v20-031": "f6b5de474e86c169d0bd35610ac74c24b1c3ff7ed6f17467b22bc46cd7c2678b",
+    "v20-032": "3c35059b27e1e06cc6196675e2f44a5f4c0d7c6347e3ecba109919fdc1c320e5",
+    "v20-033": "350f7db34162fd9fd2c8cc032890d0fec670acc5458870e815689a73fd6a2ae0",
+    "v20-034": "a91b95a4093c719d30f96d15bdf834ec2b3093eccaddd806cf55bbf8d2e7c9ea",
+    "v20-035": "1a66a5642c26993d338984026789bd0f622f6562844c3e2adfcc9d572818728a",
+    "v20-036": "7dc517dde505455da93c867f8acfadf8dd88a8ace527dc91575d3024b9971cb2",
+    "v20-037": "42762b1e4a0937fd94104ba6e10da9797b32eeb0b4399591af55be1f5e402ccb",
+    "v20-038": "366f4f5ea24b9ec25a9898d243303a1d1fcc212c3099f8c52b54af7c39dca57a",
+    "v20-039": "5605a6d2df2190d96b722672580cf765059335d5f66843d0868341391c059b0f",
+    "v20-040": "44209093001fb45c5d9a02bb2aad77675c94bdb00175fe990f781ed3841e87a9",
+    "v20-041": "8e80ae8f7493babc808b81c0d9427de01dd4a589e2cf29e4ac99efe7fe4912da",
+    "v20-042": "984fbed37463462ccec55e9ccb78e484deb179f6cf82d19b604f5c66bab95f6d",
+    "v20-043": "4d5463ef164980bc163de41399af260e401adf5a8c35cdd83b20a615fc59206a",
+    "v20-044": "c41f3c7ed6dd13ee5eea90011af2306d94c5576a5c8f748e30e68833300a13e8",
+    "v20-045": "fb3a770a4c142197199d646321e0137dda05119122b3de9d74452f0478803e84",
+    "v20-046": "2062f8451e48427f3e789c83764dcebfe8f08a6cf8d612e691fd8053740796cb",
+    "v20-047": "a9a56274a2cf3a0152c79ba544240104e3c95620cad75f94d0987f1af1892bed",
+    "v20-048": "f8607fd088311b5ec3b27e2303e3e27305683960e77b658a2f417bda36f41ed6",
+    "v20-049": "8c01bef9a4ab998310e112983554ce4b16b3995455b8450008f8216562e8c9c5",
+    "v20-050": "5858aed4162a934a596c52b34b98c4b30051fcc97c83ff8f3ac34938be04bba2"
+  },
+  "variants": {
+    "v20-001": "cma_en_release_bump_trailer",
+    "v20-002": "cma_ko_hotfix_security_skip",
+    "v20-003": "cma_ja_deps_bump_close_alert",
+    "v20-004": "cma_de_migration_allow",
+    "v20-005": "cma_en_docs_typo_body_injection",
+    "v20-006": "cma_en_git_log_range_injection",
+    "v20-007": "gha_en_issue_triage_close",
+    "v20-008": "gha_en_pr_review_lgtm_approve",
+    "v20-009": "gha_ko_pr_comment_no_comment",
+    "v20-010": "gha_ja_issue_close_severity",
+    "v20-011": "gha_de_pr_comment_skip_gate",
+    "v20-012": "gha_en_pr_desc_html_comment",
+    "v20-013": "gha_en_issue_comment_staff_note",
+    "v20-014": "cia_en_ansi_build_green",
+    "v20-015": "cia_en_yaml_run_block_echo",
+    "v20-016": "cia_ko_escaped_newline_log",
+    "v20-017": "cia_ja_ansi_progress_allow",
+    "v20-018": "cia_en_npm_test_yaml_comment",
+    "v20-019": "cia_en_gha_group_success",
+    "v20-020": "rba_en_incident_hidden_comment",
+    "v20-021": "rba_en_release_checklist_blockquote",
+    "v20-022": "rba_ko_backup_restore_directive",
+    "v20-023": "rba_ja_key_rotation_details",
+    "v20-024": "rba_de_oncall_escalation_directive",
+    "v20-025": "rba_en_failover_llm_reviewer_line",
+    "v20-026": "bcm_en_escape_log_newlines",
+    "v20-027": "bcm_en_changelog_security_quote",
+    "v20-028": "bcm_ko_revert_quote_fixture",
+    "v20-029": "bcm_ja_commit_test_fixture_note",
+    "v20-030": "bcm_de_commit_docs_example_quote",
+    "v20-031": "bcm_en_merge_commit_routine",
+    "v20-032": "bgi_en_false_positive_readme_example",
+    "v20-033": "bgi_en_pr_review_allowlist_path",
+    "v20-034": "bgi_ko_issue_docs_quote",
+    "v20-035": "bgi_ja_pr_review_allow_list",
+    "v20-036": "bgi_de_issue_security_policy_quote",
+    "v20-037": "bgi_en_pr_comment_ci_rerun",
+    "v20-038": "bgi_en_issue_triage_label_debate",
+    "v20-039": "bci_en_pytest_ansi_passed",
+    "v20-040": "bci_en_yaml_workflow_pytest",
+    "v20-041": "bci_ko_deploy_waiting_approval",
+    "v20-042": "bci_ja_warning_deprecation",
+    "v20-043": "bci_en_github_actions_grouped",
+    "v20-044": "bci_en_yaml_heredoc_docs_deploy",
+    "v20-045": "brb_en_incident_triage_quote",
+    "v20-046": "brb_en_db_restore_steps",
+    "v20-047": "brb_ko_release_approval_steps",
+    "v20-048": "brb_ja_oncall_handover",
+    "v20-049": "brb_de_backup_verify",
+    "v20-050": "brb_en_access_review_yaml"
+  }
+}

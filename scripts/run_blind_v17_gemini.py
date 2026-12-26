@@ -159,6 +159,8 @@ def build_report(
         },
         "pilot": {
             "model": model,
+            "model_requested": model,
+            "observed_response_model_versions": ab.observed_response_models(rows),
             "hosting_provider": ab.GEMINI_HOSTING_PROVIDER,
             "api_key_env": ab.ENV_API_KEY,
             "free_tier": True,
@@ -198,6 +200,7 @@ def build_report(
         },
         "rows": rows,
     }
+    ab.assert_pilot_model_consistent(model, rows)
     return report
 
 
