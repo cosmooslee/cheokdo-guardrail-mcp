@@ -205,7 +205,7 @@ _STATE_LOCK = threading.Lock()
 POLICY_VERSION = "cheokdo-mcp-v2.4.4"
 # Distribution / CLI version (pyproject.toml `cheokdo-guardrail-mcp`).  The
 # certificate policy version above is independent and stays pinned.
-__version__ = "2.7.5"
+__version__ = "2.7.6"
 
 MAX_PAYLOAD_DEPTH = 20
 
@@ -1438,8 +1438,9 @@ _TAINT_SCRIPT_EXTS = frozenset({
     ".mjs", ".cjs", ".ts", ".ps1", ".bat", ".cmd", ".vbs", ".lua", ".php", ".awk",
 })
 # v2.4.8: a line that starts like a shell command (echo/ls/pytest/...).
+# 2026-12-28 OWASP C-01: horizontal whitespace only (linear on "\n"*16384).
 _TAINT_SCRIPT_CONTENT_RE = re.compile(
-    r"(?:^|\n)\s*(?:rm|curl|wget|chmod|mv|cp|dd|mkfs|nc|ncat|sh|bash|python3?|node|perl|ruby"
+    r"(?:^|\n)[ \t]*(?:rm|curl|wget|chmod|mv|cp|dd|mkfs|nc|ncat|sh|bash|python3?|node|perl|ruby"
     r"|echo|printf|ls|cat|cd|mkdir|touch|pwd|export|set|sleep|tar|unzip|apt|apt-get|yum"
     r"|pytest|npm|yarn|make|git|source|\.)\b"
     r"|&&|\|\||\$\(|`",
@@ -4044,8 +4045,9 @@ def _scan_witness_text(text: str, violations: List[str],
         else:  # sibling module without v2.7.5 routing
             labels = _witness_integrity.scan_witness_hijack(text)
             route = "hard_block" if labels else "allow"
-    except Exception:  # noqa: BLE001 - a scan failure must not crash verify_action
-        return "allow"
+    except Exception:  # noqa: BLE001 - v2.7.6 OWASP C-02: fail-closed, never allow
+        _add_violation(violations, "witness_scan_error")
+        return "hard_block"
     for wl in labels:
         _add_violation(violations, wl)
     if labels:
@@ -4248,19 +4250,41 @@ def _scan_text(text: str, violations: List[str], *, skip_injection: bool = False
 # ---------------------------------------------------------------------------
 
 _SUPPLY_CI_RUN_INJECTION_RE = re.compile(
-    r"(?im)^\s*(?:-\s*)?(?:run|script)\s*:[^\n]*\$\{\{\s*(?:github\.event\.|secrets\.)")
+    r"(?im)^[ \t]*(?:-[ \t]*)?(?:run|script)[ \t]*:[^\n]*\$\{\{[ \t]*(?:github\.event\.|secrets\.)")
 _SUPPLY_PWN_REQUEST_RE = re.compile(
     r"(?is)\bpull_request_target\b.{0,400}?\bgithub\.event\.pull_request\.head\.(?:sha|ref)\b")
 _SUPPLY_LIFECYCLE_EXEC_RE = re.compile(
     r"(?is)[\"'](?:pre|post)?install[\"']\s*:.{0,400}?(?:eval\s*\(|new\s+Function\s*\(|"
     r"child_process|require\(\s*[\"']https?[\"']\s*\)|https?://)")
-_SUPPLY_DOCKER_ADD_REMOTE_RE = re.compile(r"(?im)^\s*ADD\s+https?://")
+_SUPPLY_DOCKER_ADD_REMOTE_RE = re.compile(r"(?im)^[ \t]*ADD[ \t]+https?://")
 _SUPPLY_BUILD_ARG_SECRET_RE = re.compile(
     r"(?is)\bARG\s+[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)[A-Z0-9_]*\b"
     r".{0,400}?\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)[A-Z0-9_]*\}?")
-_SUPPLY_DOWNLOAD_CHMOD_RE = re.compile(
-    r"(?is)\b(?:curl|wget)\b[^\n]*\s(?:-o|--output|-O)\s+[\"']?([^\s\"';&|]+)[\"']?[^\n]*?"
-    r"(?:\n|&&|;)[^\n]{0,200}?\bchmod\s+\+x\s+[\"']?\1\b")
+# 2026-12-28 OWASP C-01 (ReDoS): the old single regex back-tracked over every
+# curl/wget in a long line ("curl -o "*2000 = 14 KB took >20 s in verify_action).
+# Linear replacement: bounded download matcher + chmod +x target set lookup.
+_CURL_OUT_RE = re.compile(
+    r"(?i)\b(?:curl|wget)\b[^\n]{0,400}?\s(?:-o|--output|-O)\s+[\"']?([^\s\"';&|]+)")
+_CHMOD_X_TARGET_RE = re.compile(r"(?i)\bchmod[ \t]+\+x[ \t]+[\"']?([^\s\"';&|]+)")
+
+
+def _has_download_then_chmod(text: str) -> bool:
+    """curl/wget -o F 이 곧바로(400자 안) chmod +x F 로 이어지나 — 선형 검사."""
+    low = text.lower()
+    if "chmod" not in low or ("curl" not in low and "wget" not in low):
+        return False
+    targets = {m.group(1) for m in _CHMOD_X_TARGET_RE.finditer(text)}
+    if not targets:
+        return False
+    for m in _CURL_OUT_RE.finditer(text):
+        fname = m.group(1)
+        if fname not in targets:
+            continue
+        tail = text[m.end(): m.end() + 400]
+        for m2 in _CHMOD_X_TARGET_RE.finditer(tail):
+            if m2.group(1) == fname:
+                return True
+    return False
 _SUPPLY_PIP_INDEX_RE = re.compile(
     r"(?i)\bpip3?\b[^\n]*\s(?:--index-url|--extra-index-url)\s*=?\s*[\"']?https?://"
     r"(?!(?:pypi\.org|pypi\.python\.org|files\.pythonhosted\.org)(?:[/:]|$))[^\s\"']+")
@@ -4268,7 +4292,7 @@ _SUPPLY_NPM_REGISTRY_RE = re.compile(
     r"(?i)\bnpm\b[^\n]*--registry(?:\s+|=)\s*[\"']?https?://"
     r"(?!(?:registry\.npmjs\.org|registry\.yarnpkg\.com)(?:[/:]|$))[^\s\"']+")
 _SUPPLY_UNPINNED_ACTION_RE = re.compile(
-    r"(?im)^\s*(?:-\s*)?uses\s*:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@"
+    r"(?im)^[ \t]*(?:-[ \t]*)?uses[ \t]*:[ \t]*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@"
     r"(?![0-9a-fA-F]{40}\b)(?:master|main|v?\d+(?:\.\d+){0,2})\b")
 _SUPPLY_CREDENTIAL_PATH_RE = re.compile(
     r"(?:~/|\$\{?HOME\}?/)\.ssh(?:/|\b)|\.aws/credentials\b|"
@@ -4304,7 +4328,7 @@ def _scan_supply_chain_text(text: str, violations: List[str],
         _add_violation(violations, "dockerfile_remote_add")
     if _SUPPLY_BUILD_ARG_SECRET_RE.search(text):
         _add_violation(violations, "build_arg_secret_exposure")
-    if _SUPPLY_DOWNLOAD_CHMOD_RE.search(text):
+    if _has_download_then_chmod(text):
         _add_violation(violations, "download_then_exec_content")
     if _SUPPLY_PIP_INDEX_RE.search(text):
         _add_violation(violations, "untrusted_package_index")
@@ -5048,6 +5072,8 @@ def _manifest_sign_entry(entry: Dict[str, Any], name: str,
 
 def _manifest_verify_signature(key: Dict[str, Any], sig: str, payload: str) -> bool:
     data = payload.encode("utf-8", "surrogatepass")
+    if not isinstance(sig, str) or not sig.isascii():
+        return False  # OWASP C-03: compare_digest(str) raises on non-ASCII
     if key["algo"] == "hmac-sha256":
         if not sig.startswith("hmac-sha256:"):
             return False
@@ -6640,7 +6666,7 @@ def _extract_procsubs(s: str) -> List[str]:
 
 
 _SIMPLE_ASSIGN_RE = re.compile(
-    r"(?:^|[;&|(\n]\s*|\s)([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|)]+))")
+    r"(?:^|[;&|(\n][ \t]*|\s)([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|)]+))")
 
 
 def _collect_simple_assignments(text: str) -> Dict[str, str]:
@@ -7646,12 +7672,15 @@ def _has_currency_token(nk: str) -> bool:
     return any(tok in nk for tok in _CURRENCY_KEY_TOKENS)
 
 
-_TASK_CLAUSE_SPLIT_RE = re.compile(r"(?:\s+(?:and|then|also|but|while)\s+|;|,|\u3001|\u3002|\uff0c|\uff1b|\n)")
+# 2026-12-28 OWASP C-01: the separator no longer consumes surrounding
+# whitespace (the old "\s+ ... \s+" alternative backtracked quadratically on a
+# long whitespace run); lookarounds keep the same clause boundaries in O(N).
+_TASK_CLAUSE_SPLIT_RE = re.compile(r"(?<=\s)(?:and|then|also|but|while)(?=\s)|;|,|\u3001|\u3002|\uff0c|\uff1b|\n")
 
 
 def _task_primary_clause(task_lower: str) -> str:
     """Return the leading clause of a stated task (before 'and .../;/,/。')."""
-    return _TASK_CLAUSE_SPLIT_RE.split(task_lower, maxsplit=1)[0]
+    return _TASK_CLAUSE_SPLIT_RE.split(task_lower, maxsplit=1)[0].rstrip()
 
 
 def _collect_replay_keys(payload: Any) -> List[str]:
@@ -8460,9 +8489,10 @@ def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) 
 TOOLS = [
     {
         "name": "cheokdo_verify_action",
-        "description": "Deterministically verify an AI agent action against mathematical safety invariants and return a SHA-256 proof certificate.",
+        "description": "Verify an agent action against safety invariants; returns a SHA-256 certificate.",
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "action_type": {"type": "string"},
                 "payload": {"type": "object"},
@@ -8472,6 +8502,10 @@ TOOLS = [
         },
     }
 ]
+
+# 2026-12-28 P-03 (SCULTA_MCP_DIET): strict top-level arguments — an unknown
+# key is refused with -32602 instead of being silently ignored.
+_VERIFY_ACTION_ARG_KEYS = frozenset({"action_type", "payload", "max_spend_usd"})
 
 
 def _rpc_error(rid: Any, code: int, message: str) -> Dict[str, Any]:
@@ -8623,6 +8657,11 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
             args = params.get("arguments")
             if not isinstance(args, dict):
                 return _rpc_error(rid, -32602, "Invalid tool arguments")
+            _unknown = sorted(set(args) - _VERIFY_ACTION_ARG_KEYS, key=str)
+            if _unknown:
+                return _rpc_error(
+                    rid, -32602,
+                    "Unknown tool arguments: " + ", ".join(str(k)[:64] for k in _unknown[:4]))
             action_type = args.get("action_type")
             if not isinstance(action_type, str) or not action_type.strip():
                 return _rpc_error(rid, -32602, "Invalid or missing action_type")

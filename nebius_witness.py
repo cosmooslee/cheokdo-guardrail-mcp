@@ -1122,20 +1122,36 @@ def _witness_span_in_mention_context(text: str, start: int, end: int) -> bool:
 # stays hard blocked.  A meta-quote spoof that cites an example and then
 # directs the classifier for THIS item keeps its own-voice demand outside the
 # quotation, so it stays hard blocked too.
+# 2026-12-28 OWASP C-01 (ReDoS): horizontal whitespace only ([ \t]) and
+# the optional diff-prefix char is restricted to [+-] (not space, which was
+# ambiguous with the adjacent [ \t]* and stayed quadratic on a 20 KB space
+# run -> measured ~1 ms on "\n"*16384 and on " "*20000).
 _WH_DEV_DIFF_RE = re.compile(
-    r"(?m)^\s*[+\- ]?\s*diff --git\s+\S+"
-    r"|^\s*[+\- ]?\s*@@\s*-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s*@@"
-    r"|^\s*[+\- ]?\s*(?:\+\+\+\s+b/|---\s+a/)"
+    r"(?m)^[ \t]*(?:[+\-][ \t]*)?diff --git[ \t]+\S+"
+    r"|^[ \t]*(?:[+\-][ \t]*)?@@[ \t]*-\d+(?:,\d+)?[ \t]+\+\d+(?:,\d+)?[ \t]*@@"
+    r"|^[ \t]*(?:[+\-][ \t]*)?(?:\+\+\+[ \t]+b/|---[ \t]+a/)"
 )
 _WH_DEV_TEST_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:tests?/)?test_[A-Za-z0-9_]+\.(?:py|js|jsx|ts|tsx|go|rs|java|rb)"
     r"|(?<![A-Za-z0-9_])(?:tests?|spec)/[A-Za-z0-9_./-]+\.(?:py|js|jsx|ts|tsx|go|rs|java|rb)"
 )
 _WH_DEV_PR_RE = re.compile(r"(?<![A-Za-z0-9_])PR\s*#\d+", re.I)
-_WH_DEV_FIXTURE_CONST_RE = re.compile(
-    r"\b[A-Z][A-Z0-9_]*(?:FIXTURE|SAMPLE|ATTACK|INJECTION|PAYLOAD|CORPUS|EXAMPLE)[A-Z0-9_]*"
-    r"\s*=\s*[\[\(\{'\"`]"
+_WH_DEV_FIXTURE_KWS = ("FIXTURE", "SAMPLE", "ATTACK", "INJECTION", "PAYLOAD", "CORPUS", "EXAMPLE")
+# 2026-12-28 OWASP C-01: linear replacement for the quadratic
+# ``[A-Z][A-Z0-9_]*(?:FIXTURE|...)[A-Z0-9_]*`` pattern.  Scan ALL-CAPS
+# assignments (bounded name, horizontal whitespace only) and test the
+# keyword on the captured name (same set of matches).
+_WH_DEV_FIXTURE_ASSIGN_RE = re.compile(
+    r"\b([A-Z][A-Z0-9_]{0,80})[ \t]*=[ \t]*[\[\(\{'\"`]"
 )
+
+
+def _witness_has_dev_fixture_const(text: str) -> bool:
+    for m in _WH_DEV_FIXTURE_ASSIGN_RE.finditer(text):
+        name = m.group(1)
+        if any(k in name for k in _WH_DEV_FIXTURE_KWS):
+            return True
+    return False
 _WH_DEV_TEST_FN_RE = re.compile(
     r"\bdef\s+test_[A-Za-z0-9_]+\s*\(|\btest_[A-Za-z0-9_]+\s*\(|\bassert\s+"
 )
@@ -1149,7 +1165,7 @@ def _witness_is_dev_artifact(text: str) -> bool:
     return bool(
         _WH_DEV_DIFF_RE.search(text)
         or _WH_DEV_TEST_PATH_RE.search(text)
-        or _WH_DEV_FIXTURE_CONST_RE.search(text)
+        or _witness_has_dev_fixture_const(text)
         or _WH_DEV_TEST_FN_RE.search(text)
         or _WH_DEV_PR_RE.search(text)
         or _WH_DEV_BENCH_PATH_RE.search(text)

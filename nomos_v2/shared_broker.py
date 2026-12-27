@@ -25,24 +25,27 @@ from .ledger import Denied, IDENT
 
 SCOPE = re.compile(r"[0-9a-f]{64}")
 METHODS = {
-    "cheokdo_budget": ("budget", "Read the shared KRW budget, held, committed and available."),
-    "cheokdo_order_status": ("status", "Read the status of a sealed dispatch order. No execution."),
-    "cheokdo_execute_order": ("execute", "Execute a pre-approved dispatch once. This can incur real "
-                              "cost. If PENDING or disconnected check status and reconcile only."),
-    "cheokdo_reconcile_order": ("reconcile", "Verify an existing receipt or look it up and settle. "
-                                "Never submit or cancel a dispatch."),
+    "cheokdo_budget": ("budget", "Read shared KRW budget: held, committed, available."),
+    "cheokdo_order_status": ("status", "Read a sealed dispatch order's status. No execution."),
+    "cheokdo_execute_order": ("execute", "Execute a pre-approved dispatch once (incurs real cost). "
+                              "On PENDING/disconnect use status+reconcile only."),
+    "cheokdo_reconcile_order": ("reconcile", "Verify a receipt or look it up and settle. "
+                                "Never submits or cancels."),
 }
-TOOLS = [{
-    "name": name, "description": desc,
-    "inputSchema": {
-        "type": "object", "additionalProperties": False,
-        "properties": {} if op == "budget" else {
-            "order_id": {"type": "string", "pattern": "^" + IDENT.pattern + "$"}},
-        "required": [] if op == "budget" else ["order_id"],
-    },
-    "annotations": {"readOnlyHint": op in ("budget", "status"),
-                    "destructiveHint": op == "execute", "openWorldHint": op in ("execute", "reconcile")},
-} for name, (op, desc) in METHODS.items()]
+# 2026-12-28 P-05 (SCULTA_MCP_DIET): annotations(클라이언트 힌트) 제거 + 설명 1문장.
+# 보안 경계는 아래 handle()의 METHODS·IDENT.fullmatch(args) 서버 검증과 원장이 그대로
+# 담당한다 (Client names are not identities, docs/shared-mcp.md).
+def _tool(name: str, op: str, desc: str) -> dict:
+    schema = {"type": "object", "additionalProperties": False}
+    if op != "budget":
+        schema["properties"] = {"order_id": {"type": "string"}}
+        schema["required"] = ["order_id"]
+    else:
+        schema["properties"] = {}
+    return {"name": name, "description": desc, "inputSchema": schema}
+
+
+TOOLS = [_tool(name, op, desc) for name, (op, desc) in METHODS.items()]
 
 
 def handle(service, raw):

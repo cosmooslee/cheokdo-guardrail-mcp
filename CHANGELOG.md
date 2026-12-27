@@ -2,7 +2,51 @@
 
 All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
-`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.5).
+`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.6).
+
+## v2.7.6 — OWASP ReDoS/fail-closed fixes + strict tool arguments + shared-broker schema diet (2026-12-28, candidate)
+
+Candidate on branch `feat/v276-owasp-strict-diet` — not merged to `main`, no PyPI upload
+(PyPI remains 2.7.5). Fixes the two HIGH/one MEDIUM findings of the 2026-12-28 OWASP audit
+(`C-01` ReDoS, `C-02` witness-scan fail-open) plus one LOW (`C-03`) and adds strict
+argument validation to the MCP tool surface. Witness prompt v7 and `POLICY_VERSION`
+(`cheokdo-mcp-v2.4.4`) are unchanged; the kernel verdict logic is unchanged.
+
+### Changed
+
+- **C-01 (HIGH, ReDoS) — quadratic/cubic regexes made linear.** A whitespace run
+  (`"\n" * 16384`) used to take >60 s in `nebius_witness._WH_DEV_DIFF_RE` and >20 s in
+  `verify_action`; both are now ~1 ms / 0.098 s.
+  - `nebius_witness.py`: `_WH_DEV_DIFF_RE` uses horizontal whitespace only (`[ \t]*`)
+    and the optional diff-prefix character is `[+-]` (not space); `_WH_DEV_FIXTURE_CONST_RE`
+    → `_WH_DEV_FIXTURE_ASSIGN_RE` + `_witness_has_dev_fixture_const()` (same match set).
+  - `mcp_server.py`: `_TAINT_SCRIPT_CONTENT_RE`, `_SUPPLY_CI_RUN_INJECTION_RE`,
+    `_SUPPLY_DOCKER_ADD_REMOTE_RE`, `_SUPPLY_UNPINNED_ACTION_RE`, `_SIMPLE_ASSIGN_RE` use
+    horizontal whitespace only; `_TASK_CLAUSE_SPLIT_RE` uses lookarounds (same clause
+    boundaries); `_SUPPLY_DOWNLOAD_CHMOD_RE` → `_CURL_OUT_RE` + `_CHMOD_X_TARGET_RE` +
+    `_has_download_then_chmod()` (same `download_then_exec_content` violation).
+- **C-02 (MEDIUM, fail-open → fail-closed).** `_scan_witness_text` recorded
+  `witness_scan_error` and returns `hard_block` when the witness scan raises (was
+  `return "allow"`), so a broken detector can never silence the witness-hijack signal.
+- **C-03 (LOW).** `_manifest_verify_signature` returns `False` for a non-ASCII signature
+  string (`hmac.compare_digest` used to raise `TypeError`).
+- **P-03 — strict tool arguments.** `cheokdo_verify_action.inputSchema` adds
+  `"additionalProperties": false`; `handle_rpc` rejects unknown top-level arguments with
+  JSON-RPC `-32602 "Unknown tool arguments: …"` (up to 4 keys, 64 chars). Tool description
+  shortened to one sentence (84 → 83 o200k tokens).
+- **P-05 — shared-broker schema diet.** `nomos_v2/shared_broker.py` `TOOLS` drop
+  `annotations` hints and the `order_id` `pattern` hint and use one-sentence descriptions
+  (4 tools 369 → 209 o200k tokens, −43.4%). Server-side `IDENT.fullmatch` validation and
+  the ledger are unchanged.
+- **Version 2.7.6** (`pyproject.toml`, `mcp_server.__version__`, release test asserts);
+  new regression suite `tests/test_v276_owasp_c01_c02.py` (12 offline tests).
+
+### Verification
+
+- `python3 -m pytest -q tests/` → **1,074 passed / 588 subtests** (+12 vs v2.7.5), 39.3 s.
+- `python3 scripts/check_no_secrets.py` → scanned 396 files, **blocking=0** (4 findings:
+  3 placeholders + 1 allowed-marker).
+- Candidate only: branch `feat/v276-owasp-strict-diet`, not merged, no PyPI upload, no tag.
 
 ## v2.7.5 — witness prompt v7 (Option A answer-key boundary) + named-model re-verify (2026-12-26)
 

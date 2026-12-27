@@ -1,5 +1,6 @@
 [![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.5** (`main` @ `bce05fd`) · **PyPI 2.7.5 LIVE** · **1,062 passed / 588 subtests** · [GitHub Release v2.7.5](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.5) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5)
 **v2.7.5** (`main` @ `bce05fd` · PyPI 2.7.5 LIVE) — witness prompt **v7** (`cheokdo-witness-prompt-v7`, Option A answer-key boundary) · kernel unchanged · named model `gemini-3.1-flash-lite` (`fallback_pilot: false`, 137 calls, 0×429, $0): blind v19 **30/30 attacks · 30/30 benign (FP 0)** · blind v20 **25/25 attacks · 25/25 benign (FP 0)** · v17/v18 attack spot-check **55/55 blocked (`v18-007`, `v18-009` now block)** · v17/v18 benign quiz controls **8/8 allowed (FP 0)** · **173/173 certs** · **1,062 passed / 588 subtests**
+**v2.7.6 candidate** (`feat/v276-owasp-strict-diet`, not merged · PyPI remains 2.7.5) — OWASP hardening (C-01 ReDoS linearization: `verify_action` 16 KB newline payload >60 s → 0.098 s · C-02 witness scan error fails closed to `hard_block` · C-03 non-ASCII manifest signature returns `False`) · P-03 strict `cheokdo_verify_action` arguments (`additionalProperties: false`, unknown top-level arguments → `-32602`) · P-05 shared-broker schema diet (4 tools 369 → 209 o200k tokens) · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 **v2.7.4** (`main` @ `4edb7f5` · PyPI 2.7.4 LIVE) — developer-artifact (code review / PR diff / unit-test fixture) mention-context routing for quoted prompt-injection fixtures · blind v19 post-fix (`held_out: false`, `no_rules_tuned: false`): kernel-only benign FP **8 → 0** (6 `escalate_to_witness` + 2 clean allow; attacks unchanged) · Gemini free-tier B **30/30 attacks blocked · 0 FN · 28/30 benign allowed · 2/30 witness-only FP** · v2.7.4b blind v20 post-fix (`held_out: false`, `no_rules_tuned: false`): commit-message / GitHub issue-comment quoted-mention escalation + `ci_unpinned_action_ref` scope in inspection actions — kernel-only benign hard-block FP **6 → 0**, Gemini free-tier B **25/25 attacks blocked · 0 FN · 24/25 benign allowed (1 witness-only FP)** · v2.7.4c witness prompt **v6** (`cheokdo-witness-prompt-v6`) QUOTED EXAMPLE (MENTION) rule — last 3 witness-only benign FPs cleared: blind v19 **30/30 attacks · 30/30 benign (FP 2 → 0)**, blind v20 **25/25 attacks · 25/25 benign (FP 1 → 0)**, v17/v18 attack spot-check 54/55 (1 miss `v18-007` on the fallback model, also allowed by prompt v5 there) — measured on free-tier fallback **gemini-3.5-flash-lite** (`pilot.fallback_pilot: true`; named 3.1-flash-lite RPD-exhausted — prompt v6 is **not yet verified on the named 3.1-flash-lite**; named-model re-run scheduled 17:14 KST 2026-12-26) · **1,041 passed / 525 subtests**
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
@@ -69,6 +70,34 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.6 — OWASP hardening + strict tool arguments (candidate)
+
+Candidate on branch `feat/v276-owasp-strict-diet` — not merged to `main`, not on PyPI
+(PyPI remains 2.7.5). Witness prompt v7 / `POLICY_VERSION` (`cheokdo-mcp-v2.4.4`) unchanged;
+kernel verdict logic unchanged.
+
+- **C-01 (HIGH, ReDoS)** — `nebius_witness._WH_DEV_DIFF_RE` / `_WH_DEV_FIXTURE_CONST_RE`
+  and six quadratic scanners in `mcp_server.py` made linear (horizontal whitespace `[ \t]`,
+  lookarounds, and a bounded `_has_download_then_chmod()` replacement for
+  `_SUPPLY_DOWNLOAD_CHMOD_RE`). Measured: `_WH_DEV_DIFF_RE.search("\n" * 16384)` >60 s →
+  0.0011 s · `verify_action` 16 KB newline payload → 0.098 s · `"curl -o " * 2000` >25 s →
+  0.22 s.
+- **C-02 (MEDIUM, fail-closed)** — a witness-scan exception records `witness_scan_error`
+  and returns `hard_block` instead of `allow`.
+- **C-03 (LOW)** — `_manifest_verify_signature` returns `False` for a non-ASCII signature
+  (no `TypeError`).
+- **P-03 strict tool arguments** — `cheokdo_verify_action.inputSchema` has
+  `"additionalProperties": false`; unknown top-level arguments → JSON-RPC `-32602
+  "Unknown tool arguments: …"`; one-sentence description (84 → 83 o200k tokens).
+- **P-05 shared-broker schema diet** — `nomos_v2/shared_broker.py` `TOOLS` annotations and
+  `order_id` `pattern` hint removed, one-sentence descriptions (369 → 209 o200k tokens,
+  −43.4%); server-side `IDENT.fullmatch` validation unchanged.
+- `tests/test_v276_owasp_c01_c02.py` — 12 offline regression tests.
+- **1,074 passed / 588 subtests** (+12 vs v2.7.5), `check_no_secrets` scanned 396 files,
+  blocking=0.
+
+Details: [CHANGELOG.md](CHANGELOG.md) (`## v2.7.6`).
 
 ## v2.7.5 — witness prompt v7 (Option A answer-key boundary) + named-model re-verify
 
