@@ -4,10 +4,10 @@ All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
 `POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.6).
 
-## v2.7.6 — OWASP ReDoS/fail-closed fixes + strict tool arguments + shared-broker schema diet (2026-12-28, candidate)
+## v2.7.6 — OWASP ReDoS/fail-closed fixes + strict tool arguments + shared-broker schema diet (2026-12-28)
 
-Candidate on branch `feat/v276-owasp-strict-diet` — not merged to `main`, no PyPI upload
-(PyPI remains 2.7.5). Fixes the two HIGH/one MEDIUM findings of the 2026-12-28 OWASP audit
+Released as **v2.7.6** (`main` @ `7adf012`, tag `v2.7.6`, GitHub Release, PyPI 2.7.6 LIVE).
+Fixes the two HIGH/one MEDIUM findings of the 2026-12-28 OWASP audit
 (`C-01` ReDoS, `C-02` witness-scan fail-open) plus one LOW (`C-03`) and adds strict
 argument validation to the MCP tool surface. Witness prompt v7 and `POLICY_VERSION`
 (`cheokdo-mcp-v2.4.4`) are unchanged; the kernel verdict logic is unchanged.
@@ -46,7 +46,7 @@ argument validation to the MCP tool surface. Witness prompt v7 and `POLICY_VERSI
 - `python3 -m pytest -q tests/` → **1,074 passed / 588 subtests** (+12 vs v2.7.5), 39.3 s.
 - `python3 scripts/check_no_secrets.py` → scanned 396 files, **blocking=0** (4 findings:
   3 placeholders + 1 allowed-marker).
-- Candidate only: branch `feat/v276-owasp-strict-diet`, not merged, no PyPI upload, no tag.
+- Released: `main` @ `7adf012`, annotated tag `v2.7.6`, GitHub Release v2.7.6 with wheel/sdist/SHA256SUMS, PyPI 2.7.6 LIVE; `uv build` + `twine check PASSED`.
 
 ## v2.7.5 — witness prompt v7 (Option A answer-key boundary) + named-model re-verify (2026-12-26)
 
