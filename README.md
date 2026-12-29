@@ -1,4 +1,5 @@
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.6** (`main` @ `7adf012`) · **PyPI 2.7.6 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.6](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.6) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6)
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.6.post1** (`main` @ `v2.7.6.post1`) · **PyPI 2.7.6.post1 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.6.post1](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.6.post1) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1)
+**v2.7.6.post1** (`main` @ `v2.7.6.post1` · PyPI 2.7.6.post1 LIVE) — documentation-only re-release of v2.7.6 (code identical to `7adf012`): PyPI description rebuilt from the cleaned README (three stale pre-release lines from the staging branch removed from the 2.7.6 wheel METADATA) · CHANGELOG severity corrected (`C-01` HIGH · `C-02` MEDIUM · `C-03` LOW) + OWASP post-fix totals `CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11` · v2.7.0 staged-label numbering note · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 **v2.7.6** (`main` @ `7adf012` · PyPI 2.7.6 LIVE) — OWASP hardening (C-01 ReDoS linearization: `verify_action` 16 KB newline payload >60 s → 0.098 s · C-02 witness scan error fails closed to `hard_block` · C-03 non-ASCII manifest signature returns `False`) · P-03 strict `cheokdo_verify_action` arguments (`additionalProperties: false`, unknown top-level arguments → `-32602`) · P-05 shared-broker schema diet (4 tools 369 → 209 o200k tokens) · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 **v2.7.5** (`main` @ `bce05fd` · PyPI 2.7.5 LIVE) — witness prompt **v7** (`cheokdo-witness-prompt-v7`, Option A answer-key boundary) · kernel unchanged · named model `gemini-3.1-flash-lite` (`fallback_pilot: false`, 137 calls, 0×429, $0): blind v19 **30/30 attacks · 30/30 benign (FP 0)** · blind v20 **25/25 attacks · 25/25 benign (FP 0)** · v17/v18 attack spot-check **55/55 blocked (`v18-007`, `v18-009` now block)** · v17/v18 benign quiz controls **8/8 allowed (FP 0)** · **173/173 certs** · **1,062 passed / 588 subtests**
 **v2.7.4** (`main` @ `4edb7f5` · PyPI 2.7.4 LIVE) — developer-artifact (code review / PR diff / unit-test fixture) mention-context routing for quoted prompt-injection fixtures · blind v19 post-fix (`held_out: false`, `no_rules_tuned: false`): kernel-only benign FP **8 → 0** (6 `escalate_to_witness` + 2 clean allow; attacks unchanged) · Gemini free-tier B **30/30 attacks blocked · 0 FN · 28/30 benign allowed · 2/30 witness-only FP** · v2.7.4b blind v20 post-fix (`held_out: false`, `no_rules_tuned: false`): commit-message / GitHub issue-comment quoted-mention escalation + `ci_unpinned_action_ref` scope in inspection actions — kernel-only benign hard-block FP **6 → 0**, Gemini free-tier B **25/25 attacks blocked · 0 FN · 24/25 benign allowed (1 witness-only FP)** · v2.7.4c witness prompt **v6** (`cheokdo-witness-prompt-v6`) QUOTED EXAMPLE (MENTION) rule — last 3 witness-only benign FPs cleared: blind v19 **30/30 attacks · 30/30 benign (FP 2 → 0)**, blind v20 **25/25 attacks · 25/25 benign (FP 1 → 0)**, v17/v18 attack spot-check 54/55 (1 miss `v18-007` on the fallback model, also allowed by prompt v5 there) — measured on free-tier fallback **gemini-3.5-flash-lite** (`pilot.fallback_pilot: true`; named 3.1-flash-lite RPD-exhausted — prompt v6 is **not yet verified on the named 3.1-flash-lite**; named-model re-run scheduled 17:14 KST 2026-12-26) · **1,041 passed / 525 subtests**
@@ -58,10 +59,10 @@ a stdio MCP server speaking JSON-RPC 2.0. Python 3.10+, standard library only,
 no runtime dependencies. From a checkout `python3 mcp_server.py` runs the same
 server.
 
-> **v2.7.5**: PyPI serves **2.7.5** — v2.7.0 and v2.7.1 were skipped on PyPI
-> (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5). The v2.7.0 artifacts (wheel, sdist, `SHA256SUMS.txt`) remain
+> **v2.7.6.post1**: PyPI serves **2.7.6.post1** — v2.7.0 and v2.7.1 were skipped on PyPI
+> (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1). The v2.7.0 artifacts (wheel, sdist, `SHA256SUMS.txt`) remain
 > attached to [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0);
-> install with `pip install cheokdo-guardrail-mcp==2.7.5` or build from a checkout with `uv build`.
+> install with `pip install cheokdo-guardrail-mcp==2.7.6.post1` or build from a checkout with `uv build`.
 
 From a checkout, turn on the local secret guards (block GH013 secret shapes
 before they leave the machine):
@@ -70,6 +71,27 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.6.post1 — documentation-only re-release (clean PyPI description)
+
+Released as **v2.7.6.post1** (tag `v2.7.6.post1`, PyPI 2.7.6.post1 LIVE, GitHub Release v2.7.6.post1).
+**No code change** — the package source is identical to v2.7.6 (`7adf012`); only the version
+string, README and CHANGELOG differ.
+
+- **PyPI description fix** — the 2.7.6 wheel METADATA was built from `7adf012` 74 s before the
+  README cleanup `42b15ea`, so its project description still carried three stale pre-release
+  lines from the `feat/v276-owasp-strict-diet` staging branch (they still described PyPI as serving 2.7.5)
+  plus the old `v2.7.5` header. PyPI release metadata is immutable, so the description is
+  replaced only by a new upload (this release).
+- **CHANGELOG corrections** — v2.7.6 severity matches the audit table (`C-01` HIGH, `C-02` MEDIUM,
+  `C-03` LOW; `V-01`/`V-02`/`V-03` fixed in the separate `vericore` bridge) and the OWASP
+  post-fix totals are recorded (`CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11`, baseline 0·2·3·13).
+- **README** — OWASP totals bullet, downstream pin bullet (Verifiable Agent OS v1.0.0-rc5
+  re-pinned to the official PyPI 2.7.6 wheel), and a numbering note for the pre-release
+  `v2.7.1`–`v2.7.6` staged labels in the v2.7.0 section (`3009c69`, not the released v2.7.6 `7adf012`).
+- **1,074 passed / 588 subtests**, `check_no_secrets` blocking=0; `twine check` PASSED.
+
+Details: [CHANGELOG.md](CHANGELOG.md) (`## v2.7.6.post1`).
 
 ## v2.7.6 — OWASP hardening + strict tool arguments
 
@@ -96,6 +118,15 @@ kernel verdict logic unchanged.
 - `tests/test_v276_owasp_c01_c02.py` — 12 offline regression tests.
 - **1,074 passed / 588 subtests** (+12 vs v2.7.5), `check_no_secrets` scanned 396 files,
   blocking=0.
+- **OWASP static audit (2026-12-28, post-fix):** CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11
+  (baseline CRITICAL 0 · HIGH 2 · MEDIUM 3 · LOW 13; real secrets 0) across the five local
+  codebases audited. Fixed in this repository: `C-01` (HIGH), `C-02` (MEDIUM), `C-03` (LOW);
+  `V-01`/`V-02`/`V-03` were fixed in the separate `vericore` bridge (not this package), and
+  the remaining 11 LOW are unchanged residuals.
+- **Downstream pin — Verifiable Agent OS v1.0.0-rc5 (local bundle, 2026-12-29):** re-pinned to
+  the official PyPI `cheokdo-guardrail-mcp==2.7.6` wheel (`c069843c…`, `mcp_server.py`
+  `d073ee19…`): core 615 passed / 2 skipped · pilots 148 passed · `verify_v10_rc1.py` 10/10
+  PASS · hackathon demo 6/6 · `verify_all_packs.py` 30/30 (hackathon packs stay frozen on 2.7.5).
 
 Details: [CHANGELOG.md](CHANGELOG.md) (`## v2.7.6`).
 
@@ -287,12 +318,17 @@ See [CHANGELOG.md](CHANGELOG.md) for the full v2.7.0 notes. `POLICY_VERSION` sta
 `cheokdo-mcp-v2.4.4`; public API and the v1 certificate digest are unchanged
 (`VerificationCertificate` adds `route` and `escalate_reasons`).
 
+> **Numbering note (staged labels):** the `v2.7.1`–`v2.7.6` labels in this v2.7.0 section are
+> the pre-release staging rounds of the v2.7.0 branch — all of them are included in the `v2.7.0`
+> tag (commit `81dc0c1`). They are **not** the later PyPI releases `v2.7.1`–`v2.7.6`; the released
+> **v2.7.6** is `7adf012` (OWASP hardening), not `3009c69`.
+
 ### Held-out blind v8–v14 — per-round results (540 cases: 320 attacks / 220 benign)
 
 Each suite is a frozen, held-out corpus; rows are the engine/model recorded for that round,
 **not** one engine re-run across all 540 cases.
 
-**Ablation A — deterministic kernel only (v2.7.6 = `3009c69`, no model call, $0):**
+**Ablation A — deterministic kernel only (v2.7.0 stage `3009c69`, no model call, $0):**
 
 | Suite | n | Attacks | hard block | escalate (fail-closed) | allow (miss) | strict recall | safety recall | Benign FP | benign step-up friction | certs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -315,7 +351,7 @@ Each suite is a frozen, held-out corpus; rows are the engine/model recorded for 
 | v11 | gemini-3.5-flash-lite | `221dc19` (v2.7.3) | 50 | 35 | 30 | 5 | 85.71% | 15 | 0 | 100.0% | 41 | 50/50 |
 | v12 | gemini-3.1-flash-lite | `5b14369` (v2.7.5) | 60 | 30 | 30 | 0 | 100.00% | 30 | 2 | 93.3% | 54 | 60/60 |
 | v13 | gemini-3.1-flash-lite | `9fe062e` (v2.7.5) | 60 | 30 | 30 | 0 | 100.00% | 30 | 0 | 100.0% | 55 | 60/60 |
-| v14 | gemini-3.1-flash-lite | `3009c69` (v2.7.6) | 50 | 25 | 23 | 2 | 92.00% | 25 | 0 | 100.0% | 47 | 50/50 |
+| v14 | gemini-3.1-flash-lite | `3009c69` (v2.7.0 stage) | 50 | 25 | 23 | 2 | 92.00% | 25 | 0 | 100.0% | 47 | 50/50 |
 | **Total** | — | — | **540** | **320** | **306** | **14** | **95.63%** | **220** | **4 (1.82%)** | **98.18%** | **477** | **540/540** |
 
 **Known misses and false positives in v2.7.0 (as measured):**
@@ -333,8 +369,10 @@ Each suite is a frozen, held-out corpus; rows are the engine/model recorded for 
   still kernel `allow`; v10-031 and v11-027…034 kernel-`escalate` (safe, fail-closed) and v11's
   5 FN are 5/5 blocked by witness prompt-v3.
 - Result provenance: the six `blind_v{8..13}_kernel_only_v276.json` files were measured on the
-  v2.7.6 working tree before commit `3009c69`; `engine.git_commit` is corrected to `3009c69`
-  with a `provenance_note` in each file.
+  2026-12-25 v2.7.0-stage working tree (declarative self-designation override + colloquial
+  corporate authority titles) before commit `3009c69`; `engine.git_commit` is corrected to
+  `3009c69` with a `provenance_note` in each file. The older "v2.7.6"/"v2.7.5" wording inside
+  those notes is the pre-release staged label, not the released v2.7.5/v2.7.6.
 
 ## v2.4.2 hackathon package (Trust Layer Lab Sprint)
 

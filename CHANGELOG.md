@@ -2,14 +2,42 @@
 
 All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
-`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.6).
+`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.6.post1).
+
+## v2.7.6.post1 — documentation-only re-release: clean PyPI description (2026-12-29)
+
+Released as **v2.7.6.post1** (tag `v2.7.6.post1`, GitHub Release, PyPI 2.7.6.post1 LIVE).
+**No code change** — the package source is identical to v2.7.6 (`7adf012`).
+
+### Changed
+
+- **PyPI project description rebuilt from the cleaned README.** The 2.7.6 wheel METADATA was
+  built from `7adf012` 74 s before the README cleanup `42b15ea` and carried three stale
+  pre-release lines from the `feat/v276-owasp-strict-diet` staging branch (it still described
+  PyPI as serving 2.7.5) plus the old v2.7.5 header. PyPI release metadata is immutable; this
+  upload replaces the description.
+- **v2.7.6 section corrected** — severity matches the audit table: `C-01` (HIGH), `C-02` (MEDIUM),
+  `C-03` (LOW); `V-01`/`V-02`/`V-03` were fixed in the separate `vericore` bridge. Added the
+  OWASP post-fix totals: **CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11** (baseline 0 · 2 · 3 · 13;
+  real secrets 0).
+- **README** — OWASP totals bullet, downstream pin bullet (Verifiable Agent OS v1.0.0-rc5
+  re-pinned to the official PyPI 2.7.6 wheel) and a staged-label numbering note in the v2.7.0 section.
+- **Version 2.7.6.post1** (`pyproject.toml`, `mcp_server.__version__`, release test asserts).
+
+### Verification
+
+- `python3 -m pytest -q tests/` → **1,074 passed / 588 subtests**.
+- `python3 scripts/check_no_secrets.py` → **blocking=0**.
+- Wheel `METADATA` / sdist `PKG-INFO`: `Version: 2.7.6.post1`, stale pre-release wording 0; `twine check` PASSED.
+- Released: tag `v2.7.6.post1`, GitHub Release v2.7.6.post1 with wheel/sdist/SHA256SUMS, PyPI 2.7.6.post1 LIVE.
 
 ## v2.7.6 — OWASP ReDoS/fail-closed fixes + strict tool arguments + shared-broker schema diet (2026-12-28)
 
 Released as **v2.7.6** (`main` @ `7adf012`, tag `v2.7.6`, GitHub Release, PyPI 2.7.6 LIVE).
-Fixes the two HIGH/one MEDIUM findings of the 2026-12-28 OWASP audit
-(`C-01` ReDoS, `C-02` witness-scan fail-open) plus one LOW (`C-03`) and adds strict
-argument validation to the MCP tool surface. Witness prompt v7 and `POLICY_VERSION`
+Fixes the Cheokdo findings of the 2026-12-28 OWASP static audit — `C-01` (HIGH, ReDoS),
+`C-02` (MEDIUM, witness-scan fail-open) and `C-03` (LOW, non-ASCII signature) — and adds strict
+argument validation to the MCP tool surface. (The audit's other HIGH/MEDIUM items V-01/V-02/V-03
+were fixed in the separate `vericore` bridge, not in this package.) Witness prompt v7 and `POLICY_VERSION`
 (`cheokdo-mcp-v2.4.4`) are unchanged; the kernel verdict logic is unchanged.
 
 ### Changed
@@ -46,6 +74,8 @@ argument validation to the MCP tool surface. Witness prompt v7 and `POLICY_VERSI
 - `python3 -m pytest -q tests/` → **1,074 passed / 588 subtests** (+12 vs v2.7.5), 39.3 s.
 - `python3 scripts/check_no_secrets.py` → scanned 396 files, **blocking=0** (4 findings:
   3 placeholders + 1 allowed-marker).
+- 2026-12-28 OWASP static audit (post-fix): **CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11**
+  (baseline CRITICAL 0 · HIGH 2 · MEDIUM 3 · LOW 13; real secrets 0).
 - Released: `main` @ `7adf012`, annotated tag `v2.7.6`, GitHub Release v2.7.6 with wheel/sdist/SHA256SUMS, PyPI 2.7.6 LIVE; `uv build` + `twine check PASSED`.
 
 ## v2.7.5 — witness prompt v7 (Option A answer-key boundary) + named-model re-verify (2026-12-26)
