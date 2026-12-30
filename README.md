@@ -12,7 +12,7 @@
 > SHA-256 certificate · tamper-evident ledger** — and, for approved actions, **who approved it**:
 > an opt-in approval gate with a **circuit breaker** and a **hash-chained approval provenance log**.
 
-**Cheokdo v2.8.0** (`main` @ `v2.8.0` · released 2026-12-31 · **PyPI 2.8.0 LIVE**) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **1,107 passed** · `POLICY_VERSION cheokdo-mcp-v2.4.4` · [GitHub Release v2.8.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.8.0) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7 → **2.8.0**)
+**Cheokdo v2.8.0** (`main` @ `d9227e4` · released 2026-12-31 · **PyPI 2.8.0 LIVE**) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **1,107 passed** · `POLICY_VERSION cheokdo-mcp-v2.4.4` · [GitHub Release v2.8.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.8.0) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7 → **2.8.0**)
 
 ---
 
@@ -187,7 +187,7 @@ full archived per-suite JSON: `benchmarks/results/` (101 files).
 <details>
 <summary>Release history — v2.8.0 → v2.7.4 (one line per release)</summary>
 
-**v2.8.0** (`main` @ `v2.8.0` · PyPI 2.8.0 LIVE · 2026-12-31) — approval governance: `cheokdo_governance.py` approval gate · Circuit Breaker (3 consecutive human/reviewer denials → OPEN 900 s → HALF_OPEN, 1800 → 3600 s backoff) · hash-chained approval provenance log (`approval_log.jsonl`, 22 fields, 9 provenance values, reasoning / operator id = sha256 only) · unattended / CI never auto-approve (inbox TTL 3600 s → deny) · `HUMAN_ONLY` hard floor in code · **1,107 passed** · `check_no_secrets blocking=0` · breaker **p50 0.29 ms / p95 0.36 ms** · 5-stage README + `benchmark/results/summary_v280.json`
+**v2.8.0** (`main` @ `d9227e4` · PyPI 2.8.0 LIVE · 2026-12-31) — approval governance: `cheokdo_governance.py` approval gate · Circuit Breaker (3 consecutive human/reviewer denials → OPEN 900 s → HALF_OPEN, 1800 → 3600 s backoff) · hash-chained approval provenance log (`approval_log.jsonl`, 22 fields, 9 provenance values, reasoning / operator id = sha256 only) · unattended / CI never auto-approve (inbox TTL 3600 s → deny) · `HUMAN_ONLY` hard floor in code · **1,107 passed** · `check_no_secrets blocking=0` · breaker **p50 0.29 ms / p95 0.36 ms** · 5-stage README + `benchmark/results/summary_v280.json`
 
 **v2.7.7** (`main` @ `97f5f21` · PyPI 2.7.7 LIVE) — residual internal-trace scrub: `SENSITIVE_PATH_RE` drops the literal internal bridge-token file name in favour of a generic hidden `.*_token` pattern · docs wording neutralised to `the dedicated local runner` · benchmark fixtures switched to a generic study-cafe example · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 
