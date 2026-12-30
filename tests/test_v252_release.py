@@ -75,7 +75,7 @@ class VersionAndCliTests(unittest.TestCase):
         self.assertIn('name = "Dongkeun Lee"', text)
         self.assertIn('cheokdo-guardrail-mcp = "mcp_server:cli"', text)
         self.assertIn('cheokdo-mcp = "mcp_server:cli"', text)
-        self.assertIn('py-modules = ["mcp_server", "cheokdo_ledger", "nebius_witness", "certificate_v2", "vision_guard"]', text)
+        self.assertIn('py-modules = ["mcp_server", "cheokdo_ledger", "nebius_witness", "certificate_v2", "vision_guard", "cheokdo_governance"]', text)
 
     def test_initialize_reports_package_version(self):
         resp = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize",

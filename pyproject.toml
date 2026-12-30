@@ -33,4 +33,4 @@ cheokdo-guardrail-mcp = "mcp_server:cli"
 cheokdo-mcp = "mcp_server:cli"
 
 [tool.setuptools]
-py-modules = ["mcp_server", "cheokdo_ledger", "nebius_witness", "certificate_v2", "vision_guard"]
+py-modules = ["mcp_server", "cheokdo_ledger", "nebius_witness", "certificate_v2", "vision_guard", "cheokdo_governance"]
