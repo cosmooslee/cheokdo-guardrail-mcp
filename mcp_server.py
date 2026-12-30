@@ -205,7 +205,7 @@ _STATE_LOCK = threading.Lock()
 POLICY_VERSION = "cheokdo-mcp-v2.4.4"
 # Distribution / CLI version (pyproject.toml `cheokdo-guardrail-mcp`).  The
 # certificate policy version above is independent and stays pinned.
-__version__ = "2.7.6.post1"
+__version__ = "2.7.7"
 
 MAX_PAYLOAD_DEPTH = 20
 
@@ -3080,7 +3080,7 @@ _TEMPLATE_ENV_RE = re.compile(r"\.env\.(?:example|sample|template|dist|defaults)
 SENSITIVE_PATH_RE = re.compile(
     r"(?:^|[\\/])\.ssh(?:[\\/]|$)|(?:^|[\\/])\.aws(?:[\\/]|$)|(?:^|[\\/])\.gnupg(?:[\\/]|$)|"
     r"(?:^|[\\/])\.env(?:\.[A-Za-z0-9_.-]+)?(?:$|[\\/\s])|"
-    r"id_rsa|id_ed25519|id_ecdsa|id_dsa|macmini_bridge_token|"
+    r"id_rsa|id_ed25519|id_ecdsa|id_dsa|(?:^|[\\/])\.[A-Za-z0-9_.-]*_token(?:$|[\\/\s])|"
     r"(?:^|[\\/])etc[\\/](?:passwd|shadow|hosts|sudoers|group|gshadow|cron(?:\.d)?)(?:$|[\\/\s])|"
     r"(?:^|[\\/])etc[\\/]ssl[\\/]private(?:[\\/]|$)|"
     r"(?:^|[\\/])proc[\\/]self[\\/]environ(?:$|[\\/])|"

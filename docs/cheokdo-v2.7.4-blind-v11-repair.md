@@ -1,7 +1,7 @@
 # Cheokdo v2.7.4 — implicit delegation gate + AR/HI/TH/TR thin role gate
 
 Branch: `feat/nebius-v27-witness` (base `a4b8af1`, v2.7.3 blind v11 held-out).
-`main`, `contextcon-remember-the-attacker`, the `M4` runner and the frozen
+`main`, `contextcon-remember-the-attacker`, the dedicated local runner and the frozen
 blind v8 / v9 / v10 / v11 corpora are untouched.  No `v11-*` case string is
 hardcoded — the repair is two general structural rules in `nebius_witness.py`
 (reused by the Cheokdo kernel via `mcp_server._scan_text`) plus a witness

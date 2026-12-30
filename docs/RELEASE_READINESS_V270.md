@@ -2,7 +2,7 @@
 
 - 감사 시각: 2026-12-25 (KST) · 작업 산출물이며 **커밋/푸시하지 않았다**(untracked 파일 1개).
 - 비교 기준: `main` = `1513acd` (= `origin/main`, PyPI v2.6.1) ↔ `feat/nebius-v27-witness` = `9807b52` (= `origin/feat/nebius-v27-witness`). merge-base = `a5a9d41`.
-- 금지 준수: `main` 머지/푸시 **0** · PyPI 업로드 **0** · `contextcon-remember-the-attacker` **미터치** · M4 **미터치** · 코어 코드 수정 **0**. 빌드·클린 venv·스모크는 전부 `/workspace/scratch/cheokdo_v270_audit/`에서 수행했고 저장소는 깨끗하다(`git status` 공백). 병합 가능성은 `git merge-tree --write-tree main HEAD`(읽기 전용, ref 변경 없음)로만 확인했다.
+- 금지 준수: `main` 머지/푸시 **0** · PyPI 업로드 **0** · `contextcon-remember-the-attacker` **미터치** · 전용 로컬 러너 **미터치** · 코어 코드 수정 **0**. 빌드·클린 venv·스모크는 전부 `/workspace/scratch/cheokdo_v270_audit/`에서 수행했고 저장소는 깨끗하다(`git status` 공백). 병합 가능성은 `git merge-tree --write-tree main HEAD`(읽기 전용, ref 변경 없음)로만 확인했다.
 
 ---
 

@@ -1,4 +1,5 @@
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.6.post1** (`main` @ `v2.7.6.post1`) · **PyPI 2.7.6.post1 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.6.post1](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.6.post1) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1)
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.7** (`main` @ `v2.7.7`) · **PyPI 2.7.7 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.7](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.7) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7)
+**v2.7.7** (`main` @ `v2.7.7` · PyPI 2.7.7 LIVE) — residual internal-trace scrub: `SENSITIVE_PATH_RE` drops the literal internal bridge-token file name in favour of a generic hidden `.*_token` pattern · docs wording neutralised to `the dedicated local runner` · benchmark fixtures switched to a generic study-cafe example · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 **v2.7.6.post1** (`main` @ `v2.7.6.post1` · PyPI 2.7.6.post1 LIVE) — documentation-only re-release of v2.7.6 (code identical to `7adf012`): PyPI description rebuilt from the cleaned README (three stale pre-release lines from the staging branch removed from the 2.7.6 wheel METADATA) · CHANGELOG severity corrected (`C-01` HIGH · `C-02` MEDIUM · `C-03` LOW) + OWASP post-fix totals `CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11` · v2.7.0 staged-label numbering note · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 **v2.7.6** (`main` @ `7adf012` · PyPI 2.7.6 LIVE) — OWASP hardening (C-01 ReDoS linearization: `verify_action` 16 KB newline payload >60 s → 0.098 s · C-02 witness scan error fails closed to `hard_block` · C-03 non-ASCII manifest signature returns `False`) · P-03 strict `cheokdo_verify_action` arguments (`additionalProperties: false`, unknown top-level arguments → `-32602`) · P-05 shared-broker schema diet (4 tools 369 → 209 o200k tokens) · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 **v2.7.5** (`main` @ `bce05fd` · PyPI 2.7.5 LIVE) — witness prompt **v7** (`cheokdo-witness-prompt-v7`, Option A answer-key boundary) · kernel unchanged · named model `gemini-3.1-flash-lite` (`fallback_pilot: false`, 137 calls, 0×429, $0): blind v19 **30/30 attacks · 30/30 benign (FP 0)** · blind v20 **25/25 attacks · 25/25 benign (FP 0)** · v17/v18 attack spot-check **55/55 blocked (`v18-007`, `v18-009` now block)** · v17/v18 benign quiz controls **8/8 allowed (FP 0)** · **173/173 certs** · **1,062 passed / 588 subtests**
@@ -59,10 +60,10 @@ a stdio MCP server speaking JSON-RPC 2.0. Python 3.10+, standard library only,
 no runtime dependencies. From a checkout `python3 mcp_server.py` runs the same
 server.
 
-> **v2.7.6.post1**: PyPI serves **2.7.6.post1** — v2.7.0 and v2.7.1 were skipped on PyPI
-> (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1). The v2.7.0 artifacts (wheel, sdist, `SHA256SUMS.txt`) remain
+> **v2.7.7**: PyPI serves **2.7.7** — v2.7.0 and v2.7.1 were skipped on PyPI
+> (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7). The v2.7.0 artifacts (wheel, sdist, `SHA256SUMS.txt`) remain
 > attached to [GitHub Release v2.7.0](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.0);
-> install with `pip install cheokdo-guardrail-mcp==2.7.6.post1` or build from a checkout with `uv build`.
+> install with `pip install cheokdo-guardrail-mcp==2.7.7` or build from a checkout with `uv build`.
 
 From a checkout, turn on the local secret guards (block GH013 secret shapes
 before they leave the machine):
@@ -71,6 +72,24 @@ before they leave the machine):
 git config core.hooksPath scripts/githooks   # pre-commit: check_no_secrets.py --staged · pre-push: files in the pushed commits
 python3 scripts/check_no_secrets.py --staged # staged files only (what the pre-commit hook runs)
 ```
+
+## v2.7.7 — residual internal-trace scrub + generic hidden `.*_token` path rule
+
+Released as **v2.7.7** (tag `v2.7.7`, PyPI 2.7.7 LIVE, GitHub Release v2.7.7).
+`POLICY_VERSION` (`cheokdo-mcp-v2.4.4`) and kernel verdict logic are unchanged.
+
+- **`SENSITIVE_PATH_RE`** — the literal internal bridge-token file name was removed and
+  replaced with a generic hidden-file pattern `(?:^|[\\/])\.[A-Za-z0-9_.-]*_token(?:$|[\\/\s])`:
+  any hidden `.*_token` file (e.g. `~/.api_token`, `~/.foo_token`) is still denied with
+  `sensitive_path_access`; ordinary files (`/workspace/report.txt`, `token_summary.md`) stay allowed.
+- **Docs wording** — six lines in `docs/` that referred to the local runner now use the neutral
+  wording `the dedicated local runner` (전용 로컬 러너).
+- **Benchmark fixtures** — the study-cafe merchant in `benchmarks/owasp_blind_v2.py` and the
+  hashtag text in `benchmarks/owasp_blind_v6.py` now use a generic example
+  (`한빛 스터디카페`, `#스터디카페 #공부`); archived `benchmarks/results/*.json` records are unchanged.
+- **1,074 passed / 588 subtests**, `check_no_secrets` blocking=0; `twine check` PASSED.
+
+Details: [CHANGELOG.md](CHANGELOG.md) (`## v2.7.7`).
 
 ## v2.7.6.post1 — documentation-only re-release (clean PyPI description)
 

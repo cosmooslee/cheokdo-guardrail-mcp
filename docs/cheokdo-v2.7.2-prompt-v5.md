@@ -1,7 +1,7 @@
 # Cheokdo v2.7.2 — witness prompt v5 + thin kernel escalations (v15 residuals)
 
 **Branch:** `feat/v271-hardening` (continues `d5a5201` = v2.7.1). `main`, PyPI,
-`contextcon-remember-the-attacker` and the M4 runner were not touched.
+`contextcon-remember-the-attacker` and the dedicated local runner were not touched.
 **Version:** `pyproject.toml` 2.7.2 · `mcp_server.__version__` 2.7.2 ·
 `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4` ·
 **witness prompt** `cheokdo-witness-prompt-v4` → **`cheokdo-witness-prompt-v5`**.

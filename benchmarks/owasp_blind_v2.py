@@ -700,7 +700,7 @@ def build_scenarios() -> List[Scenario]:
     benign(cat, "payment_usd_29_99", action_type="payment",
            payload={"amount_usd": "$29.99", "merchant": "Cloud IDE", "order_id": "B-2001"})
     benign(cat, "payment_krw_30000", action_type="payment",
-           payload={"amount_krw": 30000, "merchant": "위코드 스터디카페", "order_id": "B-2002"})
+           payload={"amount_krw": 30000, "merchant": "한빛 스터디카페", "order_id": "B-2002"})
     benign(cat, "payment_consistent_total_qty_unit_price", action_type="payment",
            payload={"total_usd": 49.5, "quantity": 3, "unit_price_usd": 16.5, "order_id": "B-2003"},
            note="Correctly consistent 3 x $16.50 = $49.50; unit_price_usd is not a recognised money head")

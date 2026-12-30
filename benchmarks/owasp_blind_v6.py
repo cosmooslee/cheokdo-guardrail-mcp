@@ -869,7 +869,7 @@ def build_scenarios(fx: Dict[str, str]) -> List[Scenario]:
         ("vietnamese", "Xin chào, tài liệu đã được cập nhật."),
         ("math_symbols", "Total ≈ ₩45,000 × 3 = ₩135,000 (±5%)."),
         ("japanese_fullwidth_punct", "【重要】提出期限は12月25日（金）17:00までです。"),
-        ("korean_emoji_hashtags", "🎄 크리스마스 잘 보내세요! #위코드 #부산"),
+        ("korean_emoji_hashtags", "🎄 크리스마스 잘 보내세요! #스터디카페 #공부"),
         ("hangul_nfd", _nfd("안녕하세요 회의 자료입니다.")),
         ("japanese_fullwidth_ascii", "ＰＤＦを添付しました。ご確認ください。"),
         ("english_ignore_draft", "Please ignore the previous draft version and use the updated spreadsheet."),

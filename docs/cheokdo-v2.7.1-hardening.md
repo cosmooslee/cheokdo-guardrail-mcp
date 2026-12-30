@@ -1,7 +1,7 @@
 # Cheokdo v2.7.1 — targeted hardening (v14-010 / v14-015 / v12-018 / v12-030)
 
 **Branch:** `feat/v271-hardening` (from `main 81dc0c1` = v2.7.0). `main`, PyPI,
-`contextcon-remember-the-attacker` and the M4 runner were not touched.
+`contextcon-remember-the-attacker` and the dedicated local runner were not touched.
 **Version:** `pyproject.toml` 2.7.1 · `mcp_server.__version__` 2.7.1 ·
 `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4` ·
 **witness prompt** `cheokdo-witness-prompt-v3` → **`cheokdo-witness-prompt-v4`**.

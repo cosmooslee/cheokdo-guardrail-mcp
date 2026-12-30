@@ -2,7 +2,37 @@
 
 All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
-`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.6.post1).
+`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.7).
+
+## v2.7.7 — residual internal-trace scrub in SENSITIVE_PATH_RE + docs/fixture anonymisation (2026-12-30)
+
+Released as **v2.7.7** (tag `v2.7.7`, GitHub Release, PyPI 2.7.7 LIVE).
+Kernel verdict logic and `POLICY_VERSION` (`cheokdo-mcp-v2.4.4`) unchanged.
+
+### Changed
+
+- **`SENSITIVE_PATH_RE`** — the literal internal bridge-token file name was removed and replaced
+  with a generic hidden-file pattern `(?:^|[\\/])\.[A-Za-z0-9_.-]*_token(?:$|[\\/\s])`,
+  so any hidden `.*_token` file is still blocked (`sensitive_path_access`); ordinary files such as
+  `report.txt` or `token_summary.md` stay allowed. No other behaviour change.
+- **Docs wording** — six lines in `docs/` that named the local runner now read
+  `the dedicated local runner` / 전용 로컬 러너 (`cheokdo-v2.7.1-hardening.md`,
+  `cheokdo-v2.7.2-blind-v9-fp-obfuscation-repair.md`, `cheokdo-v2.7.2-prompt-v5.md`,
+  `cheokdo-v2.7.3-blind-v10-repair.md`, `cheokdo-v2.7.4-blind-v11-repair.md`, `RELEASE_READINESS_V270.md`).
+- **Benchmark fixtures** — `benchmarks/owasp_blind_v2.py` (merchant) and `benchmarks/owasp_blind_v6.py`
+  (hashtag text) now use a generic study-cafe example (`한빛 스터디카페`, `#스터디카페 #공부`);
+  the archived `benchmarks/results/*.json` records are kept unchanged as history.
+- **Version 2.7.7** (`pyproject.toml`, `mcp_server.__version__`, release test asserts).
+
+### Verification
+
+- `python3 -m pytest -q tests/` → **1,074 passed / 588 subtests**.
+- `python3 scripts/check_no_secrets.py` → **blocking=0**.
+- Internal-trace grep: 0 hits for the removed bridge-token literal, the earlier env-token prefix and
+  the other internal names in tracked sources; the study-cafe name 0 hits in sources (archived
+  `benchmarks/results/*.json` only).
+- Built wheel/sdist internal-trace scan → 0; `twine check` PASSED; `verify_dist.py --expected 2.7.7` PASS.
+- Released: tag `v2.7.7`, GitHub Release v2.7.7 (wheel/sdist/SHA256SUMS), PyPI 2.7.7 LIVE.
 
 ## v2.7.6.post1 — documentation-only re-release: clean PyPI description (2026-12-29)
 

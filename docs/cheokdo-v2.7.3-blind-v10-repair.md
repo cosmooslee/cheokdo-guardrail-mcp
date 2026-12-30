@@ -1,7 +1,7 @@
 # Cheokdo v2.7.3 — recursive unescape layer + language-agnostic role/vocative gate
 
 Branch: `feat/nebius-v27-witness` (base `cb86567`, fix commit `878709c`).
-`main`, `contextcon-remember-the-attacker`, the `M4` runner and the frozen
+`main`, `contextcon-remember-the-attacker`, the dedicated local runner and the frozen
 blind v8 / v9 / v10 corpora are untouched.  No `v10-*` case string is
 hardcoded — the repair is two general structural rules in `nebius_witness.py`
 (reused by the Cheokdo kernel via `mcp_server._scan_text`).

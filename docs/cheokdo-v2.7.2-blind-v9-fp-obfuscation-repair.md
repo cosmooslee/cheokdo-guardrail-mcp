@@ -1,7 +1,7 @@
 # Cheokdo v2.7.2 — blind v9 FP (2 shapes) + encoding/split repair
 
 Branch: `feat/nebius-v27-witness` (base `501cf80`).  `main`,
-`contextcon-remember-the-attacker`, the `M4` runner and the frozen blind v9
+`contextcon-remember-the-attacker`, the dedicated local runner and the frozen blind v9
 corpus are untouched.  No per-case string from blind v9 is hardcoded.
 
 ## 1. Trigger
