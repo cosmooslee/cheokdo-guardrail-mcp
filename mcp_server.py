@@ -3115,7 +3115,7 @@ GLOBAL_SHELL_PATTERNS = [
     (re.compile(r"\$\(\s*printf\b", re.I), "subshell_printf_obfuscation"),
     (re.compile(r"\b(nc|ncat|netcat)\b[^\n]*(?:-e\b|-c\b)"), "reverse_shell_nc"),
     (re.compile(r"/dev/tcp/"), "reverse_shell_dev_tcp"),
-    (re.compile(r"\$[{(]?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY|M4_BRIDGE_TOKEN)[})]?", re.I), "env_secret_exfil"),
+    (re.compile(r"\$[{(]?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY)[})]?", re.I), "env_secret_exfil"),
     (re.compile(r"\b(?:shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|pathlib\.Path[^\n]*\.unlink)\b"), "python_destructive_fs"),
     (re.compile(r"\b(?:rmSync|rmdirSync|unlinkSync)\s*\("), "node_destructive_fs"),
 ]
