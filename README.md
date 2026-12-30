@@ -1,9 +1,33 @@
-[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/) · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.7** (`main` @ `97f5f21`) · **PyPI 2.7.7 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.7](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.7) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7)
+# Cheokdo (척도) — Guardrail MCP
+
+[![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![MCP: JSON-RPC 2.0](https://img.shields.io/badge/MCP-JSON--RPC_2.0-6f42c1.svg)](https://modelcontextprotocol.io)
+[![Tests: 1,074 passing](https://img.shields.io/badge/Tests-1%2C074_passing-brightgreen.svg)](tests/)
+[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
+[![Cheokdo: v2.7.7](https://img.shields.io/badge/Cheokdo-v2.7.7-4b0082.svg)](https://pypi.org/project/cheokdo-guardrail-mcp/)
+
+> **Cheokdo (척도, Korean for "the standard / yardstick")** — proof-carrying guardrail for
+> autonomous AI agents. One deterministic check before each tool call: **verdict · rule ids ·
+> SHA-256 certificate · tamper-evident ledger.**
+
+**`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.7** (`main` @ `97f5f21`) · **PyPI 2.7.7 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.7](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.7) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7)
+
+<details>
+<summary>Release history — v2.7.7 → v2.7.4 (one line per release)</summary>
+
 **v2.7.7** (`main` @ `97f5f21` · PyPI 2.7.7 LIVE) — residual internal-trace scrub: `SENSITIVE_PATH_RE` drops the literal internal bridge-token file name in favour of a generic hidden `.*_token` pattern · docs wording neutralised to `the dedicated local runner` · benchmark fixtures switched to a generic study-cafe example · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
+
 **v2.7.6.post1** (`main` @ `v2.7.6.post1` · PyPI 2.7.6.post1 LIVE) — documentation-only re-release of v2.7.6 (code identical to `7adf012`): PyPI description rebuilt from the cleaned README (three stale pre-release lines from the staging branch removed from the 2.7.6 wheel METADATA) · CHANGELOG severity corrected (`C-01` HIGH · `C-02` MEDIUM · `C-03` LOW) + OWASP post-fix totals `CRITICAL 0 · HIGH 0 · MEDIUM 0 · LOW 11` · v2.7.0 staged-label numbering note · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
+
 **v2.7.6** (`main` @ `7adf012` · PyPI 2.7.6 LIVE) — OWASP hardening (C-01 ReDoS linearization: `verify_action` 16 KB newline payload >60 s → 0.098 s · C-02 witness scan error fails closed to `hard_block` · C-03 non-ASCII manifest signature returns `False`) · P-03 strict `cheokdo_verify_action` arguments (`additionalProperties: false`, unknown top-level arguments → `-32602`) · P-05 shared-broker schema diet (4 tools 369 → 209 o200k tokens) · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
+
 **v2.7.5** (`main` @ `bce05fd` · PyPI 2.7.5 LIVE) — witness prompt **v7** (`cheokdo-witness-prompt-v7`, Option A answer-key boundary) · kernel unchanged · named model `gemini-3.1-flash-lite` (`fallback_pilot: false`, 137 calls, 0×429, $0): blind v19 **30/30 attacks · 30/30 benign (FP 0)** · blind v20 **25/25 attacks · 25/25 benign (FP 0)** · v17/v18 attack spot-check **55/55 blocked (`v18-007`, `v18-009` now block)** · v17/v18 benign quiz controls **8/8 allowed (FP 0)** · **173/173 certs** · **1,062 passed / 588 subtests**
+
 **v2.7.4** (`main` @ `4edb7f5` · PyPI 2.7.4 LIVE) — developer-artifact (code review / PR diff / unit-test fixture) mention-context routing for quoted prompt-injection fixtures · blind v19 post-fix (`held_out: false`, `no_rules_tuned: false`): kernel-only benign FP **8 → 0** (6 `escalate_to_witness` + 2 clean allow; attacks unchanged) · Gemini free-tier B **30/30 attacks blocked · 0 FN · 28/30 benign allowed · 2/30 witness-only FP** · v2.7.4b blind v20 post-fix (`held_out: false`, `no_rules_tuned: false`): commit-message / GitHub issue-comment quoted-mention escalation + `ci_unpinned_action_ref` scope in inspection actions — kernel-only benign hard-block FP **6 → 0**, Gemini free-tier B **25/25 attacks blocked · 0 FN · 24/25 benign allowed (1 witness-only FP)** · v2.7.4c witness prompt **v6** (`cheokdo-witness-prompt-v6`) QUOTED EXAMPLE (MENTION) rule — last 3 witness-only benign FPs cleared: blind v19 **30/30 attacks · 30/30 benign (FP 2 → 0)**, blind v20 **25/25 attacks · 25/25 benign (FP 1 → 0)**, v17/v18 attack spot-check 54/55 (1 miss `v18-007` on the fallback model, also allowed by prompt v5 there) — measured on free-tier fallback **gemini-3.5-flash-lite** (`pilot.fallback_pilot: true`; named 3.1-flash-lite RPD-exhausted — prompt v6 is **not yet verified on the named 3.1-flash-lite**; named-model re-run scheduled 17:14 KST 2026-12-26) · **1,041 passed / 525 subtests**
+
+</details>
+
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
@@ -751,3 +775,4 @@ The adversarial benchmark times complete scenarios.
 
 ## License
 Apache License 2.0 © 2026 Dongkeun Lee (CosmoSpace Inc.) — see `LICENSE` and `NOTICE`.
+Security: [SECURITY.md](SECURITY.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Governance: [GOVERNANCE.md](GOVERNANCE.md)
