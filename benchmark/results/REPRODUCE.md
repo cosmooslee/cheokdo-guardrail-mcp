@@ -1,6 +1,6 @@
 # Reproduce the v2.8.0 evidence
 
-One record: **2026-12-31** · `cheokdo-guardrail-mcp v2.8.0` (staging release pack) ·
+One record: **2026-12-31** · `cheokdo-guardrail-mcp v2.8.0` (PyPI 2.8.0 LIVE) ·
 Python 3.12.16 · Linux x86_64 · **$0** paid API calls · no network call in the gate.
 
 This folder is the public evidence index for the release. The full archive of
@@ -20,10 +20,10 @@ per-suite benchmark JSON lives in [`benchmarks/results/`](../../benchmarks/resul
 |---|---|
 | Package version | `2.8.0` (`pyproject.toml`, `mcp_server.__version__`) |
 | `POLICY_VERSION` | `cheokdo-mcp-v2.4.4` (unchanged — the `verify_action` decision body is unchanged) |
-| Staging base commit | `f0711e891ed2103bf062f7596e7fa025faf195dc` (governance implementation + wheel packaging) |
+| Base commit | `f0711e891ed2103bf062f7596e7fa025faf195dc` (governance implementation + wheel packaging) |
 | `cheokdo_governance.py` sha256 | `adfd60a5e39967d09d492da3d384663bd3436002d627c263e082ec1c698e7ba3` |
 | `mcp_server.py` sha256 | see `package.module_sha256` in `summary_v280.json` (changes when `__version__` is bumped) |
-| Wheel (built, git-ignored `dist/`) | `cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl` · 226,125 bytes · sha256 `fbdc3ae849ac83134eb1c3798d5acd9959580de4e22654e51c892ba60eef059b` |
+| Wheel (published, PyPI 2.8.0) | `cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl` · 226,086 bytes · sha256 `a68f33232c152ebe51c60768b00ad9f0b2250a96ff14a0cc96b5c3042e6f9519` |
 
 ## 1 · Test suite
 
@@ -135,5 +135,3 @@ change in v2.8.0 — these archived runs are the v2.7.7 evidence, unchanged.
   gate is unmeasured. No `HttpReviewer` exists; the gate makes no network call.
 - **Latency is container-local.** Breaker numbers come from SQLite on a tmp filesystem in
   this container; another filesystem may be slower.
-- **Not pushed.** v2.8.0 is a local staging release pack — PyPI serves 2.7.7 and no tag
-  is created.

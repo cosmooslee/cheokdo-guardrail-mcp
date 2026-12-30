@@ -6,8 +6,8 @@ Version strings match `mcp_server.__version__` and the `pyproject.toml` `version
 
 ## v2.8.0 — approval governance: Circuit Breaker · approval provenance log · unattended auto-approval prohibition (2026-12-31)
 
-**Staged release pack — local commit only; not yet pushed to GitHub or published to PyPI (PyPI
-serves 2.7.7).** `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4` (the `verify_action` decision body is
+**Released as v2.8.0** (tag `v2.8.0`, GitHub Release, PyPI 2.8.0 LIVE, 2026-12-31).
+`POLICY_VERSION` stays `cheokdo-mcp-v2.4.4` (the `verify_action` decision body is
 unchanged). All three features are **opt-in**: with no new flag/env the server behaves exactly
 like v2.7.7 (T19 byte-identical).
 
@@ -45,8 +45,8 @@ like v2.7.7 (T19 byte-identical).
 
 - `python3 -m pytest tests -q` → **1,107 passed** (1,074 existing + 33 new governance tests).
 - `python3 scripts/check_no_secrets.py` → **blocking=0** (403 files, 4 pre-existing placeholders).
-- `uv build --wheel --offline` → `cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl` (226,125 bytes,
-  sha256 `fbdc3ae849ac83134eb1c3798d5acd9959580de4e22654e51c892ba60eef059b`, 6 modules incl.
+- `uv build --wheel --offline` → `cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl` (226,086 bytes,
+  sha256 `a68f33232c152ebe51c60768b00ad9f0b2250a96ff14a0cc96b5c3042e6f9519`, published on PyPI 2.8.0, 6 modules incl.
   `cheokdo_governance.py`); clean-venv install smoke: `--version` → 2.8.0, `--help`, governed
   flow (park → `--approvals-approve --by` → `--approval-log-verify` ok count=2), violating log
   → `policy_violation_unattended_auto_approve` exit 2.

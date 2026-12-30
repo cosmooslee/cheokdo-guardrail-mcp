@@ -1,8 +1,8 @@
 {
  "schema": "cheokdo-guardrail-mcp/release-evidence-summary/v1",
- "release": "v2.8.0 (staging release pack)",
+ "release": "v2.8.0 (PyPI 2.8.0 LIVE)",
  "generated_utc": "2026-12-30T16:33:24Z",
- "status": "staging — local only; not pushed to GitHub; not published to PyPI (PyPI serves 2.7.7)",
+ "status": "released — tag v2.8.0; GitHub Release; PyPI 2.8.0 LIVE (2026-12-31)",
  "package": {
   "name": "cheokdo-guardrail-mcp",
   "version": "2.8.0",
@@ -212,9 +212,9 @@
   "note": "container-local tmp SQLite; another filesystem may be slower (T20 skips if p95 >= 5 ms). p95 varies between runs (about 0.33-0.40 ms); the hard budget is 5 ms"
  },
  "wheel": {
-  "file": "cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl (dist/ · git-ignored)",
-  "bytes": 226125,
-  "sha256": "fbdc3ae849ac83134eb1c3798d5acd9959580de4e22654e51c892ba60eef059b",
+  "file": "cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl (PyPI 2.8.0 artifact)",
+  "bytes": 226086,
+  "sha256": "a68f33232c152ebe51c60768b00ad9f0b2250a96ff14a0cc96b5c3042e6f9519",
   "modules": [
    "mcp_server",
    "cheokdo_ledger",
@@ -246,7 +246,6 @@
   "no unattended auto-approve: unattended/CI never call the reviewer and park approval-needed actions in approval_inbox (TTL 3600 s → deny)",
   "a real LLM reviewer is not wired to the gate yet (v2.8.x); the gate is validated with scripted reviewer stubs and WitnessReviewerAdapter",
   "no external reviewer (proxy) call was measured; HttpReviewer is not implemented and the gate makes no network call",
-  "breaker latency is container-local tmp SQLite; another filesystem may be slower",
-  "v2.8.0 is a local staging release pack — not pushed to GitHub, not published to PyPI (PyPI serves 2.7.7)"
+  "breaker latency is container-local tmp SQLite; another filesystem may be slower"
  ]
 }
