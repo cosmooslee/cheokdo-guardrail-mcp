@@ -164,6 +164,7 @@ import argparse
 import base64
 import bz2
 import codecs
+import dataclasses
 import gzip
 import hashlib
 import hmac
@@ -560,6 +561,47 @@ _TAINT_CREATE_SQL = (
 )
 _TAINT_INDEX_SQL = "CREATE INDEX IF NOT EXISTS taint_updated_idx ON taint(updated_at)"
 
+# v0.8.0 approval governance tables (cheokdo_governance: approval breaker +
+# approval inbox).  Additive: the stored `schema` marker stays
+# `cheokdo-durable-state-2` (existing state files keep validating); the new
+# tables are created lazily with CREATE TABLE IF NOT EXISTS and their own
+# migration marker lives in meta(key='approval_schema').
+_APPROVAL_SCHEMA_VERSION = "approval-v1"
+_APPROVAL_BREAKER_CREATE_SQL = (
+    "CREATE TABLE IF NOT EXISTS approval_breaker ("
+    "scope TEXT PRIMARY KEY, "
+    "state TEXT NOT NULL CHECK (state IN ('closed','open','half_open')), "
+    "consecutive_denials INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_denials >= 0), "
+    "reopen_count INTEGER NOT NULL DEFAULT 0 CHECK (reopen_count >= 0), "
+    "opened_at REAL, "
+    "paused_until REAL, "
+    "updated_at REAL NOT NULL)"
+)
+_APPROVAL_INBOX_CREATE_SQL = (
+    "CREATE TABLE IF NOT EXISTS approval_inbox ("
+    "inbox_id TEXT PRIMARY KEY, "
+    "request_id TEXT NOT NULL, "
+    "session_id TEXT NOT NULL, "
+    "action_type TEXT NOT NULL, "
+    "action_sha256 TEXT NOT NULL, "
+    "certificate_sha256 TEXT NOT NULL, "
+    "approval_class TEXT NOT NULL, "
+    "created_at REAL NOT NULL, "
+    "expires_at REAL NOT NULL, "
+    "status TEXT NOT NULL CHECK (status IN ('pending','approved','denied','expired')), "
+    "resolved_at REAL, "
+    "resolved_by_hash TEXT, "
+    "resolution_note TEXT, "
+    "run_mode TEXT NOT NULL DEFAULT 'unattended', "
+    "policy_version TEXT NOT NULL DEFAULT 'unknown', "
+    "approval_policy_id TEXT NOT NULL DEFAULT 'unknown', "
+    "risk_score REAL NOT NULL DEFAULT 0, "
+    "hard_floor INTEGER NOT NULL DEFAULT 0)"
+)
+_APPROVAL_INBOX_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS approval_inbox_status_idx ON approval_inbox(status, expires_at)"
+)
+
 
 class DurableStateError(RuntimeError):
     """The durable state file could not be trusted or updated (fail closed)."""
@@ -584,6 +626,10 @@ class DurableTransaction:
 
     def __init__(self, conn: Any) -> None:
         self._conn = conn
+
+    def raw_connection(self) -> Any:
+        """The sqlite3 connection of this BEGIN IMMEDIATE scope (v0.8.0 approval tables)."""
+        return self._conn
 
     def budget_state(self) -> Tuple[float, int]:
         row = self._conn.execute(
@@ -803,7 +849,11 @@ class DurableState:
                 conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 conn.execute(_TAINT_CREATE_SQL)
                 conn.execute(_TAINT_INDEX_SQL)
+                conn.execute(_APPROVAL_BREAKER_CREATE_SQL)
+                conn.execute(_APPROVAL_INBOX_CREATE_SQL)
+                conn.execute(_APPROVAL_INBOX_INDEX_SQL)
                 conn.execute("INSERT INTO meta(key, value) VALUES ('schema', ?)", (_DURABLE_SCHEMA,))
+                conn.execute("INSERT INTO meta(key, value) VALUES ('approval_schema', ?)", (_APPROVAL_SCHEMA_VERSION,))
                 conn.execute("INSERT INTO budget(id, spent_usd, tx_count) VALUES (1, 0.0, 0)")
                 conn.execute("COMMIT")
             finally:
@@ -902,6 +952,21 @@ class DurableState:
         except sqlite3.Error as exc:
             raise DurableState._error_from_sqlite(exc) from None
 
+    @staticmethod
+    def _migrate_approval_schema(conn: Any) -> None:
+        """Add the v0.8.0 approval tables to any valid durable state file (idempotent)."""
+        try:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"approval_breaker", "approval_inbox"} <= tables:
+                conn.execute(_APPROVAL_BREAKER_CREATE_SQL)
+                conn.execute(_APPROVAL_INBOX_CREATE_SQL)
+                conn.execute(_APPROVAL_INBOX_INDEX_SQL)
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('approval_schema', ?)",
+                         (_APPROVAL_SCHEMA_VERSION,))
+        except sqlite3.Error as exc:
+            raise DurableState._error_from_sqlite(exc) from None
+
     @contextmanager
     def transaction(self):
         """BEGIN IMMEDIATE scope: check + reserve + commit atomically."""
@@ -915,6 +980,7 @@ class DurableState:
             try:
                 version = self._validate_schema(conn)
                 self._migrate_taint_schema(conn, version)
+                self._migrate_approval_schema(conn)
                 tx = DurableTransaction(conn)
                 tx.budget_state()
                 yield tx
@@ -8474,6 +8540,22 @@ def verify_action(
             return cert
 
 
+def verify_and_approve(action_type: str, payload: Dict[str, Any], *, gate: Any,
+                       **verify_kwargs: Any) -> Dict[str, Any]:
+    """v0.8.0: run the unchanged verify_action gate, then the approval layer.
+
+    ``verify_action`` keeps its signature and return value (pure gate); this
+    helper wraps it with ``ApprovalGate`` (circuit breaker, approval provenance
+    log, unattended inbox policy).  Returns ``{"certificate": ..., "gate": ...}``
+    as plain JSON-compatible dicts.
+    """
+    cert = verify_action(action_type, payload, **verify_kwargs)
+    req = gate.make_request(cert, action_type, payload)
+    res = gate.evaluate(cert=cert, request=req)
+    gate_dict = res.as_dict() if hasattr(res, "as_dict") else asdict(res)
+    return {"certificate": cert.to_dict(), "gate": gate_dict}
+
+
 def verify_certificate_integrity(cert: Dict[str, Any], payload: Dict[str, Any]) -> bool:
     """Recompute SHA-256 certificate digest independently."""
     body = {
@@ -8569,7 +8651,8 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
                ledger: Optional[BudgetLedger] = None,
                replay_guard: Optional[ReplayGuard] = None,
                manifest_pin: Optional["ManifestPin"] = None,
-               manifest_path: Optional[Any] = None) -> Optional[Dict[str, Any]]:
+               manifest_path: Optional[Any] = None,
+               approval_gate: Optional[Any] = None) -> Optional[Dict[str, Any]]:
     if not isinstance(req, dict):
         return _rpc_error(None, -32600, "Invalid Request")
     if _contains_oversized_key(req):
@@ -8689,12 +8772,39 @@ def handle_rpc(req: Dict[str, Any], *, audit_ledger: Optional[AuditLedger] = Non
                 )
             except (OSError, ValueError, OverflowError, RecursionError, DurableStateError):
                 return _rpc_error(rid, -32603, "Unable to verify action")
+            if approval_gate is None:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(cert.to_dict(), ensure_ascii=False)}],
+                        "isError": not cert.allowed,
+                    },
+                }
+            # v0.8.0 (opt-in): the unchanged certificate plus an additive "approval"
+            # key only when the action needs approval (approval_class != none).
+            cert_dict = cert.to_dict()
+            is_error = not cert.allowed
+            try:
+                req = approval_gate.make_request(cert, action_type, payload)
+                gate_res = approval_gate.evaluate(cert=cert, request=req)
+            except Exception:
+                return _rpc_error(rid, -32603, "Unable to evaluate approval gate")
+            if req.approval_class.value != "none":
+                approval = {"request_id": gate_res.request_id,
+                            "class": req.approval_class.value,
+                            "state": gate_res.state}
+                if gate_res.inbox_id is not None:
+                    approval["inbox_id"] = gate_res.inbox_id
+                cert_dict["approval"] = approval
+            if gate_res.state != "allowed":
+                is_error = True
             return {
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {
-                    "content": [{"type": "text", "text": json.dumps(cert.to_dict(), ensure_ascii=False)}],
-                    "isError": not cert.allowed,
+                    "content": [{"type": "text", "text": json.dumps(cert_dict, ensure_ascii=False)}],
+                    "isError": is_error,
                 },
             }
     if rid is None:
@@ -8758,6 +8868,69 @@ def _build_path_parser() -> argparse.ArgumentParser:
         "--manifest-path", dest="manifest_path", default=None,
         help="opt-in tool manifest pin file (0600 JSON) for rug-pull detection; "
              "overrides the CHEOKDO_MANIFEST_PATH environment variable",
+    )
+    # ---- v0.8.0 opt-in approval governance (cheokdo_governance) ----------
+    parser.add_argument(
+        "--run-mode", dest="run_mode", default=None,
+        choices=["attended", "unattended", "ci"],
+        help="approval run mode (default: attended only when stdin+stdout are a TTY, "
+             "otherwise unattended).  --run-mode attended without a TTY exits 2",
+    )
+    parser.add_argument(
+        "--approval-mode", dest="approval_mode", default=None,
+        choices=["interactive", "auto_approve", "auto_approve_shadow"],
+        help="opt-in approval mode (default: interactive; auto_approve lets the "
+             "reviewer raise ask->allow in attended runs only)",
+    )
+    parser.add_argument(
+        "--approval-policy", dest="approval_policy", default=None, metavar="FILE",
+        help="operator-global approval policy JSON (default ~/.cheokdo/approval_policy.json; "
+             "files inside the scanned repository are never read)",
+    )
+    parser.add_argument(
+        "--approval-log", dest="approval_log", default=None, metavar="PATH",
+        help="approval provenance log (approval_log.jsonl); default "
+             "CHEOKDO_APPROVAL_LOG, <state_path>.approval_log.jsonl, or ~/.cheokdo/approval_log.jsonl",
+    )
+    parser.add_argument(
+        "--approvals-list", dest="approvals_list", action="store_true",
+        help="operator: list pending approval inbox rows (expired rows are logged as denied) and exit",
+    )
+    parser.add_argument(
+        "--approvals-approve", dest="approvals_approve", default=None, metavar="INBOX_ID",
+        help="operator: approve one pending inbox row (--by OPERATOR required) and exit",
+    )
+    parser.add_argument(
+        "--approvals-deny", dest="approvals_deny", default=None, metavar="INBOX_ID",
+        help="operator: deny one pending inbox row (--by OPERATOR required) and exit",
+    )
+    parser.add_argument(
+        "--by", dest="operator", default=None, metavar="OPERATOR",
+        help="operator id for --approvals-approve/--approvals-deny (stored as sha256 only)",
+    )
+    parser.add_argument(
+        "--note", dest="note", default=None, metavar="TEXT",
+        help="optional operator note (<=200 chars) for --approvals-approve/--approvals-deny",
+    )
+    parser.add_argument(
+        "--inbox", dest="inbox_path", default=None, metavar="PATH",
+        help="durable state SQLite file holding approval_inbox (default: --state-path)",
+    )
+    parser.add_argument(
+        "--approval-log-verify", dest="approval_log_verify", default=None, metavar="PATH",
+        help="operator: verify approval_log.jsonl hash chain (exit 0 ok / 2 broken) and exit",
+    )
+    parser.add_argument(
+        "--approval-log-policy-check", dest="approval_log_policy_check", action="store_true",
+        help="with --approval-log-verify: also flag unattended/hard-floor auto-approvals",
+    )
+    parser.add_argument(
+        "--breaker-show", dest="breaker_show", action="store_true",
+        help="operator: print the circuit breaker snapshot JSON for --scope and exit",
+    )
+    parser.add_argument(
+        "--scope", dest="breaker_scope", default=None, metavar="SCOPE",
+        help="breaker scope for --breaker-show (default: default)",
     )
     return parser
 
@@ -9093,6 +9266,242 @@ def _manifest_revoke_cli(manifest_path: Optional[str], names: List[str]) -> int:
     return 0
 
 
+# ---- v0.8.0 opt-in approval governance CLI helpers --------------------------
+_APPROVAL_MODE_ENV = "CHEOKDO_APPROVAL_MODE"
+_RUN_MODE_ENV = "CHEOKDO_RUN_MODE"
+_BREAKER_THRESHOLD_ENV = "CHEOKDO_BREAKER_THRESHOLD"
+_BREAKER_COOLDOWN_ENV = "CHEOKDO_BREAKER_COOLDOWN_S"
+_INBOX_TTL_ENV = "CHEOKDO_APPROVAL_INBOX_TTL_S"
+_APPROVAL_LOG_ENV = "CHEOKDO_APPROVAL_LOG"
+_APPROVAL_POLICY_ENV = "CHEOKDO_APPROVAL_POLICY"
+
+
+def _approval_opt_in(cli_args: argparse.Namespace) -> bool:
+    """True only when an operator explicitly opted into the approval layer.
+
+    With no flag and no env, the server behaves exactly like v2.7.7 (no gate).
+    """
+    return bool(cli_args.approval_mode or cli_args.approval_policy or cli_args.approval_log
+                or cli_args.run_mode
+                or os.environ.get(_APPROVAL_MODE_ENV) or os.environ.get(_RUN_MODE_ENV)
+                or os.environ.get(_APPROVAL_POLICY_ENV) or os.environ.get(_APPROVAL_LOG_ENV))
+
+
+def _has_tty() -> bool:
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _resolve_run_mode(cli_args: argparse.Namespace) -> Any:
+    from cheokdo_governance import RunMode
+    explicit = cli_args.run_mode or (os.environ.get(_RUN_MODE_ENV) or "").strip() or None
+    if explicit:
+        if explicit not in ("attended", "unattended", "ci"):
+            sys.stderr.write("cheokdo: invalid run mode\n")
+            raise SystemExit(2)
+        if explicit == "attended" and not _has_tty():
+            sys.stderr.write("cheokdo: --run-mode attended requires a TTY (stdin+stdout); refusing to start\n")
+            raise SystemExit(2)
+        return RunMode(explicit)
+    return RunMode.ATTENDED if _has_tty() else RunMode.UNATTENDED
+
+
+def _resolve_approval_mode(cli_args: argparse.Namespace, policy: Any) -> Any:
+    from cheokdo_governance import ApprovalMode
+    raw = cli_args.approval_mode or (os.environ.get(_APPROVAL_MODE_ENV) or "").strip() or None
+    if raw is None and policy is not None and policy.approval_mode is not None:
+        raw = policy.approval_mode.value
+    if raw is None:
+        return ApprovalMode.INTERACTIVE
+    try:
+        return ApprovalMode(raw)
+    except ValueError:
+        sys.stderr.write("cheokdo: invalid approval mode\n")
+        raise SystemExit(2)
+
+
+def _breaker_config_from(cli_args: argparse.Namespace, policy: Any) -> Any:
+    from cheokdo_governance import CircuitBreakerConfig
+    base = policy.breaker if policy is not None else CircuitBreakerConfig()
+    threshold = int(base.consecutive_denial_threshold)
+    cooldown = float(base.cooldown_s)
+    raw_t = (os.environ.get(_BREAKER_THRESHOLD_ENV) or "").strip()
+    if raw_t:
+        try:
+            threshold = int(raw_t)
+            if not 1 <= threshold <= 100:
+                raise ValueError
+        except ValueError:
+            sys.stderr.write("cheokdo: invalid CHEOKDO_BREAKER_THRESHOLD\n")
+            raise SystemExit(2)
+    raw_c = (os.environ.get(_BREAKER_COOLDOWN_ENV) or "").strip()
+    if raw_c:
+        try:
+            cooldown = float(raw_c)
+            if not (cooldown > 0 and math.isfinite(cooldown)):
+                raise ValueError
+        except ValueError:
+            sys.stderr.write("cheokdo: invalid CHEOKDO_BREAKER_COOLDOWN_S\n")
+            raise SystemExit(2)
+    return CircuitBreakerConfig(consecutive_denial_threshold=threshold, cooldown_s=cooldown,
+                                max_cooldown_s=max(float(base.max_cooldown_s), cooldown),
+                                backoff_factor=float(base.backoff_factor))
+
+
+def _inbox_ttl_from(policy: Any) -> float:
+    ttl = float(policy.inbox_ttl_s) if policy is not None else 3600.0
+    raw = (os.environ.get(_INBOX_TTL_ENV) or "").strip()
+    if raw:
+        try:
+            ttl = float(raw)
+            if not (0 < ttl <= 604800 and math.isfinite(ttl)):
+                raise ValueError
+        except ValueError:
+            sys.stderr.write("cheokdo: invalid CHEOKDO_APPROVAL_INBOX_TTL_S\n")
+            raise SystemExit(2)
+    return ttl
+
+
+def _resolve_approval_log_path(cli_args: argparse.Namespace, state_path: Optional[str]) -> str:
+    chosen = cli_args.approval_log or os.environ.get(_APPROVAL_LOG_ENV) or ""
+    chosen = chosen.strip()
+    if chosen:
+        return chosen
+    if state_path:
+        return state_path + ".approval_log.jsonl"
+    return os.path.join(os.path.expanduser("~"), ".cheokdo", "approval_log.jsonl")
+
+
+def _load_policy_or_exit(cli_args: argparse.Namespace) -> Any:
+    from cheokdo_governance import PolicyError, load_approval_policy
+    chosen = (cli_args.approval_policy or (os.environ.get(_APPROVAL_POLICY_ENV) or "").strip() or None)
+    try:
+        return load_approval_policy(chosen)
+    except PolicyError as exc:
+        sys.stderr.write(f"cheokdo: approval policy rejected: {exc}\n")
+        raise SystemExit(2)
+
+
+def _effective_policy(cli_args: argparse.Namespace) -> Any:
+    """Policy file + operator-global env overrides (breaker numbers, inbox TTL)."""
+    policy = _load_policy_or_exit(cli_args)
+    return dataclasses.replace(policy, breaker=_breaker_config_from(cli_args, policy),
+                               inbox_ttl_s=_inbox_ttl_from(policy))
+
+
+def _ensure_log_parent(log_path: str) -> None:
+    parent = os.path.dirname(os.path.abspath(log_path))
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+
+
+def _build_approval_gate(cli_args: argparse.Namespace, state_path: Optional[str]) -> Optional[Any]:
+    """Build the opt-in ApprovalGate, or None when nothing opted in."""
+    if not _approval_opt_in(cli_args):
+        return None
+    from cheokdo_governance import (ApprovalAuditLog, ApprovalGate, ApprovalInbox,
+                                    CircuitBreaker)
+    policy = _effective_policy(cli_args)
+    run_mode = _resolve_run_mode(cli_args)
+    approval_mode = _resolve_approval_mode(cli_args, policy)
+    state = DurableState(state_path) if state_path else None
+    if state is None:
+        sys.stderr.write("cheokdo: approval gate has no --state-path: breaker/inbox are in-memory "
+                         "only and are lost on exit\n")
+    log_path = _resolve_approval_log_path(cli_args, state_path)
+    _ensure_log_parent(log_path)
+    return ApprovalGate(
+        run_mode=run_mode, approval_mode=approval_mode, policy=policy,
+        breaker=CircuitBreaker(policy.breaker, state=state),
+        audit_log=ApprovalAuditLog(log_path),
+        inbox=ApprovalInbox(state=state, default_ttl_s=policy.inbox_ttl_s),
+        policy_version=POLICY_VERSION, review_timeout_s=5.0)
+
+
+def _approval_cli_state(cli_args: argparse.Namespace, state_path: Optional[str]) -> Any:
+    path = cli_args.inbox_path or state_path
+    if not path:
+        sys.stderr.write("cheokdo: this command needs --state-path <durable state sqlite>\n")
+        raise SystemExit(2)
+    return DurableState(path)
+
+
+def _approval_log_verify_cli(path: str, policy_check: bool) -> int:
+    from cheokdo_governance import verify_approval_log
+    result = verify_approval_log(path, policy_check=policy_check)
+    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    return 0 if result["ok"] else 2
+
+
+def _breaker_show_cli(cli_args: argparse.Namespace, state_path: Optional[str]) -> int:
+    from cheokdo_governance import CircuitBreaker
+    state = _approval_cli_state(cli_args, state_path)
+    policy = _effective_policy(cli_args)
+    breaker = CircuitBreaker(policy.breaker, state=state)
+    snap = breaker.snapshot((cli_args.breaker_scope or "default").strip() or "default")
+    sys.stdout.write(json.dumps(snap.as_dict(), ensure_ascii=False) + "\n")
+    return 0
+
+
+def _approval_operator_gate(cli_args: argparse.Namespace, state: Any, log_path: str,
+                            policy: Any) -> Any:
+    """Gate used only by operator CLI commands (list/approve/deny).
+
+    Decision rows take their run_mode from the inbox row itself, so the gate's
+    own run_mode here is irrelevant.
+    """
+    from cheokdo_governance import (ApprovalAuditLog, ApprovalGate, ApprovalInbox,
+                                    ApprovalMode, CircuitBreaker, RunMode)
+    _ensure_log_parent(log_path)
+    return ApprovalGate(
+        run_mode=RunMode.UNATTENDED, approval_mode=ApprovalMode.INTERACTIVE, policy=policy,
+        breaker=CircuitBreaker(policy.breaker, state=state),
+        audit_log=ApprovalAuditLog(log_path),
+        inbox=ApprovalInbox(state=state, default_ttl_s=policy.inbox_ttl_s),
+        policy_version=POLICY_VERSION)
+
+
+def _approvals_list_cli(cli_args: argparse.Namespace, state_path: Optional[str]) -> int:
+    from cheokdo_governance import ApprovalInbox
+    state = _approval_cli_state(cli_args, state_path)
+    policy = _effective_policy(cli_args)
+    log_path = _resolve_approval_log_path(cli_args, cli_args.inbox_path or state_path)
+    inbox = ApprovalInbox(state=state, default_ttl_s=policy.inbox_ttl_s)
+    gate = _approval_operator_gate(cli_args, state, log_path, policy)
+    expired = gate.expire_inbox()
+    out = {"pending": inbox.list_rows("pending"),
+           "expired": [{"inbox_id": r.inbox_id, "request_id": r.request_id} for r in expired]}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    return 0
+
+
+def _approvals_resolve_cli(cli_args: argparse.Namespace, inbox_id: str, approved: bool,
+                           state_path: Optional[str]) -> int:
+    from cheokdo_governance import ApprovalInbox, InboxError, operator_resolve_inbox
+    operator = (cli_args.operator or "").strip()
+    if not operator:
+        sys.stderr.write("cheokdo: --by OPERATOR is required to approve or deny an inbox entry\n")
+        return 2
+    if len(operator) > 128:
+        sys.stderr.write("cheokdo: --by OPERATOR is too long\n")
+        return 2
+    state = _approval_cli_state(cli_args, state_path)
+    policy = _effective_policy(cli_args)
+    log_path = _resolve_approval_log_path(cli_args, cli_args.inbox_path or state_path)
+    inbox = ApprovalInbox(state=state, default_ttl_s=policy.inbox_ttl_s)
+    gate = _approval_operator_gate(cli_args, state, log_path, policy)
+    try:
+        out = operator_resolve_inbox(inbox=inbox, gate=gate, inbox_id=inbox_id,
+                                     approved=approved, operator_id=operator, note=cli_args.note)
+    except InboxError as exc:
+        sys.stderr.write(f"cheokdo: {exc}\n")
+        return 1
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     raw_argv = list(argv) if argv is not None else []
     state_path = _resolve_state_path(raw_argv)
@@ -9112,6 +9521,19 @@ def main(argv: Optional[List[str]] = None) -> None:
         raise SystemExit(_manifest_approve_cli(manifest_path, approve_names))
     if cli_args.manifest_repin:
         raise SystemExit(_manifest_repin_cli(manifest_path))
+    # ---- v0.8.0 approval governance operator commands ----------------------
+    if cli_args.approval_log_verify:
+        raise SystemExit(_approval_log_verify_cli(cli_args.approval_log_verify,
+                                                  cli_args.approval_log_policy_check))
+    if cli_args.breaker_show:
+        raise SystemExit(_breaker_show_cli(cli_args, state_path))
+    if cli_args.approvals_list:
+        raise SystemExit(_approvals_list_cli(cli_args, state_path))
+    if cli_args.approvals_approve:
+        raise SystemExit(_approvals_resolve_cli(cli_args, cli_args.approvals_approve, True, state_path))
+    if cli_args.approvals_deny:
+        raise SystemExit(_approvals_resolve_cli(cli_args, cli_args.approvals_deny, False, state_path))
+    approval_gate = _build_approval_gate(cli_args, state_path)
     manifest_pin = ManifestPin(manifest_path) if manifest_path else None
     audit_ledger = None
     if path := os.environ.get("CHEOKDO_LEDGER_PATH"):
@@ -9143,7 +9565,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         try:
             return handle_rpc(req, audit_ledger=audit_ledger,
                               ledger=session_ledger, replay_guard=session_replay,
-                              manifest_pin=manifest_pin)
+                              manifest_pin=manifest_pin, approval_gate=approval_gate)
         except (RecursionError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
             return _rpc_error(None, -32600, "Invalid Request")
 

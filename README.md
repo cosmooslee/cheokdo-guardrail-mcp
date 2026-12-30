@@ -773,6 +773,35 @@ The adversarial benchmark times complete scenarios.
 
 > Scope note: covers explicit invariant classes (spend bounds, destructive shell/SQL, SSRF, path traversal, secret leakage). Semantic intent checks remain complementary.
 
+## Approval governance (v0.8.0, opt-in — staging)
+
+`verify_action` answers "is this action forbidden?". The opt-in approval layer in
+`cheokdo_governance.py` answers the next question: "with whose approval is this allowed action
+executed?". Default off — without one of the flags below the server behaves exactly like v2.7.7.
+
+| Flag / env | Effect |
+| --- | --- |
+| `--approval-mode interactive\|auto_approve\|auto_approve_shadow` (`CHEOKDO_APPROVAL_MODE`) | opt in; `auto_approve` lets a reviewer raise ask→allow in **attended** runs only |
+| `--run-mode attended\|unattended\|ci` (`CHEOKDO_RUN_MODE`) | default is attended only when stdin+stdout are a TTY, otherwise unattended; `attended` without a TTY exits 2 |
+| `--approval-log PATH` (`CHEOKDO_APPROVAL_LOG`) | hash-chained `approval_log.jsonl` (default `<state_path>.approval_log.jsonl`) |
+| `--approval-policy FILE` (`CHEOKDO_APPROVAL_POLICY`) | operator-global policy JSON (default `~/.cheokdo/approval_policy.json`; repo files are never read) |
+| `--approvals-list` / `--approvals-approve ID --by OPERATOR` / `--approvals-deny ID --by OPERATOR` | local operator inbox commands (state file must be `--state-path`) |
+| `--approval-log-verify PATH [--approval-log-policy-check]` | offline hash-chain (+ policy) verification |
+| `--breaker-show [--scope ID]` | circuit breaker snapshot JSON |
+
+What it enforces: (I1) the reviewer can only raise `awaiting_approval` to `allow`;
+(I2) timeout / malformed / unknown reviewer output → `unsure` → human;
+(I3) `unattended`/`ci` never call the reviewer and park every approval-needed action in
+`approval_inbox` (TTL 3600 s, expiry = deny / `policy_default_deny`);
+(I4) `HUMAN_ONLY` (payment/order/checkout/reserve_compute, destructive shell) is never auto-approved;
+(I5) every allow/deny decision is appended to the hash-chained log (hashes/enums/numbers only);
+(I6) approval settings come only from CLI flags, env and the operator's home file;
+(I7) a corrupt breaker state is treated as OPEN (fail-closed).
+
+`verify_and_approve(action_type, payload, *, gate, **verify_kwargs)` returns
+`{"certificate": ..., "gate": ...}`; the MCP `cheokdo_verify_action` response adds an `approval`
+key (`request_id`, `class`, `state`, `inbox_id`?) only when the action needs approval.
+
 ## License
 Apache License 2.0 © 2026 Dongkeun Lee (CosmoSpace Inc.) — see `LICENSE` and `NOTICE`.
 Security: [SECURITY.md](SECURITY.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Governance: [GOVERNANCE.md](GOVERNANCE.md)

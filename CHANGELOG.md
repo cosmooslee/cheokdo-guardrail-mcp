@@ -4,6 +4,35 @@ All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
 `POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.7).
 
+## v0.8.0-staging — approval governance: Circuit Breaker · approval provenance log · unattended auto-approval prohibition (2026-12-31)
+
+**Staging only — not released, not pushed.** Version stays 2.7.7 and `POLICY_VERSION` stays
+`cheokdo-mcp-v2.4.4` (the `verify_action` decision body is unchanged). All three features are
+**opt-in**: with no new flag/env the server behaves exactly like v2.7.7.
+
+### Added
+
+- **`cheokdo_governance.py`** — new stdlib-only module: `CircuitBreaker` (CLOSED → OPEN after 3
+  consecutive human/reviewer denials → HALF_OPEN after 900 s, doubling backoff capped at 3600 s;
+  `approval_breaker` table in the durable SQLite state; corrupt/unreadable state = OPEN, fail-closed),
+  `ApprovalAuditLog` + `verify_approval_log()` (hash-chained `approval_log.jsonl`, 9 provenance values,
+  reviewer reasoning / operator id / payload appear as sha256 only), `ApprovalGate` + `ApprovalInbox`
+  (unattended and CI runs never call the reviewer; approval-needed actions park in `approval_inbox`
+  with a 3600 s TTL, expiry = deny / `policy_default_deny`), `classify_action()` with the code-constant
+  hard floor (a policy file can add to `HUMAN_ONLY` but never remove from it → `PolicyError`).
+- **`mcp_server.py`** — `verify_and_approve(action_type, payload, *, gate, **verify_kwargs)`;
+  DurableState gains the `approval_breaker` / `approval_inbox` tables (additive: the stored `schema`
+  marker stays `cheokdo-durable-state-2`, migration marker in `meta.approval_schema`); opt-in CLI
+  `--run-mode`, `--approval-mode`, `--approval-policy`, `--approval-log`, `--approvals-list`,
+  `--approvals-approve/--approvals-deny --by`, `--approval-log-verify`, `--breaker-show`, `--scope`;
+  the MCP response adds an `approval` key only for approval-class actions (additive).
+- **`tests/test_cheokdo_governance.py`** — T1~T23 from the spec plus integration/CLI tests (33 tests).
+
+### Verification
+
+- `python3 -m pytest tests -q` → **1,107 passed** (1,074 existing + 33 new).
+- `python3 scripts/check_no_secrets.py` → blocking=0.
+
 ## v2.7.7 — residual internal-trace scrub in SENSITIVE_PATH_RE + docs/fixture anonymisation (2026-12-30)
 
 Released as **v2.7.7** (tag `v2.7.7`, GitHub Release, PyPI 2.7.7 LIVE).

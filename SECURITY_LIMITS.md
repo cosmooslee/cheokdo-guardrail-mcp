@@ -957,6 +957,27 @@ Details and tests: `docs/cheokdo-v2.6.1-blind-v7-repair.md`,
 
 ---
 
+## 3.12 v0.8.0 approval governance — scope and residual limits
+
+- **Opt-in and default-off.** Without `--approval-mode` / `--run-mode` / `--approval-log` /
+  `--approval-policy` (or their env vars) no gate exists and responses are byte-identical to v2.7.7.
+- **Reviewer is a judgement, not a guarantee.** The hard floor (I4), the unattended prohibition (I3)
+  and the audit log (I5) are the backstop; a wrong reviewer `allow` in an attended `auto_approve`
+  run is still possible until the breaker opens.
+- **Breaker without `--state-path` is in-memory only** (lost on process exit); the server warns on
+  stderr. With `--state-path` the `approval_breaker` / `approval_inbox` tables live in the same
+  durable SQLite file; a corrupt or unreadable file is OPEN (fail-closed, I7).
+- **Inbox resolution is local-operator only.** Same machine, same UID, 0600 state file — the MCP
+  surface exposes no approval tool and no approval JSON-RPC method; the operator id is stored as
+  sha256(salt + id), never raw.
+- **Log contents.** `approval_log.jsonl` holds hashes, enums and numbers only: no payload text, no
+  reviewer reasoning text (sha256 only), no operator id. Chain rewrite by a local root is out of
+  scope (same trust model as `cheokdo_ledger.py`).
+- **No auto-promotion.** `standing_rule` / `config_allowlist` provenances exist in the log schema
+  but are not produced in v0.8.0 (the ladder of earned autonomy is v0.8.x).
+
+---
+
 ## 4. Verification commands (reproducible)
 
 ```bash
