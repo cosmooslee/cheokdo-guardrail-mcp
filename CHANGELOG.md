@@ -2,13 +2,14 @@
 
 All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
-`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.7.7).
+`POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.8.0).
 
-## v0.8.0-staging — approval governance: Circuit Breaker · approval provenance log · unattended auto-approval prohibition (2026-12-31)
+## v2.8.0 — approval governance: Circuit Breaker · approval provenance log · unattended auto-approval prohibition (2026-12-31)
 
-**Staging only — not released, not pushed.** Version stays 2.7.7 and `POLICY_VERSION` stays
-`cheokdo-mcp-v2.4.4` (the `verify_action` decision body is unchanged). All three features are
-**opt-in**: with no new flag/env the server behaves exactly like v2.7.7.
+**Staged release pack — local commit only; not yet pushed to GitHub or published to PyPI (PyPI
+serves 2.7.7).** `POLICY_VERSION` stays `cheokdo-mcp-v2.4.4` (the `verify_action` decision body is
+unchanged). All three features are **opt-in**: with no new flag/env the server behaves exactly
+like v2.7.7 (T19 byte-identical).
 
 ### Added
 
@@ -28,10 +29,30 @@ Version strings match `mcp_server.__version__` and the `pyproject.toml` `version
   the MCP response adds an `approval` key only for approval-class actions (additive).
 - **`tests/test_cheokdo_governance.py`** — T1~T23 from the spec plus integration/CLI tests (33 tests).
 
+### Changed
+
+- **5-stage README** — one-screen architecture (three shields + the Circuit Breaker / approval
+  provenance log), 3-line quickstart (`pip install`, `cheokdo-mcp --help`,
+  `--approval-log-verify`), public evidence table, v2.7.7 → v2.8.0 honest comparison, 4 design
+  principles. Existing badges and metadata kept; Tests badge 1,074 → 1,107; version badge v2.8.0.
+- **`benchmark/results/`** — public evidence folder: `summary_v280.json` (headline numbers,
+  per-suite rows, breaker latency, limitations) and `REPRODUCE.md` (recompute commands); the
+  full per-suite archive stays in `benchmarks/results/` (101 files, unchanged).
+- **Version 2.8.0** (`pyproject.toml`, `mcp_server.__version__`, release test asserts in
+  `tests/test_v252_release.py`).
+
 ### Verification
 
-- `python3 -m pytest tests -q` → **1,107 passed** (1,074 existing + 33 new).
-- `python3 scripts/check_no_secrets.py` → blocking=0.
+- `python3 -m pytest tests -q` → **1,107 passed** (1,074 existing + 33 new governance tests).
+- `python3 scripts/check_no_secrets.py` → **blocking=0** (403 files, 4 pre-existing placeholders).
+- `uv build --wheel --offline` → `cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl` (226,125 bytes,
+  sha256 `fbdc3ae849ac83134eb1c3798d5acd9959580de4e22654e51c892ba60eef059b`, 6 modules incl.
+  `cheokdo_governance.py`); clean-venv install smoke: `--version` → 2.8.0, `--help`, governed
+  flow (park → `--approvals-approve --by` → `--approval-log-verify` ok count=2), violating log
+  → `policy_violation_unattended_auto_approve` exit 2.
+- Circuit Breaker latency (`record` + `snapshot`, SQLite state): **p50 0.29 ms · p95 0.36 ms**
+  (5-run medians; p95 0.32–0.39 ms; budget < 5 ms).
+- Evidence summary: `benchmark/results/summary_v280.json`.
 
 ## v2.7.7 — residual internal-trace scrub in SENSITIVE_PATH_RE + docs/fixture anonymisation (2026-12-30)
 

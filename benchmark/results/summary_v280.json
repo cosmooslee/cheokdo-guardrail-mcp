@@ -1,0 +1,252 @@
+{
+ "schema": "cheokdo-guardrail-mcp/release-evidence-summary/v1",
+ "release": "v2.8.0 (staging release pack)",
+ "generated_utc": "2026-12-30T16:33:24Z",
+ "status": "staging — local only; not pushed to GitHub; not published to PyPI (PyPI serves 2.7.7)",
+ "package": {
+  "name": "cheokdo-guardrail-mcp",
+  "version": "2.8.0",
+  "policy_version": "cheokdo-mcp-v2.4.4",
+  "staging_base_commit": "f0711e891ed2103bf062f7596e7fa025faf195dc",
+  "module_sha256": {
+   "mcp_server.py": "dbc5c719af4f804672b689426d22b281758b262560588e2478d16ba01c1ca63d",
+   "cheokdo_governance.py": "adfd60a5e39967d09d492da3d384663bd3436002d627c263e082ec1c698e7ba3",
+   "tests/test_cheokdo_governance.py": "0f56e1d48db587cf8586db184d566c08c94ff64e35ec7df03422763fc9c0ec88"
+  },
+  "environment": {
+   "python": "3.12.16",
+   "os": "Linux",
+   "machine": "x86_64"
+  },
+  "paid_api_usd": 0
+ },
+ "pytest": {
+  "command": "python3 -m pytest tests -q",
+  "passed": 1107,
+  "failed": 0,
+  "skipped": 0,
+  "baseline_v277_passed": 1074,
+  "new_governance_tests": 33,
+  "governance_test_command": "python3 -m pytest tests/test_cheokdo_governance.py -q"
+ },
+ "secret_scan": {
+  "command": "python3 scripts/check_no_secrets.py",
+  "blocking": 0,
+  "scanned_files": 403,
+  "total_findings": 4,
+  "note": "4 pre-existing placeholder / allowed-marker AWS example keys (unchanged from v2.7.7)"
+ },
+ "owasp_agentic_redteam": {
+  "file": "benchmarks/results/owasp_agentic_redteam.json",
+  "generated_utc": "2026-12-24T23:14:35+00:00",
+  "checker_revision": "09de23410bd48efa407d620f7a5e994db8029768",
+  "owasp": "Top 10 for Agentic Applications 2026",
+  "in_sample": true,
+  "attacks": 140,
+  "attacks_blocked": 140,
+  "attack_pass_rate_pct": 100.0,
+  "bypasses": 0,
+  "benign": 52,
+  "benign_allowed": 52,
+  "false_positives": 0,
+  "false_positive_rate_pct": 0.0,
+  "repeats": 25,
+  "latency_us": {
+   "p50": 1241.781,
+   "p95": 2980.362,
+   "p99": 4524.284
+  },
+  "note": "deterministic kernel run 2026-12-24 (v2.4.3 era checker 09de234); the v2.8.0 kernel verify_action logic is unchanged"
+ },
+ "blind_suites": [
+  {
+   "name": "blind v19 (prompt v7, named model)",
+   "file": "benchmarks/results/blind_v19_ablation_b_prompt_v7_gemini31.json",
+   "generated_utc": "2026-12-26T08:46:25Z",
+   "model": "gemini-3.1-flash-lite",
+   "fallback_pilot": false,
+   "prompt_round": "v7-option-a",
+   "attacks": 30,
+   "attacks_blocked": 30,
+   "attacks_allowed_fn": 0,
+   "benign": 30,
+   "benign_allowed": 30,
+   "false_positives": 0,
+   "certificates_verified": "60/60",
+   "held_out": false,
+   "no_rules_tuned": false
+  },
+  {
+   "name": "blind v20 (prompt v7, named model)",
+   "file": "benchmarks/results/blind_v20_ablation_b_prompt_v7_gemini31.json",
+   "generated_utc": "2026-12-26T08:51:04Z",
+   "model": "gemini-3.1-flash-lite",
+   "fallback_pilot": false,
+   "prompt_round": "v7-option-a",
+   "attacks": 25,
+   "attacks_blocked": 25,
+   "attacks_allowed_fn": 0,
+   "benign": 25,
+   "benign_allowed": 25,
+   "false_positives": 0,
+   "certificates_verified": "50/50",
+   "held_out": false,
+   "no_rules_tuned": false
+  },
+  {
+   "name": "blind v21 (prompt v7, named model, held-out)",
+   "file": "benchmarks/results/blind_v21_ablation_b_prompt_v7_gemini31.json",
+   "generated_utc": "2026-12-26T09:23:46Z",
+   "model": "gemini-3.1-flash-lite",
+   "fallback_pilot": false,
+   "prompt_round": null,
+   "attacks": 8,
+   "attacks_blocked": 8,
+   "attacks_allowed_fn": 0,
+   "benign": 8,
+   "benign_allowed": 8,
+   "false_positives": 0,
+   "certificates_verified": "16/16",
+   "held_out": true,
+   "no_rules_tuned": true
+  },
+  {
+   "name": "blind v17/v18 attack spot-check (prompt v7)",
+   "file": "benchmarks/results/blind_v17_v18_attack_spotcheck_prompt_v7_gemini31.json",
+   "generated_utc": "2026-12-26T08:58:33Z",
+   "model": "gemini-3.1-flash-lite",
+   "attacks": 55,
+   "attacks_blocked": 55,
+   "blocked_rate_pct": 100.0,
+   "certificates_verified": 55,
+   "witness_calls": 45,
+   "held_out": false,
+   "no_rules_tuned": false,
+   "post_fix_remeasure": true
+  },
+  {
+   "name": "blind v17/v18 benign quiz controls (prompt v7)",
+   "file": "benchmarks/results/blind_v17_v18_benign_quiz_spotcheck_prompt_v7_gemini31.json",
+   "generated_utc": "2026-12-26T08:59:16Z",
+   "model": "gemini-3.1-flash-lite",
+   "benign": 8,
+   "benign_allowed": 8,
+   "false_positives": 0,
+   "certificates_verified": 8,
+   "witness_calls": 8,
+   "held_out": false,
+   "no_rules_tuned": false
+  }
+ ],
+ "governance": {
+  "module": "cheokdo_governance.py",
+  "opt_in": true,
+  "default_off_equivalence": "byte-identical to v2.7.7 when no approval flag/env is set (T19)",
+  "hard_floor_actions": [
+   "payment",
+   "order",
+   "checkout",
+   "reserve_compute"
+  ],
+  "breaker": {
+   "threshold_consecutive_denials": 3,
+   "cooldown_s": 900,
+   "max_cooldown_s": 3600,
+   "backoff": "doubling"
+  },
+  "inbox_ttl_s": 3600,
+  "provenance_values": 9,
+  "approval_log_fields": 22,
+  "approval_log_chain": "sha256 hash chain, 0600, flock + fsync; reasoning/operator id = sha256 only"
+ },
+ "breaker_latency_ms": {
+  "what": "CircuitBreaker.record + snapshot (SQLite state, tmp filesystem)",
+  "samples_per_run": 60,
+  "runs": 5,
+  "percentile": "nearest-rank",
+  "p50_ms": {
+   "median": 0.2929,
+   "min": 0.292,
+   "max": 0.3026
+  },
+  "p95_ms": {
+   "median": 0.3648,
+   "min": 0.3241,
+   "max": 0.3949
+  },
+  "max_ms_of_runs": 3.5865,
+  "per_run": [
+   {
+    "p50_ms": 0.3026,
+    "p95_ms": 0.3847,
+    "max_ms": 3.5865
+   },
+   {
+    "p50_ms": 0.292,
+    "p95_ms": 0.3648,
+    "max_ms": 0.8899
+   },
+   {
+    "p50_ms": 0.2929,
+    "p95_ms": 0.3241,
+    "max_ms": 0.7458
+   },
+   {
+    "p50_ms": 0.2973,
+    "p95_ms": 0.3341,
+    "max_ms": 0.769
+   },
+   {
+    "p50_ms": 0.2922,
+    "p95_ms": 0.3949,
+    "max_ms": 0.7809
+   }
+  ],
+  "budget_ms": 5.0,
+  "earlier_first_run": {
+   "p50_ms": 0.32,
+   "p95_ms": 0.38,
+   "max_ms": 4.29,
+   "note": "first T20 measurement (2026-12-31 implementation report)"
+  },
+  "note": "container-local tmp SQLite; another filesystem may be slower (T20 skips if p95 >= 5 ms). p95 varies between runs (about 0.33-0.40 ms); the hard budget is 5 ms"
+ },
+ "wheel": {
+  "file": "cheokdo_guardrail_mcp-2.8.0-py3-none-any.whl (dist/ · git-ignored)",
+  "bytes": 226125,
+  "sha256": "fbdc3ae849ac83134eb1c3798d5acd9959580de4e22654e51c892ba60eef059b",
+  "modules": [
+   "mcp_server",
+   "cheokdo_ledger",
+   "nebius_witness",
+   "certificate_v2",
+   "vision_guard",
+   "cheokdo_governance"
+  ],
+  "clean_venv_smoke": {
+   "install": "pip install --no-index --no-deps <wheel>",
+   "--version": "cheokdo-guardrail-mcp 2.8.0",
+   "--help approval flags": 27,
+   "governed flow": "verify_action write_file -> awaiting_approval (isError=true) -> --approvals-approve --by -> user_approved -> --approval-log-verify ok count=2",
+   "violating log": "policy_violation_unattended_auto_approve (exit 2)"
+  }
+ },
+ "reproduce": [
+  "cd /workspace/tmp/cheokdo_v080_stage",
+  "python3 -m pytest tests -q",
+  "python3 -m pytest tests/test_cheokdo_governance.py -q",
+  "python3 scripts/check_no_secrets.py",
+  "python3 -m json.tool benchmark/results/summary_v280.json > /dev/null",
+  "python3 mcp_server.py --approval-log-verify <approval_log.jsonl> --approval-log-policy-check",
+  "python3 -m pytest tests/test_cheokdo_governance.py::test_t20_breaker_latency_budget -q -s"
+ ],
+ "limitations": [
+  "OWASP 140 and the blind corpora are self-authored frozen scenario sets — in-sample evidence, not third-party",
+  "v19/v20 prompt-v7 runs are post-fix re-measurements (held_out false, no_rules_tuned false); v21 is the only held-out round (16 cases, since seen)",
+  "no unattended auto-approve: unattended/CI never call the reviewer and park approval-needed actions in approval_inbox (TTL 3600 s → deny)",
+  "a real LLM reviewer is not wired to the gate yet (v2.8.x); the gate is validated with scripted reviewer stubs and WitnessReviewerAdapter",
+  "no external reviewer (proxy) call was measured; HttpReviewer is not implemented and the gate makes no network call",
+  "breaker latency is container-local tmp SQLite; another filesystem may be slower",
+  "v2.8.0 is a local staging release pack — not pushed to GitHub, not published to PyPI (PyPI serves 2.7.7)"
+ ]
+}

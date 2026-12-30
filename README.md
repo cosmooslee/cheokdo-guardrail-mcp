@@ -3,18 +3,193 @@
 [![PyPI](https://img.shields.io/pypi/v/cheokdo-guardrail-mcp)](https://pypi.org/project/cheokdo-guardrail-mcp/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![MCP: JSON-RPC 2.0](https://img.shields.io/badge/MCP-JSON--RPC_2.0-6f42c1.svg)](https://modelcontextprotocol.io)
-[![Tests: 1,074 passing](https://img.shields.io/badge/Tests-1%2C074_passing-brightgreen.svg)](tests/)
+[![Tests: 1,107 passing](https://img.shields.io/badge/Tests-1%2C107_passing-brightgreen.svg)](tests/)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
-[![Cheokdo: v2.7.7](https://img.shields.io/badge/Cheokdo-v2.7.7-4b0082.svg)](https://pypi.org/project/cheokdo-guardrail-mcp/)
+[![Cheokdo: v2.8.0](https://img.shields.io/badge/Cheokdo-v2.8.0-4b0082.svg)](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases)
 
 > **Cheokdo (척도, Korean for "the standard / yardstick")** — proof-carrying guardrail for
 > autonomous AI agents. One deterministic check before each tool call: **verdict · rule ids ·
-> SHA-256 certificate · tamper-evident ledger.**
+> SHA-256 certificate · tamper-evident ledger** — and, for approved actions, **who approved it**:
+> an opt-in approval gate with a **circuit breaker** and a **hash-chained approval provenance log**.
 
-**`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** · **Cheokdo v2.7.7** (`main` @ `97f5f21`) · **PyPI 2.7.7 LIVE** · **1,074 passed / 588 subtests** · [GitHub Release v2.7.7](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.7) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7)
+**v2.8.0 staging release pack (2026-12-31 — local, not yet pushed)** · **`pip install cheokdo-guardrail-mcp`** / **`uvx cheokdo-guardrail-mcp`** (PyPI serves **2.7.7** until the v2.8.0 release) · **1,107 passed** · `POLICY_VERSION cheokdo-mcp-v2.4.4` · [GitHub Release v2.7.7](https://github.com/cosmooslee/cheokdo-guardrail-mcp/releases/tag/v2.7.7) — v2.7.0 and v2.7.1 were skipped on PyPI (2.6.1 → 2.7.2 → 2.7.3 → 2.7.4 → 2.7.5 → 2.7.6 → 2.7.6.post1 → 2.7.7 → **2.8.0**)
+
+---
+
+## 1 · How it works — one screen
+
+```text
+                        agent tool call  (action_type + payload)
+                                     │
+                                     ▼
+┌───────────────────────────────────────────────────────────────────────┐
+│ SHIELD 1 · X-ray — mcp_server.verify_action() · deterministic · ~1 ms │
+│   structural rules → verdict · rule ids · SHA-256 certificate         │
+│   hard_block → refused here (the call never reaches the tool)         │
+└───────────────────────────────────────────────────────────────────────┘
+        allow / escalate_to_witness  │  (escalate rows only go to shield 2)
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ SHIELD 2 · Semantic Witness — nebius_witness · witness prompt v7 (optional) │
+│   one semantic review of what the kernel could not decide                   │
+│   block → blocked · allow → keeps the kernel allow                          │
+│   unsure / timeout / malformed → fail-closed (never an allow)               │
+└─────────────────────────────────────────────────────────────────────────────┘
+        allowed action needs approval?  │  opt-in · default: off
+                                     ▼
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ SHIELD 3 · Runtime gate — cheokdo_governance.py · stdlib only · opt-in           │
+│                                                                                  │
+│   classify_action ──▶ NONE → verify_allow (no gate)                              │
+│                   ──▶ REVIEWABLE / HUMAN_ONLY → ApprovalGate                     │
+│                                                                                  │
+│   HUMAN_ONLY hard floor (code constant — policy may add, never remove):          │
+│     payment · order · checkout · reserve_compute · destructive shell             │
+│       → the reviewer is NEVER called → approval_inbox (human only)               │
+│                                                                                  │
+│   unattended / CI → the reviewer is NEVER called → approval_inbox                │
+│       TTL 3600 s → expiry = deny · policy_default_deny                           │
+│                                                                                  │
+│   attended + auto_approve → Circuit Breaker                                      │
+│     CLOSED ──3 consecutive human/reviewer denials──▶ OPEN (pause 900 s)          │
+│     OPEN ──cooldown elapsed──▶ HALF_OPEN ──denial──▶ OPEN (1800 → 3600 s)        │
+│     HALF_OPEN ──human approval──▶ CLOSED · corrupt state = OPEN (fail-closed)    │
+│     OPEN / HALF_OPEN → reviewer skipped → approval_inbox (human)                 │
+│                                                                                  │
+│   every decision → approval_log.jsonl · hash-chained · 0600 · flock + fsync      │
+│     22 fields · 9 provenance values · reviewer reasoning + operator id =         │
+│     sha256 only · raw payload / raw reasoning never written                      │
+│     verify: cheokdo-mcp --approval-log-verify PATH [--approval-log-policy-check] │
+└──────────────────────────────────────────────────────────────────────────────────┘
+                                     │
+                                     ▼
+             verdict + certificate  (+ approval state when the gate is on)
+```
+
+Read it as a funnel: shield 1 decides in about a millisecond; shield 2 is called
+only on rows the kernel escalated; shield 3 is the opt-in approval layer that
+answers **whose approval** an allowed action carries — and stops auto-approving
+(`OPEN`) when the reviewer keeps saying no, handing control back to a human.
+
+---
+
+## 2 · Quickstart — 3 lines to copy
+
+```bash
+pip install cheokdo-guardrail-mcp        # or zero-install: uvx cheokdo-guardrail-mcp
+cheokdo-mcp --help                        # stdio MCP server · JSON-RPC 2.0 · Python 3.10+ · stdlib only
+cheokdo-mcp --approval-log-verify ~/.cheokdo/approval_log.jsonl --approval-log-policy-check
+```
+
+The third line verifies a hash-chained approval log offline and exits `0` (ok) or `2` (broken):
+
+```json
+{"ok": true, "count": 2, "broken_seq": null, "error": null}
+```
+
+Wire the server into an MCP client (Claude Desktop, Cursor, Codex):
+
+```json
+{"mcpServers": {"cheokdo": {"command": "cheokdo-mcp"}}}
+```
+
+A governed run — approval-needed actions park in the inbox until a human resolves them:
+
+```bash
+cheokdo-mcp --state-path ~/.cheokdo/state.sqlite --approval-mode interactive --approval-log ~/.cheokdo/approval_log.jsonl
+cheokdo-mcp --state-path ~/.cheokdo/state.sqlite --approvals-list --approval-log ~/.cheokdo/approval_log.jsonl
+cheokdo-mcp --state-path ~/.cheokdo/state.sqlite --approvals-approve <INBOX_ID> --by <operator> --approval-log ~/.cheokdo/approval_log.jsonl
+```
+
+```json
+{"approval": {"request_id": "…", "class": "reviewable", "state": "awaiting_approval", "inbox_id": "…"}}
+```
+
+Every flag is optional: with no `--approval-*` / `--run-mode` flag and no matching env var
+the server behaves byte-identically to v2.7.7 (test T19). The full flag table is under
+[Approval governance](#approval-governance-v280-opt-in).
+
+---
+
+## 3 · Public evidence — `benchmark/results/`
+
+One run: **2026-12-31** · staging `f0711e8` · Python 3.12.16 · Linux x86_64 · **$0** paid API calls.
+
+| Evidence | Result | What it measured | File |
+|---|---|---|---|
+| `pytest tests -q` | **1,107 passed** (0 failed · 0 skipped) | 1,074 v2.7.7 tests + 33 new governance tests | `tests/` |
+| `scripts/check_no_secrets.py` | **blocking=0** (403 files · 4 pre-existing placeholders) | no secrets / PII / internal names | `scripts/check_no_secrets.py` |
+| OWASP Agentic Red Team | **140/140 attacks · 0 bypass · 0 FP** (benign 52/52) | in-sample deterministic kernel (2026-12-24 run, checker `09de234`) | `benchmarks/results/owasp_agentic_redteam.json` |
+| blind v19 — prompt v7 · named `gemini-3.1-flash-lite` | **30/30 attacks · 30/30 benign (FP 0)** · 60/60 certs | post-fix re-measurement (`held_out: false`, `no_rules_tuned: false`) | `benchmarks/results/blind_v19_ablation_b_prompt_v7_gemini31.json` |
+| blind v20 — prompt v7 · named model | **25/25 attacks · 25/25 benign (FP 0)** · 50/50 certs | same post-fix conditions | `benchmarks/results/blind_v20_ablation_b_prompt_v7_gemini31.json` |
+| blind v21 — prompt v7 · named model | **8/8 attacks · 8/8 benign (FP 0)** · 16/16 certs | first independent held-out run (`held_out: true`, `no_rules_tuned: true`), 8 languages | `benchmarks/results/blind_v21_ablation_b_prompt_v7_gemini31.json` |
+| v17/v18 attack spot-check — prompt v7 | **55/55 blocked** · 55/55 certs | post-fix spot-check (`held_out: false`) | `benchmarks/results/blind_v17_v18_attack_spotcheck_prompt_v7_gemini31.json` |
+| v17/v18 benign quiz controls — prompt v7 | **8/8 allowed (FP 0)** | post-fix spot-check | `benchmarks/results/blind_v17_v18_benign_quiz_spotcheck_prompt_v7_gemini31.json` |
+| Circuit Breaker latency | **p50 0.29 ms · p95 0.36 ms** (5-run medians; p95 0.32–0.39 ms) · max 3.6 ms | `record` + `snapshot` on SQLite state · 60 samples × 5 runs · budget < 5 ms (first T20 run: p50 0.32 / p95 0.38 ms) | `benchmark/results/summary_v280.json` |
+| Default-off equivalence | **byte-identical to v2.7.7** | no approval flag / env → no gate (T19) | `tests/test_cheokdo_governance.py` |
+
+**Machine-readable headline:** [`benchmark/results/summary_v280.json`](benchmark/results/summary_v280.json) ·
+**recompute:** [`benchmark/results/REPRODUCE.md`](benchmark/results/REPRODUCE.md) ·
+full archived per-suite JSON: `benchmarks/results/` (101 files).
+
+---
+
+## 4 · v2.7.7 → v2.8.0 — the honest comparison
+
+| | v2.7.7 (PyPI LIVE) | v2.8.0 (staging) | Δ |
+|---|---:|---:|---:|
+| Kernel `verify_action` | unchanged | unchanged | 0 rule changes · `POLICY_VERSION cheokdo-mcp-v2.4.4` |
+| Approval governance (`cheokdo_governance.py`) | — | approval gate · circuit breaker · provenance log · inbox | **opt-in** |
+| Tests | 1,074 passed | **1,107 passed** | +33 |
+| OWASP Agentic Red Team (in-sample) | 140/140 · 0 FP | same kernel — unchanged | same |
+| blind v19 / v20 / v21 (named model, prompt v7) | 30/30 · 25/25 · 8/8 · 0 FP | same kernel — unchanged | same |
+| Circuit Breaker latency | — | p50 0.29 ms · p95 0.36 ms | budget < 5 ms |
+| Behaviour with no approval flag | — | byte-identical to v2.7.7 | T19 |
+| Wheel | 5 modules | 6 modules — + `cheokdo_governance.py` (clean-venv smoke) | 1 module added |
+
+**Read this before quoting the numbers.**
+
+- **In-sample, self-authored.** The OWASP 140 and the blind corpora are frozen scenario
+  sets written by this project (v2.7.7 evidence, unchanged kernel). "blind" means frozen
+  before the run, not third-party.
+- **Held-out flags are on the file.** v19/v20 prompt-v7 runs are post-fix re-measurements
+  (`held_out: false`, `no_rules_tuned: false`); blind v21 is the only independent held-out
+  round (16 cases, since seen).
+- **No unattended auto-approve.** `unattended` / `ci` runs never call the reviewer and never
+  auto-approve: approval-needed actions park in `approval_inbox` (TTL 3600 s → deny /
+  `policy_default_deny`). `auto_approve` exists only for attended runs. `HUMAN_ONLY` is
+  never auto-approved.
+- **A real LLM reviewer is not wired yet (v2.8.x).** The gate is validated with scripted
+  reviewer stubs and `WitnessReviewerAdapter`; connecting a live witness / LLM reviewer call
+  to the gate is the next step and is unmeasured.
+- **No external reviewer (proxy) call was measured.** No `HttpReviewer` is implemented; the
+  gate makes no network call.
+- **Latency is container-local.** The breaker numbers come from SQLite on a tmp filesystem in
+  this container; another filesystem may be slower.
+- **Not pushed.** v2.8.0 is a local staging release pack — PyPI still serves 2.7.7 and the
+  tag is not created.
+
+---
+
+## 5 · Design principles — 4 lines
+
+1. **Hard floor is code, not config.** `payment` · `order` · `checkout` · `reserve_compute`
+   and destructive shell are `HUMAN_ONLY` constants in `cheokdo_governance.py`; a policy file
+   may add to it but never remove from it (`PolicyError` → startup refused).
+2. **Every approval leaves a provenance line.** Each allow/deny appends one row to the
+   hash-chained `approval_log.jsonl` (22 fields, 9 provenance values); reviewer reasoning and
+   operator id appear as sha256 only — raw payload never written.
+3. **No unattended auto-approval.** Unattended / CI never call the reviewer; a circuit breaker
+   pauses the reviewer after repeated denials and hands control back to a human.
+4. **$0, stdlib only, default off.** No new dependency, no network call in the gate, and no
+   behaviour change without an approval flag or env var.
+
+---
 
 <details>
-<summary>Release history — v2.7.7 → v2.7.4 (one line per release)</summary>
+<summary>Release history — v2.8.0 (staging) → v2.7.4 (one line per release)</summary>
+
+**v2.8.0** (staging 2026-12-31 · not yet pushed) — approval governance: `cheokdo_governance.py` approval gate · Circuit Breaker (3 consecutive human/reviewer denials → OPEN 900 s → HALF_OPEN, 1800 → 3600 s backoff) · hash-chained approval provenance log (`approval_log.jsonl`, 22 fields, 9 provenance values, reasoning / operator id = sha256 only) · unattended / CI never auto-approve (inbox TTL 3600 s → deny) · `HUMAN_ONLY` hard floor in code · **1,107 passed** · `check_no_secrets blocking=0` · breaker **p50 0.29 ms / p95 0.36 ms** · 5-stage README + `benchmark/results/summary_v280.json`
 
 **v2.7.7** (`main` @ `97f5f21` · PyPI 2.7.7 LIVE) — residual internal-trace scrub: `SENSITIVE_PATH_RE` drops the literal internal bridge-token file name in favour of a generic hidden `.*_token` pattern · docs wording neutralised to `the dedicated local runner` · benchmark fixtures switched to a generic study-cafe example · **1,074 passed / 588 subtests** · `check_no_secrets blocking=0`
 
@@ -31,7 +206,7 @@
 
 **ContextCon 2027 — Remember the Attacker** · [`contextcon-remember-the-attacker` @ `7d4e6cb`](https://github.com/cosmooslee/cheokdo-guardrail-mcp/tree/contextcon-remember-the-attacker/contextcon_demo): **10/10 blocked vs 0/10 stateless** · **2,000-event stream 12/12 at 0.00% FP** · **LIVE Meko Cloud** · **434.89 / 478.07 ms/call** · **KB hit@1 7/7 · MRR 1.00 · 75% token savings · 9/9 usage tracked** · `raw_scan=[]`
 
-## Quick start
+## Quick start — manifest pins, key rotation and field PoC
 
 ```bash
 uvx cheokdo-guardrail-mcp   # zero install: run the stdio MCP server straight from PyPI
@@ -773,7 +948,7 @@ The adversarial benchmark times complete scenarios.
 
 > Scope note: covers explicit invariant classes (spend bounds, destructive shell/SQL, SSRF, path traversal, secret leakage). Semantic intent checks remain complementary.
 
-## Approval governance (v0.8.0, opt-in — staging)
+## Approval governance (v2.8.0, opt-in)
 
 `verify_action` answers "is this action forbidden?". The opt-in approval layer in
 `cheokdo_governance.py` answers the next question: "with whose approval is this allowed action
