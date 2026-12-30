@@ -138,6 +138,12 @@ apps and call cheokdo_budget. Compare the balances at a quiescent point.
 Verify scope, service and client UIDs, installed release and provider readiness
 before declaring a rollout successful. Do not use a real dispatch as a probe.
 
+## Inspect pending holds
+
+The [operator report](shared-pending.md) shows the number, amount and age of
+unsettled dispatches. It uses a separate read-only role and exposes no new
+MCP tool.
+
 ## Isolated verification
 
 Run the following on a disposable Linux host with PostgreSQL 16 binaries
