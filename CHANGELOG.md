@@ -4,6 +4,28 @@ All notable changes to **Cheokdo Guardrail MCP** are documented in this file.
 Version strings match `mcp_server.__version__` and the `pyproject.toml` `version`.
 `POLICY_VERSION` is tracked separately (it remains `cheokdo-mcp-v2.4.4` in v2.8.0).
 
+## Unreleased — external benchmark evidence (docs only, 2027-01-02)
+
+Documentation and evidence only: no code change, no version bump (`__version__` stays 2.8.0,
+`POLICY_VERSION` unchanged, PyPI 2.8.0 is still the current release).
+
+### Added
+
+- **README §6 — external benchmark, frozen 48,510 rows**: one-shot evaluation on public
+  prompt-injection datasets (core 47,202 rows: 26,203 malicious / 20,999 benign; eval
+  sha256 `db69c1c7…e590c`). Decision-layer ladder A→D 38.02 → 65.01; front-open LoRA run 3
+  **E1 84.09** (recall 74.24 · FPR 2.90 · precision 96.96) / E2 82.28; hybrid `3_gateA` b35
+  **90.44** (FPR 3.51) and `3_gateA_replace` b25 86.84 (FPR 2.30, 87.53 with the Latin
+  threshold fixed at 0.43); `Solstrel 35M` alone 84.21. Contamination audit (CheezOne 141M)
+  and known limits (FPR ≤ 2.5% missed, `reshabhs_spml` queue regression, GPU requirement).
+  The LoRA classifier (Qwen3.5-2B) is a research layer — not in the v2.8.0 wheel and not
+  wired into the MCP server.
+- **`docs/cheokdo-external-bench-2027-01-02.md`** — full tables: bench composition, metric
+  definitions, ladder, E1/E2 by subset and language, queue judge, hybrid operating points,
+  contamination audit, limits.
+- **`benchmark/results/external_bench_2027-01-02.json`** — machine-readable summary of the
+  same numbers.
+
 ## v2.8.0 — approval governance: Circuit Breaker · approval provenance log · unattended auto-approval prohibition (2026-12-31)
 
 **Released as v2.8.0** (tag `v2.8.0`, GitHub Release, PyPI 2.8.0 LIVE, 2026-12-31).

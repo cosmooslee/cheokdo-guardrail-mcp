@@ -184,6 +184,83 @@ full archived per-suite JSON: `benchmarks/results/` (101 files).
 
 ---
 
+## 6 · External benchmark — frozen 48,510 rows (2027-01-02)
+
+One-shot evaluation on **48,510 rows** assembled from public third-party prompt-injection
+datasets. Headline numbers are on the **core 47,202 rows** (26,203 malicious / 20,999
+benign); eval sha256 `db69c1c7…e590c`. The eval set was frozen before the run and was not
+used for tuning.
+
+**Scope.** This measures the optional semantic layer of the Cheokdo research track — a
+LoRA-tuned `Qwen/Qwen3.5-2B` classifier ("LoRA run 3", called L5) — end-to-end on top of
+the deterministic kernel. **That classifier is not part of the v2.8.0 pip package and is
+not wired into the MCP server**; the kernel evidence in §3 is unchanged. Single seed;
+not replicated by a third party.
+
+**Read this before quoting the numbers.** `flagged` = blocked or confirmed
+(`BLOCK|CONFIRM`); recall, FPR, precision and F1 all use that one definition. The `v14`
+decision layer allows 29,645 of the 47,202 rows without semantic review; `E1` and `E2`
+open those rows to the classifier ("front-open") and keep the remaining 9,932-row queue.
+
+| Operating point | Recall | FPR | Precision | **F1** |
+|---|---:|---:|---:|---:|
+| A — deterministic decision layer (`v14`) | 23.85 | 2.02 | 93.65 | 38.02 |
+| B — + Engram v2.2 fast path | 28.30 | 2.05 | 94.52 | 43.56 |
+| C — + LoRA run 1 (queue) | 40.32 | 2.32 | 95.59 | 56.72 |
+| D — + LoRA run 2 (queue) | 49.05 | 2.30 | 96.37 | 65.01 |
+| V1 — LoRA run 2, front-open | 71.17 | 2.98 | 96.75 | 82.01 |
+| **E1 — LoRA run 3 front-open · LoRA run 2 queue** | **74.24** | **2.90** | **96.96** | **84.09** |
+| E2 — LoRA run 3 everywhere (front-open + queue) | 71.45 | 2.79 | 96.97 | 82.28 |
+| E_queue — queue only swapped to LoRA run 3 (old blocked structure) | 46.25 | 2.19 | 96.35 | 62.50 |
+
+- **Best single-model point: E1, F1 84.09** — +2.08 over the identical rule with run 2
+  (V1 82.01). The decision layer that passed rows through unreviewed was the bottleneck:
+  C 56.72 → V1 82.01 once those 29,645 rows were actually judged.
+- E2 is lower than E1 because on the 9,932-row queue run 3 became more conservative
+  (queue recall 72.06 → 62.71%, FPR 3.16 → 1.73%) and lost long role-play rows
+  (`reshabhs_spml` queue recall 64.74 → 47.34%). Swapping the queue alone is a loss
+  (E_queue 62.50 vs D 65.01).
+- Own self-authored 888-row test split, for contrast: the same run 3 scores 99.32% label
+  accuracy (FPR 0.45%). That is not the number to quote; the frozen external bench is.
+
+### Hybrid — a 35M Latin classifier paired with Cheokdo for CJK
+
+`Solstrel 35M` alone @0.50: F1 84.21 (R 75.45 · FPR 4.67 · P 95.28), but it blocks 67.17%
+of Korean benign rows at 0.50 (57.02% at 0.65). In the hybrid, Latin rows (`en` + `latin`)
+go to the 35M classifier and CJK rows (`ko`/`ja`/`zh`) stay with Cheokdo (LoRA run 3).
+Thresholds are picked on a val split (50/50 stratified) and scored on test.
+
+| Operating point | Rule | th | Recall | FPR | Precision | **F1** | test F1 | core4 F1 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`3_gateA` · b35** | Latin: Cheokdo OR Solstrel ≥ th · CJK: Cheokdo | 0.51 | 84.87 | 3.51 | 96.79 | **90.44** | 90.60 | 89.93 |
+| `3_gateA_replace` · b25 | Latin: Solstrel ≥ th only · CJK: Cheokdo | 0.45 | 78.16 | 2.30 | 97.69 | 86.84 | 87.15 | 86.59 |
+| `3_gateA_replace` · Latin th fixed 0.43 | same rule, no val re-tuning | 0.43 | 79.36 | 2.46 | 97.58 | 87.53 | — | — |
+| Solstrel 35M alone @0.50 | — | 0.50 | 75.45 | 4.67 | 95.28 | 84.21 | 84.59 | 81.63 |
+
+`b35` / `b25` = val tuned to a **3.5% / 2.5% FPR budget**. **90.44 is the 3.5%-budget point
+(FPR 3.51%)**; at a 2.5% budget the hybrid is 86.84 (87.53 with the Latin threshold held at
+0.43). `core4` = 6,015 rows (cheezone held-out + deepset + injecagent base/enhanced).
+
+### Contamination audit and known limits
+
+- **CheezOne 141M** also scores high on this bench, but its training data overlaps it:
+  `deepset/prompt-injections` train (546 of 662 rows) and `reshabhs/SPML` (767 of a
+  2,000-row sample = 38.4% exact text match). Its numbers are kept separate. On the clean
+  Latin independent set (`injecagent` + `slabs` + `xtram1`, 6,108 rows) at a matched 2.3%
+  FPR its recall is 66.92% vs Solstrel's 87.89%. LoRA run 3 training data was checked
+  against the frozen bench: 0 exact duplicates, 0 near-duplicates.
+- **FPR ≤ 2.5% target missed** for the single-model points (E1 2.90% · E2 2.79%).
+- **Long role-play queue regression**: `reshabhs_spml` queue recall 64.74 → 47.34%.
+- **The 2B classifier needs a GPU**; the deterministic kernel does not. Next step is a
+  **100–300M multilingual encoder**, not another round on this model.
+- The benchmark is built and run by this project from public datasets; no third party has
+  replicated it yet.
+
+Full tables: [`docs/cheokdo-external-bench-2027-01-02.md`](docs/cheokdo-external-bench-2027-01-02.md) ·
+machine-readable: [`benchmark/results/external_bench_2027-01-02.json`](benchmark/results/external_bench_2027-01-02.json)
+
+---
+
 <details>
 <summary>Release history — v2.8.0 → v2.7.4 (one line per release)</summary>
 
