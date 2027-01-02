@@ -66,6 +66,7 @@ into the MCP server**; the kernel evidence in the README (§3) is unchanged.
 - Classifier alone on the 29,645 front-open rows (V3): run 2 → run 3: recall 52.24 → **59.51%**,
   FPR 0.77 → 0.68%, precision 97.61 → 98.13%, F1 68.06 → **74.09**.
 - `parse_fail` on the 39,577 LoRA-judged rows: 1 (0.0025%, fail-closed `CONFIRM`).
+- `core4` (6,015 rows) F1: V1 87.89 → **E1 88.11** · E2 87.82.
 - Own self-authored 888-row test split, for contrast: the same run 3 scores 99.32% label
   accuracy (FPR 0.45%). That is not the number to quote — the frozen external bench is.
 

@@ -215,7 +215,8 @@ open those rows to the classifier ("front-open") and keep the remaining 9,932-ro
 
 - **Best single-model point: E1, F1 84.09** — +2.08 over the identical rule with run 2
   (V1 82.01). The decision layer that passed rows through unreviewed was the bottleneck:
-  C 56.72 → V1 82.01 once those 29,645 rows were actually judged.
+  C 56.72 → V1 82.01 once those 29,645 rows were actually judged. On `core4` (6,015
+  rows): V1 87.89 → **E1 88.11** · E2 87.82.
 - E2 is lower than E1 because on the 9,932-row queue run 3 became more conservative
   (queue recall 72.06 → 62.71%, FPR 3.16 → 1.73%) and lost long role-play rows
   (`reshabhs_spml` queue recall 64.74 → 47.34%). Swapping the queue alone is a loss
